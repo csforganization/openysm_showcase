@@ -9,6 +9,7 @@ import org.openysm.showcase.OpenYsmShowcase;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,7 +17,7 @@ import java.util.UUID;
 
 /** Versioned independently of Showcase’s directory transport and runtime package. */
 public final class LookProtocol {
-    public static final int VERSION = 2;
+    public static final int VERSION = 3;
     public static final int CHUNK_BYTES = 24 * 1024;
     public static final int PULL_WINDOW = 8;
     public static final int MAX_PACKED = 32 * 1024 * 1024;
@@ -30,6 +31,11 @@ public final class LookProtocol {
 
     public enum Mode { VANILLA, LOCAL, PUBLIC }
     public enum Kind { VANILLA, DEFAULT, DIRECTORY, CUSTOM, FORCED_DIRECTORY, FORCED_VANILLA }
+
+    private static final Mode[] MODES = Mode.values();
+    private static final Kind[] KINDS = Kind.values();
+    private static final int ACTION_FLAG = 1 << 5;
+    private static final HexFormat SHA256_HEX = HexFormat.of();
 
     public record Limits(boolean uploads, int maxPacked, int maxUnpacked, int uploadsGlobal,
                          int uploadWindow, int pullsPerClient, int pullsGlobal) {
@@ -110,7 +116,7 @@ public final class LookProtocol {
                 b.writeByte(1); b.writeVarLong(m.intent); b.writeEnum(m.mode); text(b, m.directory); text(b, m.texture);
             }
             case Offer m -> {
-                b.writeByte(2); b.writeVarLong(m.intent); text(b, m.label); b.writeUtf(m.sha256, 64);
+                b.writeByte(2); b.writeVarLong(m.intent); text(b, m.label); hash(b, m.sha256);
                 b.writeVarInt(m.packedBytes); b.writeVarInt(m.unpackedBytes); text(b, m.texture);
             }
             case UploadPart m -> { b.writeByte(3); part(b, m.intent, m.offset, m.bytes); }
@@ -121,7 +127,9 @@ public final class LookProtocol {
             case CancelPull m -> { b.writeByte(6); b.writeVarLong(m.id); }
             case Cosmetics m -> {
                 b.writeByte(7); b.writeVarLong(m.intent); b.writeVarLong(m.revision); text(b, m.texture);
-                b.writeBoolean(m.setAction); text(b, m.action); b.writeVarInt(m.actionTicks); values(b, m.values);
+                b.writeBoolean(m.setAction);
+                if (m.setAction) { text(b, m.action); b.writeVarInt(m.actionTicks); }
+                values(b, m.values);
             }
             case Manager m -> { b.writeByte(8); b.writeVarLong(m.requestId); b.writeVarInt(m.page); }
             case ChangeLimits m -> { b.writeByte(9); b.writeVarLong(m.requestId); b.writeVarInt(m.page); limits(b, m.limits); }
@@ -141,12 +149,12 @@ public final class LookProtocol {
         Request result = switch (b.readUnsignedByte()) {
             case 0 -> new Hello();
             case 1 -> new Select(b.readVarLong(), b.readEnum(Mode.class), text(b), text(b));
-            case 2 -> new Offer(b.readVarLong(), text(b), b.readUtf(64), b.readVarInt(), b.readVarInt(), text(b));
+            case 2 -> new Offer(b.readVarLong(), text(b), hash(b), b.readVarInt(), b.readVarInt(), text(b));
             case 3 -> new UploadPart(b.readVarLong(), b.readVarInt(), b.readByteArray(CHUNK_BYTES));
             case 4 -> new Pull(b.readVarLong(), b.readUUID(), b.readVarLong());
             case 5 -> new PullAck(b.readVarLong(), b.readVarInt());
             case 6 -> new CancelPull(b.readVarLong());
-            case 7 -> new Cosmetics(b.readVarLong(), b.readVarLong(), text(b), b.readBoolean(), text(b), b.readVarInt(), values(b));
+            case 7 -> readCosmetics(b);
             case 8 -> new Manager(b.readVarLong(), b.readVarInt());
             case 9 -> new ChangeLimits(b.readVarLong(), b.readVarInt(), limits(b));
             case 10 -> new Revoke(b.readVarLong(), b.readVarInt(), b.readUUID(), b.readVarLong());
@@ -166,9 +174,13 @@ public final class LookProtocol {
             }
             case Appearance m -> {
                 b.writeByte(1); b.writeUUID(m.player); b.writeVarLong(m.revision); b.writeVarLong(m.intent);
-                b.writeEnum(m.mode); b.writeEnum(m.kind); text(b, m.model); text(b, m.texture);
-                b.writeUtf(m.sha256, 64); b.writeVarInt(m.packedBytes); b.writeVarInt(m.unpackedBytes);
-                text(b, m.action); b.writeVarLong(m.actionStart); b.writeVarLong(m.actionEnd); values(b, m.values);
+                b.writeByte(m.mode.ordinal() | (m.kind.ordinal() << 2) | (m.action.isEmpty() ? 0 : ACTION_FLAG));
+                text(b, m.model); text(b, m.texture);
+                if (m.kind == Kind.CUSTOM) {
+                    hash(b, m.sha256); b.writeVarInt(m.packedBytes); b.writeVarInt(m.unpackedBytes);
+                }
+                if (!m.action.isEmpty()) writeAction(b, m.action, m.actionStart, m.actionEnd);
+                values(b, m.values);
             }
             case Gone m -> { b.writeByte(2); b.writeUUID(m.player); b.writeVarLong(m.revision); }
             case UploadPermit m -> {
@@ -187,7 +199,9 @@ public final class LookProtocol {
             }
             case AppearanceState m -> {
                 b.writeByte(8); b.writeUUID(m.player); b.writeVarLong(m.revision); text(b, m.texture);
-                b.writeBoolean(m.setAction); text(b, m.action); b.writeVarLong(m.actionStart); b.writeVarLong(m.actionEnd);
+                boolean startsAction = m.setAction && !m.action.isEmpty();
+                b.writeByte(!m.setAction ? 0 : startsAction ? 2 : 1);
+                if (startsAction) writeAction(b, m.action, m.actionStart, m.actionEnd);
                 values(b, m.values);
             }
             case ModelEvent m -> {
@@ -202,23 +216,96 @@ public final class LookProtocol {
     private static Reply readReply(FriendlyByteBuf b) {
         Reply result = switch (b.readUnsignedByte()) {
             case 0 -> new Policy(b.readUUID(), limits(b), text(b), text(b), b.readBoolean());
-            case 1 -> new Appearance(b.readUUID(), b.readVarLong(), b.readVarLong(), b.readEnum(Mode.class),
-                    b.readEnum(Kind.class), text(b), text(b), b.readUtf(64), b.readVarInt(), b.readVarInt(),
-                    text(b), b.readVarLong(), b.readVarLong(), values(b));
+            case 1 -> readAppearance(b);
             case 2 -> new Gone(b.readUUID(), b.readVarLong());
             case 3 -> new UploadPermit(b.readVarLong(), b.readVarInt(), b.readVarInt());
             case 4 -> new UploadResult(b.readVarLong(), b.readBoolean(), text(b));
             case 5 -> new PullPart(b.readVarLong(), b.readVarInt(), b.readByteArray(CHUNK_BYTES));
             case 6 -> new PullFailed(b.readVarLong(), text(b));
             case 7 -> readPage(b);
-            case 8 -> new AppearanceState(b.readUUID(), b.readVarLong(), text(b), b.readBoolean(), text(b),
-                    b.readVarLong(), b.readVarLong(), values(b));
+            case 8 -> readAppearanceState(b);
             case 9 -> new ModelEvent(b.readUUID(), b.readVarLong(), arguments(b));
             case 10 -> new FormAction(b.readUUID(), b.readVarLong(), form(b));
             default -> throw new IllegalArgumentException("Unknown showcase reply");
         };
         exact(b);
         return result;
+    }
+
+    private static Cosmetics readCosmetics(FriendlyByteBuf b) {
+        long intent = b.readVarLong();
+        long revision = b.readVarLong();
+        String texture = text(b);
+        boolean setAction = b.readBoolean();
+        String action = setAction ? text(b) : "";
+        int ticks = setAction ? b.readVarInt() : 0;
+        return new Cosmetics(intent, revision, texture, setAction, action, ticks, values(b));
+    }
+
+    private static Appearance readAppearance(FriendlyByteBuf b) {
+        UUID player = b.readUUID();
+        long revision = b.readVarLong();
+        long intent = b.readVarLong();
+        int flags = b.readUnsignedByte();
+        int mode = flags & 3;
+        int kind = (flags >>> 2) & 7;
+        if ((flags & 0xc0) != 0 || mode >= MODES.length || kind >= KINDS.length) {
+            throw new IllegalArgumentException("Invalid showcase appearance flags");
+        }
+        String model = text(b);
+        String texture = text(b);
+        boolean custom = KINDS[kind] == Kind.CUSTOM;
+        String digest = custom ? hash(b) : "";
+        int packed = custom ? b.readVarInt() : 0;
+        int unpacked = custom ? b.readVarInt() : 0;
+        Action action = (flags & ACTION_FLAG) != 0 ? readAction(b) : Action.NONE;
+        return new Appearance(player, revision, intent, MODES[mode], KINDS[kind], model, texture, digest,
+                packed, unpacked, action.name, action.start, action.end, values(b));
+    }
+
+    private static AppearanceState readAppearanceState(FriendlyByteBuf b) {
+        UUID player = b.readUUID();
+        long revision = b.readVarLong();
+        String texture = text(b);
+        int operation = b.readUnsignedByte();
+        if (operation > 2) throw new IllegalArgumentException("Invalid showcase action operation");
+        Action action = operation == 2 ? readAction(b) : Action.NONE;
+        return new AppearanceState(player, revision, texture, operation != 0, action.name, action.start, action.end, values(b));
+    }
+
+    private record Action(String name, long start, long end) {
+        private static final Action NONE = new Action("", 0, 0);
+    }
+
+    private static Action readAction(FriendlyByteBuf b) {
+        String name = text(b);
+        long start = b.readVarLong();
+        int duration = b.readVarInt();
+        if (name.isEmpty() || start < 0 || duration < 0 || duration > MAX_ACTION_TICKS || start > Long.MAX_VALUE - duration) {
+            throw new IllegalArgumentException("Invalid showcase action");
+        }
+        return new Action(name, start, duration == 0 ? -1 : start + duration);
+    }
+
+    private static void writeAction(FriendlyByteBuf b, String name, long start, long end) {
+        long duration = end == -1 ? 0 : end - start;
+        if (start < 0 || (end != -1 && end <= start) || duration > MAX_ACTION_TICKS) {
+            throw new IllegalArgumentException("Invalid showcase action");
+        }
+        text(b, name);
+        b.writeVarLong(start);
+        b.writeVarInt((int) duration);
+    }
+
+    private static void hash(FriendlyByteBuf b, String value) {
+        if (value.length() != 64) throw new IllegalArgumentException("Invalid showcase digest length");
+        b.writeBytes(SHA256_HEX.parseHex(value));
+    }
+
+    private static String hash(FriendlyByteBuf b) {
+        byte[] bytes = new byte[32];
+        b.readBytes(bytes);
+        return SHA256_HEX.formatHex(bytes);
     }
 
     private static ManagerPage readPage(FriendlyByteBuf b) {

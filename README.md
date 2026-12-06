@@ -5,7 +5,7 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 ## 安装与试用
 
 1. 在 Minecraft 26.2 实例中安装 Fabric Loader 0.19.5 或更新的兼容版本，以及 Fabric API 0.161.1+26.2。客户端和专服安装同一版 Showcase。随包已提供 Architectury API、Forge Config API Port 和所需的 Cardinal Components 模块。
-2. 把 `openysm-showcase-fabric-1.1.0+mc26.2.jar` 放进实例的 `mods`。旧 OpenYSM 或 Yes Steve Model 可保留在另一实例。若同一实例装了两个模组，Fabric 会在启动时报告冲突。
+2. 把 `openysm-showcase-fabric-1.2.0-dev.1+mc26.2.jar` 放进实例的 `mods`。旧 OpenYSM 或 Yes Steve Model 可保留在另一实例。若同一实例装了两个模组，Fabric 会在启动时报告冲突。
 3. 将要用的 `.ysm`、模型目录或模型包复制到本实例的 `config/openysm_showcase/custom/`。本地选择、收藏、配置和缓存各自使用新模组的存储。服主可把目录模型放入专服同一位置，再用 `/openysm_showcase model reload` 重载。
 4. 游戏里按 **Y → 外观模式** 选择原版、本地或公开。进服默认本地模式。切到公开后，再明确选择自己的模型和贴图发布。按 **Y → 设置 → HUD** 或默认快捷键 **P**，可拖动、缩放、隐藏和保存 HUD 人偶。
 
@@ -15,13 +15,13 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 
 同一份运行包携带播放所需的几何、贴图、模型动画、MoLang、模型函数、控制器回调、时间线、模型音轨和载具及投射物资源。观察端用本地模型的解析和播放链路运行这些数据。使用 Opus 或 Vorbis 的模型音轨、RGBA、BMP、PNG、JPEG、WebP、AVIF 图片和 `ysm.particle` / `ysm.abs_particle` 可通过这条链路。公开模型在观察端受表达式复杂度、运算量、音频和粒子额度限制。`ysm.sync` 负责数值事件，`v.roaming` 负责漫游变量。单选、复选和滑条会同步模型内定义的动作，数值及布尔设置随当前外观同步。
 
-专服默认关闭玩家上传。OP 可在 **Y → 外观模式 → 服务器管理 → 限额** 启用，或在 `config/openysm_showcase-server.toml` 的 `[showcase]` 设置 `AllowUploads = true`。单包默认限额为压缩后 8 MiB、解包后 32 MiB。服务端总出站限速读取 `[server_scheduler].BandwidthLimit`，每世界临时正文限额为 256 MiB / 1,024 项。每位玩家同时只有一个公开外观。重复点击当前已公开的同一份本机模型会保留贴图和发布状态，选其他模型会替换当前外观。专服校验数据和限额，按内容去重。多人同时看同一模型时可共用分块读取。超限或校验失败时，选模界面显示发布状态。
+专服默认关闭玩家上传。OP 可在 **Y → 外观模式 → 服务器管理 → 限额** 启用，或在 `config/openysm_showcase-server.toml` 的 `[showcase]` 设置 `AllowUploads = true`。单包默认限额为压缩后 8 MiB、解包后 32 MiB。服务端总出站限速读取 `[server_scheduler].BandwidthLimit`，每世界临时正文限额为 256 MiB / 1,024 项。每位玩家同时只有一个公开外观。重复点击当前已公开的同一份本机模型会保留贴图和发布状态，选其他模型会替换当前外观。专服校验数据、权限和限额，并按内容去重。4 MiB 以内的上传可使用每世界 16 MiB 的共享暂存预算，直接校验收到的分块再落盘。大包和超出暂存预算的上传使用磁盘暂存。多人同时看同一模型时可共用分块读取。超限或校验失败时，选模界面显示发布状态。
 
-服务端临时正文和身份位于 `<world>/openysm_showcase/`。旁观端缓存位于 `config/openysm_showcase/cache/showcase-client/`，缓存密钥位于 `config/openysm_showcase/showcase-cache.key`。旁观端收到有效发布引用后才可读取对应缓存。公开意味着旁观者能接触自己收到的渲染数据。1.1.0 使用新的外观频道和运行包格式，联机公开外观需让发布者、观察者与专服都升级。升级后首次观看会重新下载，新格式的加密缓存从首次观看开始积累。
+服务端临时正文和身份位于 `<world>/openysm_showcase/`。旁观端缓存位于 `config/openysm_showcase/cache/showcase-client/`，缓存密钥位于 `config/openysm_showcase/showcase-cache.key`。旁观端收到有效发布引用后才可读取对应缓存。公开意味着旁观者能接触自己收到的渲染数据。开发版 1.2.0-dev.1 使用 `appearance_v3` 和运行包 v4。联机公开外观要求发布者、观察者与专服安装同一开发版。首次观看新版外观时会下载并写入新版加密缓存。
 
 ## 渲染与构建
 
-C++ 库用 x64 SSE2 或 arm64 NEON 计算模型骨骼和顶点，Blaze3D 负责绘制。完整 JAR 包含 Windows x64、Linux x64 和 arm64（glibc ≥ 2.28）、macOS Intel 和 Apple Silicon（macOS 11 及更新）的渲染库。平台或 JVM 缺少适用的原生库时使用 Java 渲染。可用 `-Dopenysm.showcase.disableNative=true` 强制选用 Java。客户端日志的 `OpenYSM SIMD first geometry submission` 表明原生库已生成游戏提交的顶点。
+C++ 库用 x64 SSE2 或 arm64 NEON 计算模型骨骼和顶点，Blaze3D 负责绘制。完整 JAR 包含 Windows x64、Linux x64 和 arm64（glibc ≥ 2.28）、macOS Intel 和 Apple Silicon（macOS 11 及更新）的渲染库。平台或 JVM 缺少适用的原生库时使用 Java 渲染。可用 `-Dopenysm.showcase.disableNative=true` 强制选用 Java。客户端日志的 `OpenYSM SIMD first geometry submission` 表明原生库已生成游戏提交的顶点。公开运行包使用额外内置的原生 Zstandard 6 级压缩。这个压缩库与几何渲染开关独立，Java 渲染也可以处理公开外观。
 
 从源代码构建需要 JDK 25 和 [Zig 0.15.2](https://ziglang.org/download/#release-0.15.2)。Windows 下可以用 Git Bash 编译原生库，再用 `gradlew.bat` 构建。
 
@@ -32,4 +32,4 @@ bash scripts/build-native.sh all
 
 `build` 包含 Fabric GameTest、独立模组身份、运行包、加密缓存和 MoLang 测试。`nativeSmokeTest` 在本机调用 JNI 并与 Java 顶点输出比较。构建前执行 `clean` 会清除生成的原生库，需要重新运行原生构建。
 
-[上游版本和许可证](<THIRD_PARTY_NOTICES.md>) · [1.1.0 验证与性能数据](<docs/verification/optimization/README.md>) · [1.0.0 验证](<docs/verification/standalone/README.md>) · [联机测试复现](<scripts/showcase-multiplayer/README.md>)
+[上游版本和许可证](<THIRD_PARTY_NOTICES.md>) · [当前开发版验证与性能数据](<docs/verification/deep-optimization/README.md>) · [1.1.0 验证](<docs/verification/optimization/README.md>) · [1.0.0 验证](<docs/verification/standalone/README.md>) · [联机测试复现](<scripts/showcase-multiplayer/README.md>)

@@ -9,7 +9,11 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -20,8 +24,7 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.HexFormat;
 import java.util.Map;
-import java.util.zip.DeflaterOutputStream;
-import java.util.zip.InflaterInputStream;
+import java.util.function.IntSupplier;
 
 /** Standalone codec checks. Runs without Fabric, the game, or a graphics context. */
 public final class LookPackageSmoke {
@@ -40,7 +43,7 @@ public final class LookPackageSmoke {
         Path first = Files.createTempFile("openysm-look-", ".pack");
         Path second = Files.createTempFile("openysm-look-", ".pack");
         try {
-            check(LookPackage.VERSION == 3, "runtime format version");
+            check(LookPackage.VERSION == 4, "runtime format version");
             RawYsmModel model = sample();
             var descriptor = LookPackage.pack(model, first, MAX, MAX);
             var repeated = LookPackage.pack(model, second, MAX, MAX);
@@ -67,90 +70,25 @@ public final class LookPackageSmoke {
             rejected(() -> decode(Arrays.copyOf(packed, packed.length - 1)));
             rejected(() -> decode(nextFrame));
             byte[] wrongVersion = packed.clone();
-            wrongVersion[7] = 2;
+            wrongVersion[7] = 3;
             rejected(() -> decode(wrongVersion));
-            byte[] raw = new InflaterInputStream(new ByteArrayInputStream(packed, 8, packed.length - 8)).readAllBytes();
-            rejected(() -> decode(frame(packed, Arrays.copyOf(raw, raw.length + 1))));
-            byte[] nonFinite = raw.clone();
-            ByteBuffer.wrap(nonFinite).putFloat(Float.NaN);
-            rejected(() -> decode(frame(packed, nonFinite)));
-            byte[] malformedFace = raw.clone();
-            int faceVertex = -1;
-            var meshView = ByteBuffer.wrap(malformedFace);
-            for (int i = 0; i <= malformedFace.length - 12; i++) {
-                if (meshView.getFloat(i) == 1f && meshView.getFloat(i + 4) == 2f && meshView.getFloat(i + 8) == 3f) {
-                    faceVertex = i;
-                    break;
-                }
-            }
-            check(faceVertex >= 0, "found face vertex");
-            meshView.putFloat(faceVertex, Float.POSITIVE_INFINITY);
-            rejectedByBoth(second, packed, malformedFace);
-            byte[] excessiveActions = raw.clone();
-            ByteBuffer rawView = ByteBuffer.wrap(excessiveActions);
-            int defaultTextureBytes = rawView.getInt(8);
-            rawView.putInt(8 + 4 + defaultTextureBytes + 3, Integer.MAX_VALUE);
-            rejected(() -> decode(frame(packed, excessiveActions)));
-            byte[] oversizedTexture = raw.clone();
-            int textureOffset = -1;
-            for (int i = 0; i < raw.length - 5; i++) {
-                if (ByteBuffer.wrap(raw).getInt(i) == ((3 << 16) | 2) && raw[i + 5] == 0x11) {
-                    textureOffset = i;
-                    break;
-                }
-            }
-            check(textureOffset >= 0, "found texture dimensions");
-            ByteBuffer.wrap(oversizedTexture).putShort(textureOffset, (short) 2049);
-            rejected(() -> decode(frame(packed, oversizedTexture)));
-            byte[] invalidTextureEncoding = raw.clone();
-            invalidTextureEncoding[textureOffset + 4] = 3;
-            Files.write(second, frame(packed, invalidTextureEncoding));
-            rejected(() -> LookPackage.validate(second, MAX, MAX));
-            rejected(() -> decode(frame(packed, invalidTextureEncoding)));
+            check(LookPackage.validate(new ByteArrayInputStream(packed), packed.length, descriptor.unpackedBytes())
+                    .equals(descriptor), "validate from an exact network body");
+            rejected(() -> LookPackage.validate(new ByteArrayInputStream(nextFrame), packed.length, descriptor.unpackedBytes()));
+            byte[] concatenated = Arrays.copyOf(packed, 2 * packed.length - 8);
+            System.arraycopy(packed, 8, concatenated, packed.length, packed.length - 8);
+            rejected(() -> decode(concatenated));
+            byte[] checksumMismatch = packed.clone();
+            checksumMismatch[checksumMismatch.length - 1] ^= 1;
+            rejected(() -> decode(checksumMismatch));
+            byte[] missingChecksumFlag = packed.clone();
+            missingChecksumFlag[12] &= (byte) ~4;
+            rejected(() -> decode(missingChecksumFlag));
+            byte[] declaredDictionary = packed.clone();
+            declaredDictionary[12] |= 1;
+            rejected(() -> decode(declaredDictionary));
+            checkBody(model);
             assertRawPixels(first, sample());
-            byte[] malformedSource = raw.clone();
-            int sourceOffset = locate(raw, LONG_SOURCE);
-            malformedSource[sourceOffset] = (byte) 0xC0; // overlong UTF-8
-            rejectedByBoth(second, packed, malformedSource);
-            byte[] malformedFunction = raw.clone();
-            malformedFunction[locate(raw, FUNCTION_SOURCE)] = (byte) 0xFF;
-            rejectedByBoth(second, packed, malformedFunction);
-            byte[] badReference = raw.clone();
-            int reference = locate(raw, ROAMING_EXPRESSION) - 16;
-            check((Short.toUnsignedInt(ByteBuffer.wrap(raw).getShort(reference))) == 0x8000,
-                    "repeated animation bone uses the first dictionary slot");
-            ByteBuffer.wrap(badReference).putShort(reference, (short) 0x8001);
-            rejectedByBoth(second, packed, badReference);
-            byte[] badKeyframeFlags = raw.clone();
-            badKeyframeFlags[reference + 10] = 3;
-            rejectedByBoth(second, packed, badKeyframeFlags);
-            byte[] badKeyframeMask = raw.clone();
-            badKeyframeMask[reference + 11] = (byte) 0x80;
-            rejectedByBoth(second, packed, badKeyframeMask);
-            byte[] excessiveSource = raw.clone();
-            ByteBuffer.wrap(excessiveSource).putInt(sourceOffset - 4, 8193);
-            rejected(() -> decode(frame(packed, excessiveSource)));
-            byte[] excessiveSound = raw.clone();
-            ByteBuffer.wrap(excessiveSound).putInt(locate(raw, "OggS") - 4, (4 << 20) + 1);
-            rejected(() -> decode(frame(packed, excessiveSound)));
-            byte[] invalidMatch = raw.clone();
-            invalidMatch[locate(raw, "#example:weapons/arrows") + 1] = 'E';
-            rejected(() -> decode(frame(packed, invalidMatch)));
-            byte[] invalidTarget = raw.clone();
-            int transitionCondition = locate(raw, "ctrl.walk && q.ground_speed > 0.1");
-            invalidTarget[transitionCondition - 5] = 0;
-            rejected(() -> decode(frame(packed, invalidTarget)));
-
-            // The server validates framing, sizes and UTF-8 without parsing scripts or media.
-            byte[] opaqueScripts = raw.clone();
-            opaqueScripts[sourceOffset] = '@';
-            check(decode(frame(packed, opaqueScripts)).mainEntity.animationFiles.get("main").animations.get("walk")
-                    .timelineEvents.getFirst().events.getFirst().startsWith("@"), "codec preserves source without parsing");
-            byte[] invalidOgg = raw.clone();
-            invalidOgg[locate(raw, "OggS")] = '!';
-            Files.write(second, frame(packed, invalidOgg));
-            check(LookPackage.validate(second, MAX, MAX).unpackedBytes() == raw.length, "server consumes opaque media");
-            rejected(() -> decode(frame(packed, invalidOgg)));
 
             RawAnimation walk = model.mainEntity.animationFiles.get("main").animations.get("walk");
             Object[] keyframe = walk.boneAnimations.getFirst().rotation.getFirst().postData;
@@ -195,11 +133,100 @@ public final class LookPackageSmoke {
                 "exact RGBA bytes including transparent colors");
     }
 
-    private static void rejectedByBoth(Path path, byte[] packed, byte[] payload) throws Exception {
-        byte[] invalid = frame(packed, payload);
-        Files.write(path, invalid);
-        rejected(() -> LookPackage.validate(path, MAX, MAX));
-        rejected(() -> decode(invalid));
+    /** Test schema bytes directly, independent of the packed frame and compression method. */
+    private static void checkBody(RawYsmModel model) throws Exception {
+        Class<?> payload = Class.forName("org.openysm.showcase.publication.LookPackagePayload");
+        Method write = payload.getDeclaredMethod("write", DataOutputStream.class, IntSupplier.class, RawYsmModel.class);
+        Method read = payload.getDeclaredMethod("read", DataInputStream.class, IntSupplier.class, boolean.class);
+        write.setAccessible(true);
+        read.setAccessible(true);
+        var buffer = new ByteArrayOutputStream();
+        invoke(write, new DataOutputStream(buffer), (IntSupplier) () -> MAX - buffer.size(), model);
+        byte[] raw = buffer.toByteArray();
+        readBody(read, raw, false);
+        assertModel(readBody(read, raw, true));
+
+        // The sample's scales occupy 8 bytes, followed by a short name and one flags byte.
+        int displayFlags = 9 + Byte.toUnsignedInt(raw[8]);
+        int actions = displayFlags + 1;
+        check(raw[8] == 4 && raw[displayFlags] == 7 && raw[actions] == 2, "shortest property/count encoding");
+        rejectedByBoth(read, replace(raw, 8, 1, 0x84, 0)); // noncanonical length
+        rejectedByBoth(read, replace(raw, actions, 1, 0x82, 0)); // noncanonical count
+        rejectedByBoth(read, replace(raw, actions, 1, 0xff, 0xff, 0xff, 0xff, 7)); // integer limit
+        rejectedByBoth(read, replace(raw, actions, 1, 0xff, 0xff, 0xff, 0xff, 8)); // overflow
+        rejectedByBoth(read, replace(raw, actions, 1, 0x80, 0x80, 0x80, 0x80, 0x80, 0)); // sixth byte
+        rejectedByBoth(read, replace(Arrays.copyOf(raw, actions + 1), actions, 1, 0x80)); // EOF in varint
+        for (boolean materialize : new boolean[]{false, true}) {
+            rejected(Problem.SIZE, () -> readBody(read, Arrays.copyOf(raw, actions + 1), materialize));
+        }
+        rejectedByBoth(read, replace(raw, displayFlags, 1, 0x80));
+
+        byte[] nonFinite = raw.clone();
+        ByteBuffer.wrap(nonFinite).putFloat(Float.NaN);
+        rejectedByBoth(read, nonFinite);
+        byte[] malformedFace = raw.clone();
+        byte[] vertex = ByteBuffer.allocate(12).putFloat(1f).putFloat(2f).putFloat(3f).array();
+        ByteBuffer.wrap(malformedFace).putFloat(locate(raw, vertex), Float.POSITIVE_INFINITY);
+        rejectedByBoth(read, malformedFace);
+
+        int texture = locate(raw, new byte[]{3, 2, 0x11, 0x22, 0x33, 0x44});
+        rejectedByBoth(read, replace(raw, texture, 1, 0x81, 0x10)); // dimension 2049
+        for (boolean materialize : new boolean[]{false, true}) {
+            rejected(Problem.SIZE, () -> readBody(read, Arrays.copyOf(raw, texture + 2 + 23), materialize));
+        }
+
+        int source = locate(raw, LONG_SOURCE);
+        rejectedByBoth(read, replace(raw, source, 1, 0xc0)); // overlong UTF-8
+        rejectedByBoth(read, replace(raw, locate(raw, FUNCTION_SOURCE), 1, 0xff));
+        int reference = locate(raw, ROAMING_EXPRESSION) - 10;
+        check(raw[reference] == 1, "repeated animation bone uses one-byte reference to first slot");
+        rejectedByBoth(read, replace(raw, reference, 1, 3)); // reference to undefined slot
+        rejectedByBoth(read, replace(raw, reference + 1, 1, 0x80)); // reserved channel flag
+        rejectedByBoth(read, replace(raw, reference + 2, 1, 0)); // marked channel with zero keyframes
+        rejectedByBoth(read, replace(raw, reference + 7, 1, 3)); // reserved interpolation mode
+        rejectedByBoth(read, replace(raw, reference + 8, 1, 0x80)); // invalid vector mask
+        rejectedByBoth(read, replace(raw, source - 2, 2, 0x81, 0x40)); // source length 8193
+        int ogg = locate(raw, "OggS");
+        rejectedByBoth(read, replace(raw, ogg - 2, 2, 0x81, 0x80, 0x80, 2)); // sound length 4 MiB + 1
+        rejectedByBoth(read, replace(raw, locate(raw, "#example:weapons/arrows") + 1, 1, 'E'));
+        int transitionCondition = locate(raw, "ctrl.walk && q.ground_speed > 0.1");
+        rejectedByBoth(read, replace(raw, transitionCondition - 2, 1, 0)); // control character in target
+
+        byte[] opaqueScripts = replace(raw, source, 1, '@');
+        check(readBody(read, opaqueScripts, true).mainEntity.animationFiles.get("main").animations.get("walk")
+                .timelineEvents.getFirst().events.getFirst().startsWith("@"), "codec preserves source without parsing");
+        byte[] invalidOgg = replace(raw, ogg, 1, '!');
+        readBody(read, invalidOgg, false);
+        rejected(() -> readBody(read, invalidOgg, true));
+    }
+
+    private static byte[] replace(byte[] input, int offset, int removed, int... replacement) {
+        var bytes = new ByteArrayOutputStream(input.length - removed + replacement.length);
+        bytes.write(input, 0, offset);
+        for (int value : replacement) bytes.write(value);
+        bytes.write(input, offset + removed, input.length - offset - removed);
+        return bytes.toByteArray();
+    }
+
+    private static RawYsmModel readBody(Method read, byte[] body, boolean materialize) throws Exception {
+        var data = new ByteArrayInputStream(body);
+        RawYsmModel model = (RawYsmModel) invoke(read, new DataInputStream(data), (IntSupplier) data::available, materialize);
+        check(data.available() == 0, "body schema consumes exactly the fixture");
+        return model;
+    }
+
+    private static Object invoke(Method method, Object... args) throws Exception {
+        try {
+            return method.invoke(null, args);
+        } catch (InvocationTargetException e) {
+            if (e.getCause() instanceof IOException cause) throw cause;
+            throw e;
+        }
+    }
+
+    private static void rejectedByBoth(Method read, byte[] payload) throws Exception {
+        rejected(() -> readBody(read, payload, false));
+        rejected(() -> readBody(read, payload, true));
     }
 
     private static RawYsmModel sample() throws IOException {
@@ -209,6 +236,7 @@ public final class LookPackageSmoke {
         model.properties.guiForeground = "/source/private/overlay.png";
         model.properties.defaultTexture = "skin";
         model.properties.heightScale = 0.9f;
+        model.properties.widthScale = -0f;
         model.properties.renderLayersFirst = true;
         model.properties.allCutout = true;
         model.properties.mergeMultilineExpr = true;
@@ -254,6 +282,7 @@ public final class LookPackageSmoke {
 
         RawAnimationFile main = new RawAnimationFile();
         RawAnimation walk = animation("walk", "math.sin(query.anim_time * 360) * 15", 1);
+        walk.blendWeight = -0f;
         var timeline = new RawTimelineEvent();
         timeline.timestamp = 0.125f;
         timeline.events.addAll(java.util.List.of(LONG_SOURCE, "return v.roaming.show_hands;"));
@@ -266,6 +295,7 @@ public final class LookPackageSmoke {
         model.mainEntity.animationFiles.put("main", main);
         RawAnimationFile extra = new RawAnimationFile();
         RawAnimation wave = animation("custom.wave", ROAMING_EXPRESSION, 0);
+        wave.length = Float.POSITIVE_INFINITY;
         wave.blendWeight = "variable.show_hands ? 1 : 0";
         RawKeyframe waveFrame = wave.boneAnimations.getFirst().rotation.getFirst();
         waveFrame.hasPreData = true;
@@ -281,6 +311,7 @@ public final class LookPackageSmoke {
         controller.initialState = "idle";
         RawControllerState idle = new RawControllerState();
         idle.name = "idle";
+        idle.blendTransitionValue = -0f;
         idle.transitions.add(Map.entry("walk", "ctrl.walk && q.ground_speed > 0.1"));
         RawControllerState walking = new RawControllerState();
         walking.name = "walk";
@@ -341,6 +372,7 @@ public final class LookPackageSmoke {
         check(function.hash.isEmpty() && FUNCTION_SOURCE.equals(new String(function.data, StandardCharsets.UTF_8)), "function file");
         check(Arrays.equals(model.soundFiles.get("step").data, OGG), "opaque Ogg asset");
         check(model.properties.renderLayersFirst && model.properties.allCutout && model.properties.heightScale == 0.9f
+                && Float.floatToRawIntBits(model.properties.widthScale) == 0x80000000
                 && model.properties.defaultTexture.equals("skin") && model.properties.mergeMultilineExpr, "display and expression properties");
         check(model.properties.extraAnimations.get("#greetings").isEmpty()
                 && model.properties.extraAnimationClassifies.getFirst().id.equals("greetings")
@@ -352,19 +384,21 @@ public final class LookPackageSmoke {
                 && texture.subTextures.getFirst().data[2] == 7, "pixel and material data");
         var walk = model.mainEntity.animationFiles.get("main").animations.get("walk");
         var channel = walk.boneAnimations.getFirst().rotation.getFirst().postData;
-        check(walk.loopMode == 1 && channel[0].equals("math.sin(query.anim_time * 360) * 15")
+        check(walk.loopMode == 1 && Float.valueOf(-0f).equals(walk.blendWeight)
+                && channel[0].equals("math.sin(query.anim_time * 360) * 15")
                 && channel[1].equals(-86400f), "walking animation");
         check(walk.timelineEvents.getFirst().timestamp == 0.125f && walk.timelineEvents.getFirst().events.getFirst().equals(LONG_SOURCE)
                 && walk.timelineEvents.getFirst().events.getLast().equals("return v.roaming.show_hands;")
                 && walk.soundEffects.getFirst().timestamp == 0.25f && walk.soundEffects.getFirst().effectName.equals("step"), "animation events");
         var wave = model.mainEntity.animationFiles.get("extra").animations.get(model.properties.extraAnimations.get("extra0"));
-        check(wave != null && ROAMING_EXPRESSION.equals(wave.boneAnimations.getFirst().rotation.getFirst().postData[0])
+        check(wave != null && wave.length == Float.POSITIVE_INFINITY && ROAMING_EXPRESSION.equals(wave.boneAnimations.getFirst().rotation.getFirst().postData[0])
                 && "variable.show_hands ? 1 : 0".equals(wave.blendWeight), "custom action and scalar/roaming configuration reads");
         RawKeyframe waveFrame = wave.boneAnimations.getFirst().rotation.getFirst();
         check(waveFrame.interpolationMode == 2 && waveFrame.hasPreData && waveFrame.postData[2].equals(1f)
                 && waveFrame.preData[0].equals(-0f) && waveFrame.preData[1].equals(0f)
                 && waveFrame.preData[2].equals(Float.MIN_VALUE), "bit-exact keyframe pre/post vectors");
         var states = model.mainEntity.animationControllerFiles.getFirst().controllers.get("controller.walk").states;
+        check(Float.floatToRawIntBits(states.getFirst().blendTransitionValue) == 0x80000000, "signed zero blend time");
         check(states.getFirst().transitions.getFirst().getValue().equals("ctrl.walk && q.ground_speed > 0.1")
                 && states.getLast().blendViaShortestPath && states.getLast().blendTransitions.get(1f) == 1f, "transitions and blending");
         check(model.mainEntity.animationControllerFiles.getFirst().controllers.get("controller.inert").initialState.equals("missing")
@@ -382,22 +416,18 @@ public final class LookPackageSmoke {
     }
 
     private static int locate(byte[] bytes, String value) {
-        int offset = new String(bytes, StandardCharsets.ISO_8859_1).indexOf(value);
-        check(offset >= 0, "located synthetic field " + (value.length() > 40 ? value.substring(0, 40) : value));
-        return offset;
+        return locate(bytes, value.getBytes(StandardCharsets.US_ASCII));
+    }
+
+    private static int locate(byte[] bytes, byte[] value) {
+        for (int i = 0; i <= bytes.length - value.length; i++) {
+            if (Arrays.equals(bytes, i, i + value.length, value, 0, value.length)) return i;
+        }
+        throw new AssertionError("could not locate the synthetic field");
     }
 
     private static RawYsmModel decode(byte[] bytes) throws IOException {
         return LookPackage.read(new ByteArrayInputStream(bytes), bytes.length, MAX);
-    }
-
-    private static byte[] frame(byte[] original, byte[] payload) throws IOException {
-        var bytes = new ByteArrayOutputStream();
-        bytes.write(original, 0, 8);
-        try (var deflate = new DeflaterOutputStream(bytes)) {
-            deflate.write(payload);
-        }
-        return bytes.toByteArray();
     }
 
     private static void rejected(Problem problem, ThrowingAction action) throws Exception {

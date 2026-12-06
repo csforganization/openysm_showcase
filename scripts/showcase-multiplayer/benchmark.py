@@ -23,8 +23,11 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = Path(__file__).with_name('ShowcasePackBenchmark.java')
-BASELINE = ROOT / 'dist/openysm-showcase-fabric-1.0.0+mc26.2.jar'
-BASELINE_SHA = '733027033420af1e5a02edc01ceb00a9f0dcb36c621b0b068c10bef9d72437c8'
+BASELINE = ROOT / 'dist/openysm-showcase-fabric-1.1.0+mc26.2.jar'
+BASELINE_HASHES = {
+    '733027033420af1e5a02edc01ceb00a9f0dcb36c621b0b068c10bef9d72437c8',
+    '1d1f2d475bcfdf3d8263dab59853690bb020098d21a96fa506c3821f5838c8b7',
+}
 CACHED_MODULES = ROOT / '.upstream-probe/gradle-home/caches/modules-2/files-2.1'
 MODULES = (
     ('com.google.code.gson', 'gson', '2.14.0'),
@@ -43,7 +46,7 @@ COUNTS = ('geometries', 'bones', 'cubes', 'faces', 'textures', 'material_layers'
           'projectiles', 'functions', 'sounds', 'action_mappings', 'form_buttons')
 SIZES = ('input_cache_bytes', 'input_deserialized_bytes', 'package_packed_bytes',
          'package_unpacked_bytes')
-JVM_FLAGS = ('-Xms512m', '-Xmx2048m', '-XX:+UseG1GC', '-Djava.awt.headless=true')
+JVM_FLAGS = ('--enable-native-access=ALL-UNNAMED', '-Xms512m', '-Xmx2048m', '-XX:+UseG1GC', '-Djava.awt.headless=true')
 MODEL_PROTOCOL = re.compile(r'[0-9a-f]{32}')
 ERROR_PROTOCOL = re.compile(r'ERROR\t([a-z_]+)\t([0-9]+)\t([A-Za-z0-9_$]+)')
 
@@ -74,15 +77,21 @@ def runtime_libraries(args):
     return libraries
 
 
-def extract_image_stream(artifact, scratch):
+def extract_runtime_libraries(artifact, scratch):
+    extracted = []
     with zipfile.ZipFile(artifact) as source:
-        members = [name for name in source.namelist() if re.fullmatch(r'META-INF/jars/ImageStream-[^/]+\.jar', name)]
-        if len(members) != 1:
-            raise BenchmarkError('Expected one ImageStream library in the mod JAR.')
-        target = scratch / 'imagestream.jar'
-        with source.open(members[0]) as bundled, target.open('xb') as local:
-            shutil.copyfileobj(bundled, local)
-    return target
+        for prefix, required in (('ImageStream', True), ('zstd-jni', False)):
+            pattern = rf'META-INF/jars/{re.escape(prefix)}-[^/]+\.jar'
+            members = [name for name in source.namelist() if re.fullmatch(pattern, name)]
+            if len(members) > 1 or (required and not members):
+                raise BenchmarkError(f'Unexpected number of {prefix} libraries in the mod JAR.')
+            if not members:
+                continue
+            target = scratch / f'{prefix}.jar'
+            with source.open(members[0]) as bundled, target.open('xb') as local:
+                shutil.copyfileobj(bundled, local)
+            extracted.append(target)
+    return extracted
 
 
 def cache_snapshot(root):
@@ -156,8 +165,7 @@ def parse_run(stdout, args):
 
 def run_artifact(args, java, env, artifact, deps, scratch, selected, overlay=None, select_only=False):
     scratch.mkdir()
-    image_stream = extract_image_stream(artifact, scratch)
-    classpath = [artifact, *deps, image_stream]
+    classpath = [artifact, *deps, *extract_runtime_libraries(artifact, scratch)]
     if overlay is not None:
         classpath.insert(0, overlay.resolve(strict=True))
     fixture = [java, *JVM_FLAGS, f'-Djava.io.tmpdir={scratch}', '--class-path',
@@ -199,7 +207,7 @@ def compare(before, after):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--baseline', type=Path, default=BASELINE, help='immutable OpenYSM 1.0.0 JAR')
+    parser.add_argument('--baseline', type=Path, default=BASELINE, help='immutable packaged OpenYSM baseline (defaults to 1.1.0)')
     candidate = parser.add_mutually_exclusive_group()
     candidate.add_argument('--candidate', type=Path, help='candidate mod JAR')
     candidate.add_argument('--candidate-overlay', type=Path, help='local development class overlay for the baseline JAR')
@@ -219,8 +227,9 @@ def main():
         args.output = ROOT / '.upstream-probe/showcase-pack-comparison.json'
     try:
         artifact = args.baseline.resolve(strict=True)
-        if digest(artifact) != BASELINE_SHA:
-            raise BenchmarkError('Baseline JAR SHA-256 does not match the immutable 1.0.0 release.')
+        baseline_digest = digest(artifact)
+        if baseline_digest not in BASELINE_HASHES:
+            raise BenchmarkError('Baseline JAR SHA-256 does not match an archived release.')
         option = args.candidate.resolve(strict=True) if args.candidate else artifact
         candidate_digest = digest(option)
         deps = runtime_libraries(args)
@@ -262,7 +271,7 @@ def main():
                     raise BenchmarkError('Cache changed during baseline corpus screening.')
                 report['selection'] = discovery
             reused, baseline = run_artifact(args, java, env, artifact, deps, work / 'baseline', selected)
-            report['baseline'] = {'sha256': BASELINE_SHA, **baseline}
+            report['baseline'] = {'sha256': baseline_digest, **baseline}
             if reused != selected or cache_snapshot(args.cache) != snapshot:
                 raise BenchmarkError('Cache or selected input set changed during the baseline run.')
             if args.candidate or args.candidate_overlay:
@@ -275,7 +284,7 @@ def main():
                 report['candidate'] = {'sha256': candidate_digest, 'development_overlay': bool(args.candidate_overlay),
                                        **candidate_run}
                 report['comparison'] = compare(baseline, candidate_run)
-        if digest(artifact) != BASELINE_SHA:
+        if digest(artifact) != baseline_digest:
             raise BenchmarkError('Baseline JAR changed during measurement.')
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')

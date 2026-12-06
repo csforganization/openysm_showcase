@@ -26,7 +26,7 @@ LOADER = "0.19.5"
 API = "0.161.1+26.2"
 GAMETEST = "4.0.23+4a7fa0819e"
 ROLES = ("Publisher", "ViewerA", "ViewerB")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.1.0+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.1+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -289,9 +289,12 @@ def main():
     mode.add_argument("--coinstall", type=Path, help="Require Fabric Loader to reject the supplied old JAR beside the standalone JAR.")
     mode.add_argument("--actions", action="store_true", help="Verify real action playback and full model behavior.")
     mode.add_argument("--local-model", type=Path, help="Test one explicitly supplied .ysm in isolated clients.")
+    mode.add_argument("--staged-upload", action="store_true", help="Exercise disk staging with a generated package larger than 4 MiB.")
     mode.add_argument("--restart-policy", action="store_true", help="Verify persisted limits and temporary publication cleanup across a server restart.")
     parser.add_argument("--native", action="store_true", help="Use the packaged OpenYSM native renderer and require it to load on all clients.")
     parser.add_argument("--timeout", type=int, default=240, help="Seconds allowed per stage.")
+    parser.add_argument("--evidence-dir", type=Path, help="Save the scenario, GameTest XML and I/O counters outside the temporary instance.")
+    parser.add_argument("--keep-work", action="store_true", help="Retain the isolated instance and full logs for debugging.")
     args = parser.parse_args()
     if sys.platform != "linux":
         parser.error("This harness requires Linux with unprivileged user and network namespaces.")
@@ -305,11 +308,37 @@ def main():
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError("Refusing to start the game with any non-loopback network interface")
     subprocess.run(["ip", "link", "set", "dev", "lo", "up"], check=True)
-    work = Path(tempfile.mkdtemp(prefix="openysm-showcase-"))
-    print(f"Showcase run directory: {work}", flush=True)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     signal.signal(signal.SIGHUP, signal.default_int_handler)
-    run(args, work)
+    temporary_root = Path(tempfile.gettempdir()).resolve()
+    with ExitStack() as cleanup:
+        if args.keep_work:
+            location = tempfile.mkdtemp(prefix="openysm-showcase-", dir=temporary_root)
+        else:
+            location = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="openysm-showcase-", dir=temporary_root))
+        work = Path(location)
+        if work.resolve(strict=True) != work or work.parent != temporary_root:
+            raise RuntimeError("Unexpected Showcase scratch directory")
+        print(f"Showcase run directory: {work}", flush=True)
+        try:
+            run(args, work)
+        finally:
+            if args.evidence_dir is not None:
+                export_evidence(work, args.evidence_dir)
+    if not args.keep_work:
+        print("Showcase temporary instance cleaned on exit.", flush=True)
+
+
+def export_evidence(work, destination):
+    destination = destination.resolve()
+    if destination.is_relative_to(work):
+        raise RuntimeError("Evidence directory must be outside the isolated instance")
+    destination.mkdir(parents=True, exist_ok=False)
+    for source in (work / "scenario.txt", work / "gametest.xml", work / "gametest-restarted.xml",
+                   work / "signals/server-io-stats"):
+        if source.is_file():
+            shutil.copyfile(source, destination / source.name)
+    print(f"Showcase evidence: {destination}", flush=True)
 
 
 def run(args, work):
@@ -378,6 +407,8 @@ def run(args, work):
             target = client_dirs["Publisher"] / "config/openysm_showcase/custom/showcase-fixture.ysm"
             target.parent.mkdir(parents=True)
             shutil.copyfile(source, target)
+        elif args.staged_upload:
+            make_model(client_dirs["Publisher"], size=1152)
         else:
             for role in ("Publisher", "ViewerB"):
                 make_model(client_dirs[role], with_action=args.actions, sound=sound if role == "Publisher" else None)
@@ -475,7 +506,7 @@ def run(args, work):
             run_old_peer_scenario(args, work, signals, watch, marker, wait_for)
         elif args.actions:
             run_actions_scenario(args, work, signals, watch, marker, wait_for)
-        elif args.local_model:
+        elif args.local_model or args.staged_upload:
             run_local_model(args, work, signals, watch, marker, wait_for)
         elif args.restart_policy:
             from scenario import run_restart_policy

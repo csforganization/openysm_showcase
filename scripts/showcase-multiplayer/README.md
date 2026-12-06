@@ -1,6 +1,6 @@
 # OpenYSM Showcase Fabric 26.2 multiplayer fixture
 
-Run from the repository root on Linux with JDK 25, Python 3.10+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.1.0+mc26.2.jar`.
+Run from the repository root on Linux with JDK 25, Python 3.10+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.1+mc26.2.jar`.
 
 ```sh
 # Verify dedicated Fabric GameTest, three real TCP clients, and fixture controls.
@@ -23,6 +23,9 @@ python3 -B scripts/showcase-multiplayer/run.py --actions
 # Test a single authorized local .ysm through import, publication, and withdrawal.
 python3 -B scripts/showcase-multiplayer/run.py --local-model /absolute/path/model.ysm
 
+# Exercise a generated body larger than the server's per-upload RAM staging threshold.
+python3 -B scripts/showcase-multiplayer/run.py --staged-upload
+
 # Restart the same world normally and require the native library on all three clients.
 python3 -B scripts/showcase-multiplayer/run.py --restart-policy --native
 ```
@@ -34,10 +37,10 @@ The full run generates identical deterministic legacy model folders for Publishe
 - Local selection and entry to the server's public default with zero upload bytes.
 - Explicit publication and validation of a multi-window runtime model. Viewers in another dimension receive zero model bytes and the server rejects an explicit out-of-tracking pull. A tracked player who is fully invisible or behind both cameras starts no cold download.
 - Live permission checks for ordinary peers, an operator in a different dimension, and the same operator after de-op. The operator client ignores a reply to an abandoned request and accepts a clamped page for the matching request ID.
-- Two viewers approach together and each loads the current appearance through a cold fetch. The test compares the number and bytes of physical server reads with the logical windows sent over both connections. A restarted ViewerA process builds the same appearance from its committed cache with zero additional body bytes or Pull requests.
+- Two viewers approach together and each loads the current appearance through a cold fetch. The test compares the number and bytes of physical server reads with the logical windows sent over both connections. It also checks the server validated the normal upload directly and released its staging reservation. A restarted ViewerA process builds the same appearance from its committed cache with zero additional body bytes or Pull requests.
 - Identical independent publications reference one server body file. Cancellation stops a multi-window transfer and late acknowledgments do not resume it. OP revocation releases the target appearance while the second publisher retains its live reference. Rapid public selections ending in LOCAL retire the last body file without uploading, and disabling uploads after republishing removes the new file.
 
-Inspect `scenario.txt`, `gametest.xml`, `server.log`, the per-client logs, and the last snapshots under `signals/` in the run directory. The body counters exclude packet framing and compression overhead. Cache checks inspect the production view and the committed cache file; raw probe requests deliberately run after the cold/warm counter assertions. A failure preserves the run directory and stops the child JVMs and Xvfb. Temporary data stays in that directory.
+The launcher stops the child JVMs and Xvfb and removes the isolated instance on exit. Pass `--evidence-dir` to copy the scenario, GameTest XML, and I/O counters to a new directory outside the temporary instance. Pass `--keep-work` to retain the world and full logs for debugging. The body counters exclude Minecraft packet framing and compression overhead. Cache checks inspect the production view and committed cache file. Probe requests run after the cold and warm byte assertions.
 
 The historical-peer variant checks that ViewerA can join and track the publisher without receiving any model payload for either generation. The standalone ViewerB still fetches and binds the custom publication and the moderator's forced directory model. Generated historical model folders and config/world sentinels in the standalone instances are ignored and remain byte-identical. The co-installation variant boots Fabric's server launcher with both packaged JARs and requires Loader's incompatibility error before standalone configuration exists.
 
@@ -61,11 +64,11 @@ sample numbers and measurements.
 
 ```sh
 python3 -B scripts/showcase-multiplayer/benchmark.py \
-  --baseline /absolute/path/openysm-showcase-fabric-1.0.0+mc26.2.jar \
-  --candidate build/libs/openysm-showcase-fabric-1.1.0+mc26.2.jar \
+  --baseline /absolute/path/openysm-showcase-fabric-1.1.0+mc26.2.jar \
+  --candidate build/libs/openysm-showcase-fabric-1.2.0-dev.1+mc26.2.jar \
   --cache /absolute/path/cache
 ```
 
-The baseline JAR must match the published 1.0.0 SHA-256. See `--help` for `--dep`
+The baseline JAR must match the archived 1.0.0 or 1.1.0 SHA-256. See `--help` for `--dep`
 when the runtime libraries are in a different cache and `--output` for a custom
 result path.

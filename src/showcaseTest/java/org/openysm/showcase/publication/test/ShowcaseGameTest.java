@@ -167,7 +167,8 @@ public final class ShowcaseGameTest {
             snapshotMethod.setAccessible(true);
             var snapshot = snapshotMethod.invoke(transfers);
             var text = new StringBuilder();
-            for (String field : List.of("physicalWindows", "coalescedWindows", "reusedWindows", "readBytes")) {
+            for (String field : List.of("physicalWindows", "coalescedWindows", "reusedWindows", "readBytes",
+                    "directValidations", "stagedValidations", "bufferedUploadBytes", "peakBufferedUploadBytes")) {
                 var accessor = snapshot.getClass().getDeclaredMethod(field);
                 accessor.setAccessible(true);
                 text.append(field).append('=').append(accessor.invoke(snapshot)).append('\n');

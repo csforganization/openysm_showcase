@@ -1,0 +1,18 @@
+LOCAL selection sent zero offers and zero upload bytes.
+Entering PUBLIC selected the server's OpenYSM default and sent no model body.
+Uploads disabled by policy kept a regular player's explicit selection off the wire.
+Validated upload used 263495 body bytes. Both Nether viewers received zero bytes before tracking.
+Reselecting the same active local model retained the revision and sent zero additional upload bytes.
+Normal peers could not read/reconfigure management, and removal of OP blocked revocation and configuration on the same connection.
+Tracked publisher sent zero body bytes while invisible or behind both cameras. Server rejected 0 initial requests during entity pairing; the settled observers sent no further requests before approaching.
+Both viewers assembled the cold model in 1.20s from approach (263495 bytes each, 422 ms of overlapping body receipt). ViewerA committed a ciphertext record.
+The dedicated server validated 263495 received bytes directly and released the upload reservation. The unvalidated body never had to be staged and reread.
+The dedicated server opened 2 physical windows for 4 viewer windows, reading 263495 bytes for 526990 bytes delivered.
+A new ViewerA process rebuilt the current view from disk in 13.88s including startup, with zero pulls and zero body bytes.
+Two players published the same SHA-256 and shared one server body file (e49aa7dce7383c8f553193281b1d662fab45addb36f98f5bd5669b380d9d39d9).
+In-flight transfer stopped after eight parts. Late acknowledgement produced no additional part.
+The operator client ignored an abandoned reply and accepted the matching request with its corrected page number.
+OP revoked the targeted revision, observers released it, and the unchanged same-hash publisher retained the body file.
+A normal viewer's explicit request for a valid publication across dimensions was denied with zero body bytes.
+Two rapid public selections followed by LOCAL withdrew the live reference with zero additional upload bytes.
+Disabling uploads withdrew the last reference, restored the default, and removed the server body file.

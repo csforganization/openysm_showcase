@@ -31,6 +31,8 @@ final class ShowcaseTransfers {
     private static final long TIMEOUT = TimeUnit.SECONDS.toNanos(30);
     private static final int MAX_SENDS_PER_TICK = 256;
     private static final int MAX_BUFFERED_WINDOWS = 8; // 8 x 8 x 24 KiB = 1.5 MiB maximum
+    private static final int MAX_BUFFERED_UPLOAD_BYTES = 16 * 1024 * 1024;
+    private static final int MAX_MEMORY_PACKAGE_BYTES = 4 * 1024 * 1024;
     private static final long WINDOW_REUSE_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
     // Leave time for first-chunk delivery within the client's 400-tick timeout, even at minimum bandwidth.
     private static final long INITIAL_WINDOW_WAIT = TimeUnit.SECONDS.toNanos(5);
@@ -45,6 +47,10 @@ final class ShowcaseTransfers {
     private final LinkedHashSet<Download> ready = new LinkedHashSet<>();
     // Queued reads have no reserved payload; reading and ready windows share one global budget.
     private final Map<WindowKey, ReadWindow> windows = new LinkedHashMap<>();
+    private int bufferedUploadBytes;
+    private int peakBufferedUploadBytes;
+    private long directValidations;
+    private long stagedValidations;
     private int pendingWindows;
     private int bufferedWindows;
     private int peakBufferedWindows;
@@ -88,7 +94,11 @@ final class ShowcaseTransfers {
             send(peer, new UploadResult(offer.intent(), false, "storage_limit"));
             return;
         }
-        Upload upload = new Upload(peer, offer, path, reuse, now);
+        int memoryBytes = reuse == null && offer.packedBytes() <= MAX_MEMORY_PACKAGE_BYTES
+                && offer.packedBytes() <= MAX_BUFFERED_UPLOAD_BYTES - bufferedUploadBytes ? offer.packedBytes() : 0;
+        Upload upload = new Upload(peer, offer, path, reuse, memoryBytes, now);
+        bufferedUploadBytes += memoryBytes;
+        peakBufferedUploadBytes = Math.max(peakBufferedUploadBytes, bufferedUploadBytes);
         if (reuse != null) reuse.references++;
         peer.offerAllowed = false;
         peer.upload = upload;
@@ -110,7 +120,10 @@ final class ShowcaseTransfers {
         upload.window--;
         upload.lastProgress = now;
         boolean last = upload.offset == upload.offer.packedBytes();
-        if (last || upload.window == 0) flush(upload, last);
+        if (last || upload.window == 0) {
+            if (!last && upload.memoryBytes != 0) permit(upload);
+            else flush(upload, last);
+        }
     }
 
     private void permit(Upload upload) {
@@ -128,28 +141,7 @@ final class ShowcaseTransfers {
         int end = upload.offset;
         upload.working = true;
         if (!files.writeAsync(() -> {
-            ShowcaseFiles.Validation validation = null;
-            try {
-                if (upload.cancelled) {
-                    files.complete(() -> flushed(upload, end, null));
-                    return;
-                }
-                if (upload.reuse == null) {
-                    ShowcaseFiles.writeWindow(upload.path, start, chunks);
-                    if (last && !upload.cancelled) validation = ShowcaseFiles.validate(upload.path, upload.offer);
-                } else {
-                    for (byte[] chunk : chunks) upload.digest.update(chunk);
-                    if (last) {
-                        String digest = HexFormat.of().formatHex(upload.digest.digest());
-                        validation = digest.equals(upload.reuse.descriptor.sha256())
-                                ? new ShowcaseFiles.Validation(upload.reuse.descriptor, "published")
-                                : new ShowcaseFiles.Validation(null, "hash_mismatch");
-                    }
-                }
-            } catch (IOException | RuntimeException e) {
-                validation = new ShowcaseFiles.Validation(null, "io_error");
-            }
-            ShowcaseFiles.Validation result = validation;
+            ShowcaseFiles.Validation result = processUploadWindow(upload, chunks, start, last);
             files.complete(() -> flushed(upload, end, result));
         })) {
             upload.working = false;
@@ -157,8 +149,35 @@ final class ShowcaseTransfers {
         }
     }
 
+    private static ShowcaseFiles.Validation processUploadWindow(Upload upload, List<byte[]> chunks, int start, boolean last) {
+        if (upload.cancelled) return null;
+        try {
+            if (upload.reuse != null) {
+                for (byte[] chunk : chunks) upload.digest.update(chunk);
+                if (!last) return null;
+                String digest = HexFormat.of().formatHex(upload.digest.digest());
+                return digest.equals(upload.reuse.descriptor.sha256())
+                        ? new ShowcaseFiles.Validation(upload.reuse.descriptor, "published")
+                        : new ShowcaseFiles.Validation(null, "hash_mismatch");
+            }
+            if (upload.memoryBytes != 0) {
+                var result = ShowcaseFiles.validate(chunks, upload.offer);
+                if (result.descriptor() != null && !upload.cancelled) ShowcaseFiles.writeWindow(upload.path, 0, chunks);
+                return result;
+            }
+            ShowcaseFiles.writeWindow(upload.path, start, chunks);
+            return last && !upload.cancelled ? ShowcaseFiles.validate(upload.path, upload.offer) : null;
+        } catch (IOException | RuntimeException e) {
+            return new ShowcaseFiles.Validation(null, "io_error");
+        }
+    }
+
     private void flushed(Upload upload, int offset, ShowcaseFiles.Validation result) {
         upload.working = false;
+        if (upload.reuse == null && result != null && result.descriptor() != null) {
+            if (upload.memoryBytes != 0) directValidations++;
+            else stagedValidations++;
+        }
         Peer peer = upload.owner;
         if (peer.upload != upload) {
             dispose(upload);
@@ -185,13 +204,13 @@ final class ShowcaseTransfers {
             Content content = contents.get(result.descriptor().sha256());
             if (upload.reuse != null) {
                 // Transfer the verification reference directly to the new publication.
-                uploads.remove(upload);
+                retireUpload(upload);
                 content = upload.reuse;
             } else {
                 if (content == null) {
                     content = new Content(upload.path, result.descriptor());
                     contents.put(result.descriptor().sha256(), content);
-                    uploads.remove(upload);
+                    retireUpload(upload);
                 } else {
                     dispose(upload);
                 }
@@ -221,8 +240,13 @@ final class ShowcaseTransfers {
         if (!upload.working) dispose(upload);
     }
 
+    private void retireUpload(Upload upload) {
+        if (!uploads.remove(upload)) throw new IllegalStateException("Upload reservation already released");
+        bufferedUploadBytes -= upload.memoryBytes;
+    }
+
     private void dispose(Upload upload) {
-        uploads.remove(upload);
+        retireUpload(upload);
         if (upload.reuse == null) {
             files.releasePackage(upload.path);
         } else {
@@ -486,12 +510,14 @@ final class ShowcaseTransfers {
     /** Server-thread snapshot for controlled performance runs. */
     IoStats ioStats() {
         return new IoStats(physicalWindows, coalescedWindows, reusedWindows, readBytes, trackingChecks,
-                skippedWindows, bufferedWindows, peakBufferedWindows, pendingWindows);
+                skippedWindows, bufferedWindows, peakBufferedWindows, pendingWindows,
+                directValidations, stagedValidations, bufferedUploadBytes, peakBufferedUploadBytes);
     }
 
     record IoStats(long physicalWindows, long coalescedWindows, long reusedWindows, long readBytes,
                    long trackingChecks, long skippedWindows, int bufferedWindows, int peakBufferedWindows,
-                   int pendingWindows) {}
+                   int pendingWindows, long directValidations, long stagedValidations,
+                   int bufferedUploadBytes, int peakBufferedUploadBytes) {}
 
     void tick(long now) {
         files.retryDeletes(now);
@@ -569,6 +595,7 @@ final class ShowcaseTransfers {
         final Path path;
         final Content reuse;
         final MessageDigest digest;
+        final int memoryBytes;
         final List<byte[]> chunks = new ArrayList<>();
         long lastProgress;
         int window;
@@ -577,11 +604,12 @@ final class ShowcaseTransfers {
         boolean working;
         volatile boolean cancelled;
 
-        Upload(Peer owner, Offer offer, Path path, Content reuse, long now) {
+        Upload(Peer owner, Offer offer, Path path, Content reuse, int memoryBytes, long now) {
             this.owner = owner;
             this.offer = offer;
             this.path = path;
             this.reuse = reuse;
+            this.memoryBytes = memoryBytes;
             this.digest = reuse == null ? null : sha256();
             lastProgress = now;
         }

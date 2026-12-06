@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'org.openysm.showcase'
-version = '1.1.0+mc26.2'
+version = '1.2.0-dev.1+mc26.2'
 base { archivesName = 'openysm-showcase-fabric' }
 
 repositories {
@@ -25,6 +25,7 @@ dependencies {
     implementation 'com.electronwill.night-config:core:3.8.3'
     implementation 'com.electronwill.night-config:toml:3.8.3'
     implementation include('com.github.TartaricAlkaline:ImageStream:b543665ea5')
+    implementation include('com.github.luben:zstd-jni:1.6.0-1')
 }
 
 sourceSets.main {
@@ -95,6 +96,7 @@ def showcaseSmokeTasks = [
         mainClass = entryPoint
         javaLauncher = javaToolchains.launcherFor(java.toolchain)
         systemProperty 'java.awt.headless', true
+        jvmArgs '--enable-native-access=ALL-UNNAMED'
     }
 }
 
@@ -159,7 +161,20 @@ tasks.register('verifyNativeJar') {
                     throw new GradleException("Missing bundled native library: ${path}. Run bash scripts/build-native.sh all first.")
                 }
             }
+            def codec = zip.getEntry('META-INF/jars/zstd-jni-1.6.0-1.jar')
+            if (!codec) throw new GradleException('Missing bundled Zstandard codec.')
+            def required = [
+                'linux/amd64/libzstd-jni-1.6.0-1.so', 'linux/aarch64/libzstd-jni-1.6.0-1.so',
+                'darwin/x86_64/libzstd-jni-1.6.0-1.dylib', 'darwin/aarch64/libzstd-jni-1.6.0-1.dylib',
+                'win/amd64/libzstd-jni-1.6.0-1.dll'
+            ] as Set
+            new java.util.zip.ZipInputStream(zip.getInputStream(codec)).withCloseable { nested ->
+                for (def entry = nested.nextEntry; entry != null; entry = nested.nextEntry) {
+                    required.remove(entry.name)
+                }
+            }
+            if (!required.empty) throw new GradleException("Missing Zstandard targets: ${required}")
         }
-        logger.lifecycle('Verified five native libraries in {}', archive.get().asFile.name)
+        logger.lifecycle('Verified five renderer and five Zstandard native targets in {}', archive.get().asFile.name)
     }
 }

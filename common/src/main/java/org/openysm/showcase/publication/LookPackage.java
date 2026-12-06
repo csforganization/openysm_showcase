@@ -21,14 +21,10 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Objects;
-import java.util.zip.Deflater;
-import java.util.zip.DeflaterOutputStream;
-import java.util.zip.Inflater;
-import java.util.zip.InflaterInputStream;
 
 /** Versioned, render-only player assets. No legacy serialization or client assembly runs here. */
 public final class LookPackage {
-    public static final int VERSION = 3;
+    public static final int VERSION = 4;
     static final int MAX_FORM_BUTTONS = 256;
     static final int MAX_FORM_ID_BYTES = 256;
     static final int MAX_FORMS_PER_BUTTON = 256;
@@ -36,7 +32,7 @@ public final class LookPackage {
     public static final float MAX_FORM_INPUT = 1_000_000f;
     private static final int MAGIC = 0x59534D4C; // YSML
     private static final int HEADER_BYTES = 8;
-    private static final int BUFFER_BYTES = 8192;
+    private static final int BUFFER_BYTES = 32 * 1024;
 
     private LookPackage() {}
 
@@ -65,21 +61,21 @@ public final class LookPackage {
         Objects.requireNonNull(model);
         checkLimits(maxPacked, maxUnpacked);
         MessageDigest sha256 = digest();
-        Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION);
         try (var file = new BufferedOutputStream(Files.newOutputStream(target), BUFFER_BYTES)) {
             var packed = new LimitedOutput(new DigestOutputStream(file, sha256), maxPacked);
             var header = new DataOutputStream(packed);
             header.writeInt(MAGIC);
             header.writeInt(VERSION);
-            var compressed = new DeflaterOutputStream(packed, deflater, BUFFER_BYTES);
-            var body = new BufferedOutputStream(compressed, BUFFER_BYTES);
-            var raw = new LimitedOutput(body, maxUnpacked);
-            LookPackagePayload.write(new DataOutputStream(raw), raw::remaining, model);
-            body.flush();
-            compressed.finish();
-            return descriptor(sha256, maxPacked - packed.remaining(), maxUnpacked - raw.remaining());
-        } finally {
-            deflater.end();
+            try (var compressed = LookPackageFrame.output(packed)) {
+                var body = new BufferedOutputStream(compressed, BUFFER_BYTES);
+                var raw = new LimitedOutput(body, maxUnpacked);
+                LookPackagePayload.write(new DataOutputStream(raw), raw::remaining, model);
+                body.flush();
+                compressed.closeWithoutClosingParentStream();
+                return descriptor(sha256, maxPacked - packed.remaining(), maxUnpacked - raw.remaining());
+            }
+        } catch (LinkageError error) {
+            throw new IOException("Look package: Zstandard unavailable", error);
         }
     }
 
@@ -98,15 +94,19 @@ public final class LookPackage {
     /** Streams the file once to check its schema and hash, discarding pixel and sound bytes using a fixed buffer. */
     public static Descriptor validate(Path source, int maxPacked, int maxUnpacked) throws IOException {
         checkLimits(maxPacked, maxUnpacked);
-        try (var channel = FileChannel.open(source)) {
-            var file = Channels.newInputStream(channel);
+        try (var channel = FileChannel.open(source, java.nio.file.StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             long length = channel.size();
             if (length > maxPacked) throw invalid("packed size limit exceeded");
-            MessageDigest sha256 = digest();
-            int unpacked = decode(new DigestInputStream(file, sha256), (int) length, maxUnpacked, false).unpackedBytes();
-            if (file.read() != -1) throw invalid("file length changed while validating");
-            return descriptor(sha256, (int) length, unpacked);
+            return validate(Channels.newInputStream(channel), (int) length, maxUnpacked);
         }
+    }
+
+    /** Validates the exact finite body without closing the caller's stream. */
+    public static Descriptor validate(InputStream source, int packedBytes, int maxUnpacked) throws IOException {
+        MessageDigest sha256 = digest();
+        int unpacked = decode(new DigestInputStream(source, sha256), packedBytes, maxUnpacked, false).unpackedBytes();
+        if (source.read() != -1) throw invalid("trailing packed bytes");
+        return descriptor(sha256, packedBytes, unpacked);
     }
 
     static boolean validFormId(String id) {
@@ -129,22 +129,17 @@ public final class LookPackage {
         var header = new DataInputStream(packed);
         if (header.readInt() != MAGIC) throw invalid("wrong magic");
         if (header.readInt() != VERSION) throw invalid("unsupported version");
-        Inflater inflater = new Inflater();
-        try {
-            var compressed = new InflaterInputStream(packed, inflater, BUFFER_BYTES);
+        try (var compressed = new LookPackageFrame.Input(packed)) {
             var body = new BufferedInputStream(new LimitedInput(compressed, maxUnpacked), BUFFER_BYTES);
             var raw = new LimitedInput(body, maxUnpacked);
             RawYsmModel model = LookPackagePayload.read(new DataInputStream(raw), raw::remaining, materialize);
             if (body.read() != -1) throw invalid("trailing payload");
-            // Probe the inflater directly so the byte budget cannot conceal any extra payload.
+            // Probe beyond the byte budget so excess output cannot masquerade as a complete body.
             if (compressed.read() != -1) throw invalid("unpacked size limit exceeded");
-            if (!inflater.finished() || inflater.getRemaining() != 0 || packed.remaining() != 0) {
-                throw invalid("incomplete or trailing packed frame");
-            }
+            if (packed.remaining() != 0) throw invalid("trailing packed frame");
             return new Decoded(model, maxUnpacked - raw.remaining());
-        } finally {
-            // Closing InflaterInputStream would close the caller's stream.
-            inflater.end();
+        } catch (LinkageError error) {
+            throw new IOException("Look package: Zstandard unavailable", error);
         }
     }
 

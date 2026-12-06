@@ -1,0 +1,8 @@
+physicalWindows=2
+coalescedWindows=0
+reusedWindows=2
+readBytes=263495
+directValidations=1
+stagedValidations=0
+bufferedUploadBytes=0
+peakBufferedUploadBytes=263495

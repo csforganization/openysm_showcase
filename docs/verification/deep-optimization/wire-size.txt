@@ -1,0 +1,19 @@
+1.1.0
+offer: 87
+texture update: 12
+default: 41
+custom: 110
+custom with indefinite action: 125
+finite action update: 36
+indefinite action update: 43
+stop action: 28
+
+1.2.0-dev.1
+offer: 54
+texture update: 10
+default: 34
+custom: 73
+custom with indefinite action: 82
+finite action update: 35
+indefinite action update: 34
+stop action: 25

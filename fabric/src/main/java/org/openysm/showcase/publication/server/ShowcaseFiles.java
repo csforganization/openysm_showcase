@@ -5,6 +5,7 @@ import org.openysm.showcase.publication.LookPackage;
 import org.openysm.showcase.publication.LookProtocol.Offer;
 
 import java.io.EOFException;
+import java.io.InputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -17,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -178,15 +180,60 @@ final class ShowcaseFiles {
 
     static Validation validate(Path path, Offer offer) {
         try {
-            // The validator hashes the actual compressed stream as it checks its schema and sizes.
-            LookPackage.Descriptor descriptor = LookPackage.validate(path, offer.packedBytes(), offer.unpackedBytes());
-            if (descriptor.packedBytes() != offer.packedBytes() || descriptor.unpackedBytes() != offer.unpackedBytes()) {
-                return new Validation(null, "invalid_package");
-            }
-            if (!descriptor.sha256().equals(offer.sha256())) return new Validation(null, "hash_mismatch");
-            return new Validation(descriptor, "published");
+            return verifyDescriptor(LookPackage.validate(path, offer.packedBytes(), offer.unpackedBytes()), offer);
         } catch (IOException | RuntimeException e) {
             return new Validation(null, "invalid_package");
+        }
+    }
+
+    /** The network decoder already allocated these chunks. Validate the same bytes without staging a copy. */
+    static Validation validate(List<byte[]> chunks, Offer offer) {
+        try (var source = new ChunkInput(chunks)) {
+            return verifyDescriptor(LookPackage.validate(source, offer.packedBytes(), offer.unpackedBytes()), offer);
+        } catch (IOException | RuntimeException e) {
+            return new Validation(null, "invalid_package");
+        }
+    }
+
+    private static Validation verifyDescriptor(LookPackage.Descriptor descriptor, Offer offer) {
+        if (descriptor.packedBytes() != offer.packedBytes() || descriptor.unpackedBytes() != offer.unpackedBytes()) {
+            return new Validation(null, "invalid_package");
+        }
+        if (!descriptor.sha256().equals(offer.sha256())) return new Validation(null, "hash_mismatch");
+        return new Validation(descriptor, "published");
+    }
+
+    private static final class ChunkInput extends InputStream {
+        private final List<byte[]> chunks;
+        private int index;
+        private int offset;
+
+        ChunkInput(List<byte[]> chunks) { this.chunks = chunks; }
+
+        private byte[] current() {
+            while (index < chunks.size()) {
+                byte[] chunk = chunks.get(index);
+                if (offset < chunk.length) return chunk;
+                index++;
+                offset = 0;
+            }
+            return null;
+        }
+
+        @Override public int read() {
+            byte[] chunk = current();
+            return chunk == null ? -1 : chunk[offset++] & 0xff;
+        }
+
+        @Override public int read(byte[] buffer, int destination, int length) {
+            Objects.checkFromIndexSize(destination, length, buffer.length);
+            if (length == 0) return 0;
+            byte[] chunk = current();
+            if (chunk == null) return -1;
+            int count = Math.min(length, chunk.length - offset);
+            System.arraycopy(chunk, offset, buffer, destination, count);
+            offset += count;
+            return count;
         }
     }
 

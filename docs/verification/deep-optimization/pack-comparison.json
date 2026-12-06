@@ -1,0 +1,3952 @@
+{
+  "schema": 1,
+  "mode": "cache",
+  "java": "openjdk version \"25.0.5.1.6\" 2026-11-17",
+  "jvm_flags": [
+    "--enable-native-access=ALL-UNNAMED",
+    "-Xms512m",
+    "-Xmx2048m",
+    "-XX:+UseG1GC",
+    "-Djava.awt.headless=true"
+  ],
+  "pack_limits": {
+    "packed_bytes": 8388608,
+    "unpacked_bytes": 33554432
+  },
+  "warmup_passes": 3,
+  "measured_passes": 7,
+  "scratch": "RAM requested",
+  "cpu_clock": "ThreadMXBean.getCurrentThreadCpuTime",
+  "wall_clock": "System.nanoTime",
+  "checks": {
+    "pack_validate_descriptor_match": true,
+    "round_trip_pixel_runtime_property_asset_and_count_parity": true
+  },
+  "selection": {
+    "discovered": 34,
+    "unreadable_before_quota": 0,
+    "rejected_before_quota": 1,
+    "selected": 15
+  },
+  "baseline": {
+    "sha256": "1d1f2d475bcfdf3d8263dab59853690bb020098d21a96fa506c3821f5838c8b7",
+    "corpus": {
+      "discovered": 34,
+      "unreadable_before_quota": 0,
+      "rejected_before_quota": 0,
+      "selected": 15
+    },
+    "totals": {
+      "input_cache_bytes": 49144555,
+      "input_deserialized_bytes": 49141955,
+      "package_packed_bytes": 18770385,
+      "package_unpacked_bytes": 95709598
+    },
+    "median_of_model_medians": {
+      "pack": {
+        "median_cpu_ns": 119919681,
+        "median_wall_ns": 120186828
+      },
+      "validate": {
+        "median_cpu_ns": 19688509,
+        "median_wall_ns": 19723810
+      },
+      "read_exact": {
+        "median_cpu_ns": 27683132,
+        "median_wall_ns": 29088529
+      }
+    },
+    "models": [
+      {
+        "sample": 1,
+        "input_cache_bytes": 1625406,
+        "input_deserialized_bytes": 1625220,
+        "package_packed_bytes": 560826,
+        "package_unpacked_bytes": 5365390,
+        "geometries": 2,
+        "bones": 244,
+        "cubes": 1653,
+        "faces": 9918,
+        "textures": 1,
+        "material_layers": 0,
+        "pixels": 1048576,
+        "animations": 119,
+        "keyframes": 13861,
+        "controllers": 0,
+        "controller_states": 0,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 0,
+        "sounds": 0,
+        "action_mappings": 18,
+        "form_buttons": 0,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 89435281,
+            "median_wall_ns": 89636641,
+            "passes": [
+              {
+                "cpu_ns": 88277039,
+                "wall_ns": 88440975
+              },
+              {
+                "cpu_ns": 88428121,
+                "wall_ns": 88589114
+              },
+              {
+                "cpu_ns": 92345523,
+                "wall_ns": 92610660
+              },
+              {
+                "cpu_ns": 89787140,
+                "wall_ns": 90001506
+              },
+              {
+                "cpu_ns": 89435281,
+                "wall_ns": 89636641
+              },
+              {
+                "cpu_ns": 87206592,
+                "wall_ns": 87364137
+              },
+              {
+                "cpu_ns": 94198739,
+                "wall_ns": 94533415
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 10764297,
+            "median_wall_ns": 10801288,
+            "passes": [
+              {
+                "cpu_ns": 10532218,
+                "wall_ns": 10550772
+              },
+              {
+                "cpu_ns": 10669503,
+                "wall_ns": 10696590
+              },
+              {
+                "cpu_ns": 11105182,
+                "wall_ns": 11132943
+              },
+              {
+                "cpu_ns": 11665241,
+                "wall_ns": 11715493
+              },
+              {
+                "cpu_ns": 10764297,
+                "wall_ns": 10801288
+              },
+              {
+                "cpu_ns": 10469570,
+                "wall_ns": 10493068
+              },
+              {
+                "cpu_ns": 11246751,
+                "wall_ns": 11281214
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 15269471,
+            "median_wall_ns": 15992542,
+            "passes": [
+              {
+                "cpu_ns": 14972615,
+                "wall_ns": 16045414
+              },
+              {
+                "cpu_ns": 15780525,
+                "wall_ns": 16999488
+              },
+              {
+                "cpu_ns": 15269471,
+                "wall_ns": 15315656
+              },
+              {
+                "cpu_ns": 14989948,
+                "wall_ns": 15992542
+              },
+              {
+                "cpu_ns": 15668445,
+                "wall_ns": 16644186
+              },
+              {
+                "cpu_ns": 15153418,
+                "wall_ns": 15192038
+              },
+              {
+                "cpu_ns": 15484564,
+                "wall_ns": 15555946
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 2,
+        "input_cache_bytes": 5242039,
+        "input_deserialized_bytes": 5241872,
+        "package_packed_bytes": 3826937,
+        "package_unpacked_bytes": 5061385,
+        "geometries": 2,
+        "bones": 273,
+        "cubes": 932,
+        "faces": 5592,
+        "textures": 1,
+        "material_layers": 0,
+        "pixels": 65536,
+        "animations": 255,
+        "keyframes": 50147,
+        "controllers": 16,
+        "controller_states": 10,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 0,
+        "sounds": 2,
+        "action_mappings": 27,
+        "form_buttons": 2,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 146685510,
+            "median_wall_ns": 147111336,
+            "passes": [
+              {
+                "cpu_ns": 146045693,
+                "wall_ns": 146312324
+              },
+              {
+                "cpu_ns": 149524438,
+                "wall_ns": 149879752
+              },
+              {
+                "cpu_ns": 149381772,
+                "wall_ns": 149788024
+              },
+              {
+                "cpu_ns": 146685510,
+                "wall_ns": 147111336
+              },
+              {
+                "cpu_ns": 144018737,
+                "wall_ns": 144358768
+              },
+              {
+                "cpu_ns": 142630501,
+                "wall_ns": 142941732
+              },
+              {
+                "cpu_ns": 146749363,
+                "wall_ns": 147179213
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 24946685,
+            "median_wall_ns": 25000294,
+            "passes": [
+              {
+                "cpu_ns": 24754070,
+                "wall_ns": 24829169
+              },
+              {
+                "cpu_ns": 25965900,
+                "wall_ns": 26036654
+              },
+              {
+                "cpu_ns": 25301696,
+                "wall_ns": 25368300
+              },
+              {
+                "cpu_ns": 24946685,
+                "wall_ns": 25000294
+              },
+              {
+                "cpu_ns": 25125166,
+                "wall_ns": 25182067
+              },
+              {
+                "cpu_ns": 24188217,
+                "wall_ns": 24233765
+              },
+              {
+                "cpu_ns": 24603180,
+                "wall_ns": 24666510
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 32152947,
+            "median_wall_ns": 32238023,
+            "passes": [
+              {
+                "cpu_ns": 32152947,
+                "wall_ns": 32208186
+              },
+              {
+                "cpu_ns": 34194581,
+                "wall_ns": 34295567
+              },
+              {
+                "cpu_ns": 33952378,
+                "wall_ns": 34055425
+              },
+              {
+                "cpu_ns": 32147295,
+                "wall_ns": 32238023
+              },
+              {
+                "cpu_ns": 32109499,
+                "wall_ns": 32173291
+              },
+              {
+                "cpu_ns": 31686458,
+                "wall_ns": 31760651
+              },
+              {
+                "cpu_ns": 32639983,
+                "wall_ns": 32762665
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 3,
+        "input_cache_bytes": 1139074,
+        "input_deserialized_bytes": 1138892,
+        "package_packed_bytes": 145169,
+        "package_unpacked_bytes": 645105,
+        "geometries": 2,
+        "bones": 121,
+        "cubes": 436,
+        "faces": 2616,
+        "textures": 1,
+        "material_layers": 0,
+        "pixels": 65536,
+        "animations": 102,
+        "keyframes": 7404,
+        "controllers": 0,
+        "controller_states": 0,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 0,
+        "sounds": 0,
+        "action_mappings": 8,
+        "form_buttons": 0,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 20367902,
+            "median_wall_ns": 20439509,
+            "passes": [
+              {
+                "cpu_ns": 20077489,
+                "wall_ns": 20123964
+              },
+              {
+                "cpu_ns": 21169559,
+                "wall_ns": 21249115
+              },
+              {
+                "cpu_ns": 20414953,
+                "wall_ns": 20483738
+              },
+              {
+                "cpu_ns": 20378263,
+                "wall_ns": 20452103
+              },
+              {
+                "cpu_ns": 19801504,
+                "wall_ns": 19861405
+              },
+              {
+                "cpu_ns": 19725448,
+                "wall_ns": 19779503
+              },
+              {
+                "cpu_ns": 20367902,
+                "wall_ns": 20439509
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 2896030,
+            "median_wall_ns": 2904982,
+            "passes": [
+              {
+                "cpu_ns": 2903679,
+                "wall_ns": 2909012
+              },
+              {
+                "cpu_ns": 3157405,
+                "wall_ns": 3167924
+              },
+              {
+                "cpu_ns": 3076177,
+                "wall_ns": 3087255
+              },
+              {
+                "cpu_ns": 2896030,
+                "wall_ns": 2904982
+              },
+              {
+                "cpu_ns": 2809337,
+                "wall_ns": 2817066
+              },
+              {
+                "cpu_ns": 2846232,
+                "wall_ns": 2854520
+              },
+              {
+                "cpu_ns": 2810866,
+                "wall_ns": 2818793
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 3935414,
+            "median_wall_ns": 3946296,
+            "passes": [
+              {
+                "cpu_ns": 3845875,
+                "wall_ns": 3854879
+              },
+              {
+                "cpu_ns": 4405229,
+                "wall_ns": 4421428
+              },
+              {
+                "cpu_ns": 3935414,
+                "wall_ns": 3946296
+              },
+              {
+                "cpu_ns": 4043622,
+                "wall_ns": 4064332
+              },
+              {
+                "cpu_ns": 3933836,
+                "wall_ns": 3944153
+              },
+              {
+                "cpu_ns": 3797310,
+                "wall_ns": 3811071
+              },
+              {
+                "cpu_ns": 3941796,
+                "wall_ns": 3955089
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 4,
+        "input_cache_bytes": 5174252,
+        "input_deserialized_bytes": 5174047,
+        "package_packed_bytes": 1368323,
+        "package_unpacked_bytes": 21455128,
+        "geometries": 3,
+        "bones": 801,
+        "cubes": 6433,
+        "faces": 38598,
+        "textures": 2,
+        "material_layers": 0,
+        "pixels": 4198400,
+        "animations": 362,
+        "keyframes": 54541,
+        "controllers": 6,
+        "controller_states": 60,
+        "vehicles": 0,
+        "projectiles": 1,
+        "functions": 0,
+        "sounds": 0,
+        "action_mappings": 36,
+        "form_buttons": 4,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 336983779,
+            "median_wall_ns": 338550548,
+            "passes": [
+              {
+                "cpu_ns": 327962183,
+                "wall_ns": 329610562
+              },
+              {
+                "cpu_ns": 349181823,
+                "wall_ns": 351206757
+              },
+              {
+                "cpu_ns": 349344607,
+                "wall_ns": 351314354
+              },
+              {
+                "cpu_ns": 336983779,
+                "wall_ns": 338550548
+              },
+              {
+                "cpu_ns": 326258083,
+                "wall_ns": 327755420
+              },
+              {
+                "cpu_ns": 322707445,
+                "wall_ns": 324407606
+              },
+              {
+                "cpu_ns": 337578901,
+                "wall_ns": 339255602
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 34117934,
+            "median_wall_ns": 34176466,
+            "passes": [
+              {
+                "cpu_ns": 33772275,
+                "wall_ns": 33844905
+              },
+              {
+                "cpu_ns": 35870215,
+                "wall_ns": 35979774
+              },
+              {
+                "cpu_ns": 36610205,
+                "wall_ns": 36722995
+              },
+              {
+                "cpu_ns": 35719735,
+                "wall_ns": 35828740
+              },
+              {
+                "cpu_ns": 34117934,
+                "wall_ns": 34176466
+              },
+              {
+                "cpu_ns": 33320267,
+                "wall_ns": 33393854
+              },
+              {
+                "cpu_ns": 33346016,
+                "wall_ns": 33416048
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 54821234,
+            "median_wall_ns": 57933553,
+            "passes": [
+              {
+                "cpu_ns": 52499988,
+                "wall_ns": 55197507
+              },
+              {
+                "cpu_ns": 55283127,
+                "wall_ns": 58399817
+              },
+              {
+                "cpu_ns": 56857396,
+                "wall_ns": 59692050
+              },
+              {
+                "cpu_ns": 55608287,
+                "wall_ns": 58409356
+              },
+              {
+                "cpu_ns": 52735249,
+                "wall_ns": 55722462
+              },
+              {
+                "cpu_ns": 54349653,
+                "wall_ns": 57664587
+              },
+              {
+                "cpu_ns": 54821234,
+                "wall_ns": 57933553
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 5,
+        "input_cache_bytes": 6265467,
+        "input_deserialized_bytes": 6265248,
+        "package_packed_bytes": 1628839,
+        "package_unpacked_bytes": 9759000,
+        "geometries": 2,
+        "bones": 1297,
+        "cubes": 7824,
+        "faces": 46944,
+        "textures": 2,
+        "material_layers": 2,
+        "pixels": 1048576,
+        "animations": 345,
+        "keyframes": 59135,
+        "controllers": 2,
+        "controller_states": 17,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 5,
+        "sounds": 0,
+        "action_mappings": 47,
+        "form_buttons": 5,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 249386045,
+            "median_wall_ns": 250803640,
+            "passes": [
+              {
+                "cpu_ns": 253078774,
+                "wall_ns": 254463593
+              },
+              {
+                "cpu_ns": 249386045,
+                "wall_ns": 249802494
+              },
+              {
+                "cpu_ns": 266242674,
+                "wall_ns": 267990527
+              },
+              {
+                "cpu_ns": 253782553,
+                "wall_ns": 255398459
+              },
+              {
+                "cpu_ns": 248101368,
+                "wall_ns": 249485929
+              },
+              {
+                "cpu_ns": 246340762,
+                "wall_ns": 247964494
+              },
+              {
+                "cpu_ns": 249222592,
+                "wall_ns": 250803640
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 30008827,
+            "median_wall_ns": 30065974,
+            "passes": [
+              {
+                "cpu_ns": 31106665,
+                "wall_ns": 31240846
+              },
+              {
+                "cpu_ns": 30008827,
+                "wall_ns": 30065974
+              },
+              {
+                "cpu_ns": 31960014,
+                "wall_ns": 32075167
+              },
+              {
+                "cpu_ns": 29136097,
+                "wall_ns": 29191462
+              },
+              {
+                "cpu_ns": 29745634,
+                "wall_ns": 29812436
+              },
+              {
+                "cpu_ns": 29450034,
+                "wall_ns": 29512985
+              },
+              {
+                "cpu_ns": 30530508,
+                "wall_ns": 30606786
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 51042225,
+            "median_wall_ns": 51160672,
+            "passes": [
+              {
+                "cpu_ns": 53117695,
+                "wall_ns": 53290363
+              },
+              {
+                "cpu_ns": 51160522,
+                "wall_ns": 54483657
+              },
+              {
+                "cpu_ns": 53330915,
+                "wall_ns": 53522060
+              },
+              {
+                "cpu_ns": 49412595,
+                "wall_ns": 49543397
+              },
+              {
+                "cpu_ns": 51042225,
+                "wall_ns": 51160672
+              },
+              {
+                "cpu_ns": 50087159,
+                "wall_ns": 50227793
+              },
+              {
+                "cpu_ns": 50633263,
+                "wall_ns": 50747693
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 6,
+        "input_cache_bytes": 4462486,
+        "input_deserialized_bytes": 4462246,
+        "package_packed_bytes": 1115741,
+        "package_unpacked_bytes": 4959432,
+        "geometries": 2,
+        "bones": 435,
+        "cubes": 4320,
+        "faces": 25920,
+        "textures": 1,
+        "material_layers": 0,
+        "pixels": 262144,
+        "animations": 293,
+        "keyframes": 83358,
+        "controllers": 0,
+        "controller_states": 0,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 0,
+        "sounds": 0,
+        "action_mappings": 26,
+        "form_buttons": 1,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 136449755,
+            "median_wall_ns": 136777658,
+            "passes": [
+              {
+                "cpu_ns": 141516831,
+                "wall_ns": 141957773
+              },
+              {
+                "cpu_ns": 136957810,
+                "wall_ns": 137196852
+              },
+              {
+                "cpu_ns": 138729685,
+                "wall_ns": 139096791
+              },
+              {
+                "cpu_ns": 136449755,
+                "wall_ns": 136777658
+              },
+              {
+                "cpu_ns": 134536981,
+                "wall_ns": 134820160
+              },
+              {
+                "cpu_ns": 133696497,
+                "wall_ns": 133999017
+              },
+              {
+                "cpu_ns": 135250084,
+                "wall_ns": 135588058
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 22558316,
+            "median_wall_ns": 22596477,
+            "passes": [
+              {
+                "cpu_ns": 23962320,
+                "wall_ns": 24023569
+              },
+              {
+                "cpu_ns": 22558316,
+                "wall_ns": 22596477
+              },
+              {
+                "cpu_ns": 22679220,
+                "wall_ns": 22740781
+              },
+              {
+                "cpu_ns": 23088900,
+                "wall_ns": 23128473
+              },
+              {
+                "cpu_ns": 22082457,
+                "wall_ns": 22143822
+              },
+              {
+                "cpu_ns": 22339761,
+                "wall_ns": 22387832
+              },
+              {
+                "cpu_ns": 22012627,
+                "wall_ns": 22058563
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 34570538,
+            "median_wall_ns": 34658720,
+            "passes": [
+              {
+                "cpu_ns": 35360016,
+                "wall_ns": 35465771
+              },
+              {
+                "cpu_ns": 34498839,
+                "wall_ns": 34564032
+              },
+              {
+                "cpu_ns": 36166400,
+                "wall_ns": 36292947
+              },
+              {
+                "cpu_ns": 34510383,
+                "wall_ns": 34608978
+              },
+              {
+                "cpu_ns": 34570538,
+                "wall_ns": 34658720
+              },
+              {
+                "cpu_ns": 34800196,
+                "wall_ns": 34884475
+              },
+              {
+                "cpu_ns": 34362566,
+                "wall_ns": 34444541
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 7,
+        "input_cache_bytes": 121330,
+        "input_deserialized_bytes": 121216,
+        "package_packed_bytes": 38288,
+        "package_unpacked_bytes": 1158724,
+        "geometries": 2,
+        "bones": 34,
+        "cubes": 175,
+        "faces": 1050,
+        "textures": 1,
+        "material_layers": 0,
+        "pixels": 262144,
+        "animations": 34,
+        "keyframes": 252,
+        "controllers": 0,
+        "controller_states": 0,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 0,
+        "sounds": 0,
+        "action_mappings": 0,
+        "form_buttons": 0,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 15240443,
+            "median_wall_ns": 15282312,
+            "passes": [
+              {
+                "cpu_ns": 15947152,
+                "wall_ns": 16005576
+              },
+              {
+                "cpu_ns": 15107868,
+                "wall_ns": 15142625
+              },
+              {
+                "cpu_ns": 16276889,
+                "wall_ns": 17287600
+              },
+              {
+                "cpu_ns": 16371155,
+                "wall_ns": 16432153
+              },
+              {
+                "cpu_ns": 15240443,
+                "wall_ns": 15282312
+              },
+              {
+                "cpu_ns": 15079746,
+                "wall_ns": 15124630
+              },
+              {
+                "cpu_ns": 15146536,
+                "wall_ns": 15193959
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 1503502,
+            "median_wall_ns": 1508332,
+            "passes": [
+              {
+                "cpu_ns": 2217066,
+                "wall_ns": 2228079
+              },
+              {
+                "cpu_ns": 1503502,
+                "wall_ns": 1508332
+              },
+              {
+                "cpu_ns": 1593403,
+                "wall_ns": 1597623
+              },
+              {
+                "cpu_ns": 1568441,
+                "wall_ns": 1576401
+              },
+              {
+                "cpu_ns": 1479568,
+                "wall_ns": 1483194
+              },
+              {
+                "cpu_ns": 1444356,
+                "wall_ns": 1447650
+              },
+              {
+                "cpu_ns": 1487962,
+                "wall_ns": 1492275
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 1961399,
+            "median_wall_ns": 1968987,
+            "passes": [
+              {
+                "cpu_ns": 2060953,
+                "wall_ns": 2068956
+              },
+              {
+                "cpu_ns": 1901634,
+                "wall_ns": 1907509
+              },
+              {
+                "cpu_ns": 2088243,
+                "wall_ns": 2109546
+              },
+              {
+                "cpu_ns": 2214283,
+                "wall_ns": 2226010
+              },
+              {
+                "cpu_ns": 1839051,
+                "wall_ns": 1844781
+              },
+              {
+                "cpu_ns": 1961399,
+                "wall_ns": 1968987
+              },
+              {
+                "cpu_ns": 1761249,
+                "wall_ns": 1766910
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 8,
+        "input_cache_bytes": 6399246,
+        "input_deserialized_bytes": 6399023,
+        "package_packed_bytes": 3815069,
+        "package_unpacked_bytes": 8793594,
+        "geometries": 3,
+        "bones": 703,
+        "cubes": 2693,
+        "faces": 16158,
+        "textures": 6,
+        "material_layers": 0,
+        "pixels": 804096,
+        "animations": 271,
+        "keyframes": 74640,
+        "controllers": 9,
+        "controller_states": 43,
+        "vehicles": 0,
+        "projectiles": 1,
+        "functions": 0,
+        "sounds": 27,
+        "action_mappings": 22,
+        "form_buttons": 2,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 233114652,
+            "median_wall_ns": 234406286,
+            "passes": [
+              {
+                "cpu_ns": 237292191,
+                "wall_ns": 238875401
+              },
+              {
+                "cpu_ns": 233114652,
+                "wall_ns": 234406286
+              },
+              {
+                "cpu_ns": 238511607,
+                "wall_ns": 239220310
+              },
+              {
+                "cpu_ns": 243798892,
+                "wall_ns": 245828727
+              },
+              {
+                "cpu_ns": 229029895,
+                "wall_ns": 230439286
+              },
+              {
+                "cpu_ns": 230103156,
+                "wall_ns": 231527942
+              },
+              {
+                "cpu_ns": 226669721,
+                "wall_ns": 227989586
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 34278097,
+            "median_wall_ns": 34348249,
+            "passes": [
+              {
+                "cpu_ns": 34255805,
+                "wall_ns": 34309273
+              },
+              {
+                "cpu_ns": 34383010,
+                "wall_ns": 34433029
+              },
+              {
+                "cpu_ns": 35265700,
+                "wall_ns": 35365065
+              },
+              {
+                "cpu_ns": 36058290,
+                "wall_ns": 36186506
+              },
+              {
+                "cpu_ns": 34278097,
+                "wall_ns": 34348249
+              },
+              {
+                "cpu_ns": 33465528,
+                "wall_ns": 33524684
+              },
+              {
+                "cpu_ns": 33504270,
+                "wall_ns": 33560720
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 45519422,
+            "median_wall_ns": 45624950,
+            "passes": [
+              {
+                "cpu_ns": 45366826,
+                "wall_ns": 45454779
+              },
+              {
+                "cpu_ns": 45893091,
+                "wall_ns": 45973473
+              },
+              {
+                "cpu_ns": 47346566,
+                "wall_ns": 47499079
+              },
+              {
+                "cpu_ns": 47614203,
+                "wall_ns": 47789661
+              },
+              {
+                "cpu_ns": 44983288,
+                "wall_ns": 45095876
+              },
+              {
+                "cpu_ns": 45408835,
+                "wall_ns": 45533097
+              },
+              {
+                "cpu_ns": 45519422,
+                "wall_ns": 45624950
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 9,
+        "input_cache_bytes": 1225210,
+        "input_deserialized_bytes": 1225097,
+        "package_packed_bytes": 162790,
+        "package_unpacked_bytes": 4614990,
+        "geometries": 2,
+        "bones": 126,
+        "cubes": 426,
+        "faces": 2556,
+        "textures": 1,
+        "material_layers": 0,
+        "pixels": 1048576,
+        "animations": 88,
+        "keyframes": 10758,
+        "controllers": 0,
+        "controller_states": 0,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 0,
+        "sounds": 0,
+        "action_mappings": 8,
+        "form_buttons": 0,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 56838875,
+            "median_wall_ns": 57313027,
+            "passes": [
+              {
+                "cpu_ns": 56838875,
+                "wall_ns": 56983468
+              },
+              {
+                "cpu_ns": 57575241,
+                "wall_ns": 57688439
+              },
+              {
+                "cpu_ns": 59432404,
+                "wall_ns": 59615538
+              },
+              {
+                "cpu_ns": 59938595,
+                "wall_ns": 60229112
+              },
+              {
+                "cpu_ns": 55344604,
+                "wall_ns": 55487209
+              },
+              {
+                "cpu_ns": 56262619,
+                "wall_ns": 57313027
+              },
+              {
+                "cpu_ns": 55765642,
+                "wall_ns": 55882651
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 6526888,
+            "median_wall_ns": 6543627,
+            "passes": [
+              {
+                "cpu_ns": 6481523,
+                "wall_ns": 6493712
+              },
+              {
+                "cpu_ns": 6580679,
+                "wall_ns": 6593885
+              },
+              {
+                "cpu_ns": 6842411,
+                "wall_ns": 6860437
+              },
+              {
+                "cpu_ns": 7027447,
+                "wall_ns": 7075333
+              },
+              {
+                "cpu_ns": 6477530,
+                "wall_ns": 6499508
+              },
+              {
+                "cpu_ns": 6526888,
+                "wall_ns": 6543627
+              },
+              {
+                "cpu_ns": 6345237,
+                "wall_ns": 6357567
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 7959648,
+            "median_wall_ns": 7976183,
+            "passes": [
+              {
+                "cpu_ns": 8168680,
+                "wall_ns": 8188221
+              },
+              {
+                "cpu_ns": 7959648,
+                "wall_ns": 7976183
+              },
+              {
+                "cpu_ns": 8503493,
+                "wall_ns": 9685067
+              },
+              {
+                "cpu_ns": 8969475,
+                "wall_ns": 9010889
+              },
+              {
+                "cpu_ns": 7759084,
+                "wall_ns": 7779107
+              },
+              {
+                "cpu_ns": 7921815,
+                "wall_ns": 7945104
+              },
+              {
+                "cpu_ns": 7758173,
+                "wall_ns": 7775088
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 10,
+        "input_cache_bytes": 3984128,
+        "input_deserialized_bytes": 3983924,
+        "package_packed_bytes": 2025618,
+        "package_unpacked_bytes": 3640652,
+        "geometries": 2,
+        "bones": 294,
+        "cubes": 1469,
+        "faces": 8788,
+        "textures": 1,
+        "material_layers": 0,
+        "pixels": 65536,
+        "animations": 351,
+        "keyframes": 69612,
+        "controllers": 33,
+        "controller_states": 24,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 0,
+        "sounds": 2,
+        "action_mappings": 14,
+        "form_buttons": 2,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 119444123,
+            "median_wall_ns": 119689520,
+            "passes": [
+              {
+                "cpu_ns": 119444123,
+                "wall_ns": 119689520
+              },
+              {
+                "cpu_ns": 120527257,
+                "wall_ns": 120742783
+              },
+              {
+                "cpu_ns": 124226523,
+                "wall_ns": 124594184
+              },
+              {
+                "cpu_ns": 126672037,
+                "wall_ns": 127299318
+              },
+              {
+                "cpu_ns": 117036634,
+                "wall_ns": 117337192
+              },
+              {
+                "cpu_ns": 118921774,
+                "wall_ns": 119234480
+              },
+              {
+                "cpu_ns": 116591947,
+                "wall_ns": 116836685
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 21238661,
+            "median_wall_ns": 21273924,
+            "passes": [
+              {
+                "cpu_ns": 20928462,
+                "wall_ns": 20959531
+              },
+              {
+                "cpu_ns": 21238661,
+                "wall_ns": 21273924
+              },
+              {
+                "cpu_ns": 21929704,
+                "wall_ns": 22018197
+              },
+              {
+                "cpu_ns": 22110629,
+                "wall_ns": 22177389
+              },
+              {
+                "cpu_ns": 20678933,
+                "wall_ns": 20716975
+              },
+              {
+                "cpu_ns": 21699874,
+                "wall_ns": 21742344
+              },
+              {
+                "cpu_ns": 20481818,
+                "wall_ns": 20518965
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 27683132,
+            "median_wall_ns": 29531690,
+            "passes": [
+              {
+                "cpu_ns": 27532631,
+                "wall_ns": 30658227
+              },
+              {
+                "cpu_ns": 29516073,
+                "wall_ns": 29570514
+              },
+              {
+                "cpu_ns": 29424496,
+                "wall_ns": 29531690
+              },
+              {
+                "cpu_ns": 29681135,
+                "wall_ns": 29851722
+              },
+              {
+                "cpu_ns": 27259815,
+                "wall_ns": 27320671
+              },
+              {
+                "cpu_ns": 27683132,
+                "wall_ns": 27760424
+              },
+              {
+                "cpu_ns": 27201492,
+                "wall_ns": 27270595
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 11,
+        "input_cache_bytes": 2550333,
+        "input_deserialized_bytes": 2550129,
+        "package_packed_bytes": 783997,
+        "package_unpacked_bytes": 2741749,
+        "geometries": 2,
+        "bones": 181,
+        "cubes": 2594,
+        "faces": 15564,
+        "textures": 1,
+        "material_layers": 1,
+        "pixels": 131072,
+        "animations": 272,
+        "keyframes": 44566,
+        "controllers": 18,
+        "controller_states": 49,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 0,
+        "sounds": 0,
+        "action_mappings": 9,
+        "form_buttons": 1,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 91478941,
+            "median_wall_ns": 91679206,
+            "passes": [
+              {
+                "cpu_ns": 92575048,
+                "wall_ns": 92750528
+              },
+              {
+                "cpu_ns": 91324164,
+                "wall_ns": 91474157
+              },
+              {
+                "cpu_ns": 95212187,
+                "wall_ns": 95511463
+              },
+              {
+                "cpu_ns": 99157522,
+                "wall_ns": 99817329
+              },
+              {
+                "cpu_ns": 90727285,
+                "wall_ns": 90974820
+              },
+              {
+                "cpu_ns": 91478941,
+                "wall_ns": 91679206
+              },
+              {
+                "cpu_ns": 90544081,
+                "wall_ns": 90736371
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 13704444,
+            "median_wall_ns": 13739090,
+            "passes": [
+              {
+                "cpu_ns": 13744466,
+                "wall_ns": 13772013
+              },
+              {
+                "cpu_ns": 13628914,
+                "wall_ns": 13652006
+              },
+              {
+                "cpu_ns": 14350204,
+                "wall_ns": 14390222
+              },
+              {
+                "cpu_ns": 16120240,
+                "wall_ns": 16357089
+              },
+              {
+                "cpu_ns": 13704444,
+                "wall_ns": 13739090
+              },
+              {
+                "cpu_ns": 13542448,
+                "wall_ns": 13571003
+              },
+              {
+                "cpu_ns": 13345857,
+                "wall_ns": 13372239
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 20728270,
+            "median_wall_ns": 20767871,
+            "passes": [
+              {
+                "cpu_ns": 20446117,
+                "wall_ns": 20488876
+              },
+              {
+                "cpu_ns": 20728270,
+                "wall_ns": 20767871
+              },
+              {
+                "cpu_ns": 21881222,
+                "wall_ns": 21951216
+              },
+              {
+                "cpu_ns": 23097749,
+                "wall_ns": 23270857
+              },
+              {
+                "cpu_ns": 20376539,
+                "wall_ns": 20427674
+              },
+              {
+                "cpu_ns": 20956015,
+                "wall_ns": 21014343
+              },
+              {
+                "cpu_ns": 20452249,
+                "wall_ns": 20506436
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 12,
+        "input_cache_bytes": 3928112,
+        "input_deserialized_bytes": 3927951,
+        "package_packed_bytes": 1182883,
+        "package_unpacked_bytes": 12117769,
+        "geometries": 2,
+        "bones": 292,
+        "cubes": 6194,
+        "faces": 37164,
+        "textures": 2,
+        "material_layers": 0,
+        "pixels": 2097152,
+        "animations": 83,
+        "keyframes": 8998,
+        "controllers": 0,
+        "controller_states": 0,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 6,
+        "sounds": 0,
+        "action_mappings": 9,
+        "form_buttons": 1,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 172879492,
+            "median_wall_ns": 174040915,
+            "passes": [
+              {
+                "cpu_ns": 174081832,
+                "wall_ns": 174406647
+              },
+              {
+                "cpu_ns": 172879492,
+                "wall_ns": 174040915
+              },
+              {
+                "cpu_ns": 177337066,
+                "wall_ns": 177838091
+              },
+              {
+                "cpu_ns": 184467879,
+                "wall_ns": 186361191
+              },
+              {
+                "cpu_ns": 171063079,
+                "wall_ns": 172532925
+              },
+              {
+                "cpu_ns": 172156721,
+                "wall_ns": 172551421
+              },
+              {
+                "cpu_ns": 168543963,
+                "wall_ns": 169668123
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 19688509,
+            "median_wall_ns": 19723810,
+            "passes": [
+              {
+                "cpu_ns": 19688509,
+                "wall_ns": 19723810
+              },
+              {
+                "cpu_ns": 19719766,
+                "wall_ns": 19754650
+              },
+              {
+                "cpu_ns": 20926333,
+                "wall_ns": 21013306
+              },
+              {
+                "cpu_ns": 20766371,
+                "wall_ns": 20838336
+              },
+              {
+                "cpu_ns": 19473778,
+                "wall_ns": 19519583
+              },
+              {
+                "cpu_ns": 19364229,
+                "wall_ns": 19400191
+              },
+              {
+                "cpu_ns": 19295720,
+                "wall_ns": 19335610
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 35742745,
+            "median_wall_ns": 38372326,
+            "passes": [
+              {
+                "cpu_ns": 35586074,
+                "wall_ns": 35673968
+              },
+              {
+                "cpu_ns": 35742745,
+                "wall_ns": 35822020
+              },
+              {
+                "cpu_ns": 36941336,
+                "wall_ns": 39655921
+              },
+              {
+                "cpu_ns": 51286448,
+                "wall_ns": 51609203
+              },
+              {
+                "cpu_ns": 38273785,
+                "wall_ns": 38372326
+              },
+              {
+                "cpu_ns": 35677874,
+                "wall_ns": 38841430
+              },
+              {
+                "cpu_ns": 35448554,
+                "wall_ns": 35533733
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 13,
+        "input_cache_bytes": 923852,
+        "input_deserialized_bytes": 923729,
+        "package_packed_bytes": 203005,
+        "package_unpacked_bytes": 3828899,
+        "geometries": 3,
+        "bones": 168,
+        "cubes": 715,
+        "faces": 4290,
+        "textures": 2,
+        "material_layers": 2,
+        "pixels": 787456,
+        "animations": 153,
+        "keyframes": 17374,
+        "controllers": 0,
+        "controller_states": 0,
+        "vehicles": 0,
+        "projectiles": 1,
+        "functions": 0,
+        "sounds": 0,
+        "action_mappings": 11,
+        "form_buttons": 0,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 59059050,
+            "median_wall_ns": 60065505,
+            "passes": [
+              {
+                "cpu_ns": 59059050,
+                "wall_ns": 60065505
+              },
+              {
+                "cpu_ns": 59133028,
+                "wall_ns": 60068909
+              },
+              {
+                "cpu_ns": 61027985,
+                "wall_ns": 61216389
+              },
+              {
+                "cpu_ns": 81413000,
+                "wall_ns": 83275044
+              },
+              {
+                "cpu_ns": 58255977,
+                "wall_ns": 59179374
+              },
+              {
+                "cpu_ns": 58233666,
+                "wall_ns": 58371088
+              },
+              {
+                "cpu_ns": 58344363,
+                "wall_ns": 58474671
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 6877870,
+            "median_wall_ns": 6893449,
+            "passes": [
+              {
+                "cpu_ns": 6901621,
+                "wall_ns": 6914847
+              },
+              {
+                "cpu_ns": 6877870,
+                "wall_ns": 6893449
+              },
+              {
+                "cpu_ns": 7264475,
+                "wall_ns": 7286725
+              },
+              {
+                "cpu_ns": 10305676,
+                "wall_ns": 10768910
+              },
+              {
+                "cpu_ns": 6682299,
+                "wall_ns": 6697356
+              },
+              {
+                "cpu_ns": 6772344,
+                "wall_ns": 6789059
+              },
+              {
+                "cpu_ns": 6845962,
+                "wall_ns": 6862952
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 9162175,
+            "median_wall_ns": 9424556,
+            "passes": [
+              {
+                "cpu_ns": 8869721,
+                "wall_ns": 8892379
+              },
+              {
+                "cpu_ns": 8868712,
+                "wall_ns": 8887539
+              },
+              {
+                "cpu_ns": 9627563,
+                "wall_ns": 10520662
+              },
+              {
+                "cpu_ns": 9227332,
+                "wall_ns": 9424556
+              },
+              {
+                "cpu_ns": 9063372,
+                "wall_ns": 9084814
+              },
+              {
+                "cpu_ns": 9162175,
+                "wall_ns": 10239063
+              },
+              {
+                "cpu_ns": 9322278,
+                "wall_ns": 10083074
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 14,
+        "input_cache_bytes": 2999058,
+        "input_deserialized_bytes": 2998935,
+        "package_packed_bytes": 1103828,
+        "package_unpacked_bytes": 6782356,
+        "geometries": 2,
+        "bones": 312,
+        "cubes": 2363,
+        "faces": 14178,
+        "textures": 1,
+        "material_layers": 0,
+        "pixels": 1048576,
+        "animations": 217,
+        "keyframes": 58514,
+        "controllers": 3,
+        "controller_states": 18,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 0,
+        "sounds": 2,
+        "action_mappings": 27,
+        "form_buttons": 4,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 137660904,
+            "median_wall_ns": 137935414,
+            "passes": [
+              {
+                "cpu_ns": 137660904,
+                "wall_ns": 137935414
+              },
+              {
+                "cpu_ns": 136625094,
+                "wall_ns": 136855724
+              },
+              {
+                "cpu_ns": 145855653,
+                "wall_ns": 146276135
+              },
+              {
+                "cpu_ns": 143139947,
+                "wall_ns": 144961308
+              },
+              {
+                "cpu_ns": 135890921,
+                "wall_ns": 136231754
+              },
+              {
+                "cpu_ns": 139920834,
+                "wall_ns": 140227375
+              },
+              {
+                "cpu_ns": 135676539,
+                "wall_ns": 135956686
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 20233985,
+            "median_wall_ns": 20266242,
+            "passes": [
+              {
+                "cpu_ns": 20233985,
+                "wall_ns": 20266242
+              },
+              {
+                "cpu_ns": 20172673,
+                "wall_ns": 20206554
+              },
+              {
+                "cpu_ns": 21361262,
+                "wall_ns": 21428895
+              },
+              {
+                "cpu_ns": 22114232,
+                "wall_ns": 22635076
+              },
+              {
+                "cpu_ns": 20272750,
+                "wall_ns": 20313847
+              },
+              {
+                "cpu_ns": 20157229,
+                "wall_ns": 20203570
+              },
+              {
+                "cpu_ns": 20062982,
+                "wall_ns": 20103856
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 28247737,
+            "median_wall_ns": 29088529,
+            "passes": [
+              {
+                "cpu_ns": 27670633,
+                "wall_ns": 29088529
+              },
+              {
+                "cpu_ns": 27571963,
+                "wall_ns": 28823134
+              },
+              {
+                "cpu_ns": 29301735,
+                "wall_ns": 29384124
+              },
+              {
+                "cpu_ns": 36201443,
+                "wall_ns": 38169572
+              },
+              {
+                "cpu_ns": 27872378,
+                "wall_ns": 29258610
+              },
+              {
+                "cpu_ns": 28453491,
+                "wall_ns": 28520362
+              },
+              {
+                "cpu_ns": 28247737,
+                "wall_ns": 28318445
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 15,
+        "input_cache_bytes": 3104562,
+        "input_deserialized_bytes": 3104426,
+        "package_packed_bytes": 809072,
+        "package_unpacked_bytes": 4785425,
+        "geometries": 2,
+        "bones": 481,
+        "cubes": 2907,
+        "faces": 17442,
+        "textures": 1,
+        "material_layers": 1,
+        "pixels": 524288,
+        "animations": 314,
+        "keyframes": 54295,
+        "controllers": 1,
+        "controller_states": 9,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 3,
+        "sounds": 2,
+        "action_mappings": 28,
+        "form_buttons": 4,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 119919681,
+            "median_wall_ns": 120186828,
+            "passes": [
+              {
+                "cpu_ns": 119919681,
+                "wall_ns": 120186828
+              },
+              {
+                "cpu_ns": 118436526,
+                "wall_ns": 118640499
+              },
+              {
+                "cpu_ns": 120114355,
+                "wall_ns": 120459437
+              },
+              {
+                "cpu_ns": 128204042,
+                "wall_ns": 128569819
+              },
+              {
+                "cpu_ns": 119569579,
+                "wall_ns": 119884156
+              },
+              {
+                "cpu_ns": 116936969,
+                "wall_ns": 117217834
+              },
+              {
+                "cpu_ns": 121916450,
+                "wall_ns": 122237867
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 17180342,
+            "median_wall_ns": 17211647,
+            "passes": [
+              {
+                "cpu_ns": 16824118,
+                "wall_ns": 16862250
+              },
+              {
+                "cpu_ns": 17180342,
+                "wall_ns": 17211647
+              },
+              {
+                "cpu_ns": 17263411,
+                "wall_ns": 17304793
+              },
+              {
+                "cpu_ns": 17823646,
+                "wall_ns": 17877405
+              },
+              {
+                "cpu_ns": 17094502,
+                "wall_ns": 17146025
+              },
+              {
+                "cpu_ns": 16567576,
+                "wall_ns": 16601196
+              },
+              {
+                "cpu_ns": 18247271,
+                "wall_ns": 18309489
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 26284066,
+            "median_wall_ns": 26637244,
+            "passes": [
+              {
+                "cpu_ns": 25469547,
+                "wall_ns": 25515512
+              },
+              {
+                "cpu_ns": 26192150,
+                "wall_ns": 26266251
+              },
+              {
+                "cpu_ns": 27105664,
+                "wall_ns": 28515808
+              },
+              {
+                "cpu_ns": 27419843,
+                "wall_ns": 27558796
+              },
+              {
+                "cpu_ns": 26284066,
+                "wall_ns": 26385214
+              },
+              {
+                "cpu_ns": 25100676,
+                "wall_ns": 26637244
+              },
+              {
+                "cpu_ns": 27212555,
+                "wall_ns": 28692050
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "candidate": {
+    "sha256": "90247f8078171a7882fba192ee1ef1e58a1573712b28189a824c41d88c1baa05",
+    "development_overlay": false,
+    "corpus": {
+      "discovered": 34,
+      "unreadable_before_quota": 0,
+      "rejected_before_quota": 0,
+      "selected": 15
+    },
+    "totals": {
+      "input_cache_bytes": 49144555,
+      "input_deserialized_bytes": 49141955,
+      "package_packed_bytes": 17079402,
+      "package_unpacked_bytes": 94818323
+    },
+    "median_of_model_medians": {
+      "pack": {
+        "median_cpu_ns": 60371507,
+        "median_wall_ns": 60570240
+      },
+      "validate": {
+        "median_cpu_ns": 10217657,
+        "median_wall_ns": 10245382
+      },
+      "read_exact": {
+        "median_cpu_ns": 19264404,
+        "median_wall_ns": 19318310
+      }
+    },
+    "models": [
+      {
+        "sample": 1,
+        "input_cache_bytes": 1625406,
+        "input_deserialized_bytes": 1625220,
+        "package_packed_bytes": 531796,
+        "package_unpacked_bytes": 5333509,
+        "geometries": 2,
+        "bones": 244,
+        "cubes": 1653,
+        "faces": 9918,
+        "textures": 1,
+        "material_layers": 0,
+        "pixels": 1048576,
+        "animations": 119,
+        "keyframes": 13861,
+        "controllers": 0,
+        "controller_states": 0,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 0,
+        "sounds": 0,
+        "action_mappings": 18,
+        "form_buttons": 0,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 60371507,
+            "median_wall_ns": 60570240,
+            "passes": [
+              {
+                "cpu_ns": 60371507,
+                "wall_ns": 60570240
+              },
+              {
+                "cpu_ns": 62295833,
+                "wall_ns": 62505158
+              },
+              {
+                "cpu_ns": 61824253,
+                "wall_ns": 62022814
+              },
+              {
+                "cpu_ns": 62446688,
+                "wall_ns": 62674483
+              },
+              {
+                "cpu_ns": 57872628,
+                "wall_ns": 58030526
+              },
+              {
+                "cpu_ns": 58632622,
+                "wall_ns": 58815400
+              },
+              {
+                "cpu_ns": 58237709,
+                "wall_ns": 58377181
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 5048031,
+            "median_wall_ns": 5064386,
+            "passes": [
+              {
+                "cpu_ns": 4953597,
+                "wall_ns": 4971298
+              },
+              {
+                "cpu_ns": 5442539,
+                "wall_ns": 5468217
+              },
+              {
+                "cpu_ns": 5085202,
+                "wall_ns": 5104987
+              },
+              {
+                "cpu_ns": 5220119,
+                "wall_ns": 5242047
+              },
+              {
+                "cpu_ns": 5013770,
+                "wall_ns": 5030751
+              },
+              {
+                "cpu_ns": 4868964,
+                "wall_ns": 4883946
+              },
+              {
+                "cpu_ns": 5048031,
+                "wall_ns": 5064386
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 10241606,
+            "median_wall_ns": 10360170,
+            "passes": [
+              {
+                "cpu_ns": 10021183,
+                "wall_ns": 10068629
+              },
+              {
+                "cpu_ns": 10241606,
+                "wall_ns": 10278358
+              },
+              {
+                "cpu_ns": 10319066,
+                "wall_ns": 10360170
+              },
+              {
+                "cpu_ns": 10381881,
+                "wall_ns": 10419097
+              },
+              {
+                "cpu_ns": 9608842,
+                "wall_ns": 9633417
+              },
+              {
+                "cpu_ns": 10231259,
+                "wall_ns": 11371332
+              },
+              {
+                "cpu_ns": 10247701,
+                "wall_ns": 11367837
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 2,
+        "input_cache_bytes": 5242039,
+        "input_deserialized_bytes": 5241872,
+        "package_packed_bytes": 3769702,
+        "package_unpacked_bytes": 4996642,
+        "geometries": 2,
+        "bones": 273,
+        "cubes": 932,
+        "faces": 5592,
+        "textures": 1,
+        "material_layers": 0,
+        "pixels": 65536,
+        "animations": 255,
+        "keyframes": 50147,
+        "controllers": 16,
+        "controller_states": 10,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 0,
+        "sounds": 2,
+        "action_mappings": 27,
+        "form_buttons": 2,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 47425867,
+            "median_wall_ns": 47586550,
+            "passes": [
+              {
+                "cpu_ns": 47425867,
+                "wall_ns": 47586550
+              },
+              {
+                "cpu_ns": 48743579,
+                "wall_ns": 48927236
+              },
+              {
+                "cpu_ns": 48364554,
+                "wall_ns": 48532738
+              },
+              {
+                "cpu_ns": 48652133,
+                "wall_ns": 48849885
+              },
+              {
+                "cpu_ns": 45022510,
+                "wall_ns": 45135718
+              },
+              {
+                "cpu_ns": 47250861,
+                "wall_ns": 47398686
+              },
+              {
+                "cpu_ns": 46577622,
+                "wall_ns": 46711422
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 11107963,
+            "median_wall_ns": 11142712,
+            "passes": [
+              {
+                "cpu_ns": 11107963,
+                "wall_ns": 11142712
+              },
+              {
+                "cpu_ns": 11421204,
+                "wall_ns": 11470779
+              },
+              {
+                "cpu_ns": 11877018,
+                "wall_ns": 11932440
+              },
+              {
+                "cpu_ns": 11436137,
+                "wall_ns": 11484150
+              },
+              {
+                "cpu_ns": 10452024,
+                "wall_ns": 10481382
+              },
+              {
+                "cpu_ns": 10646879,
+                "wall_ns": 10675765
+              },
+              {
+                "cpu_ns": 10637437,
+                "wall_ns": 10671013
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 19518907,
+            "median_wall_ns": 19609645,
+            "passes": [
+              {
+                "cpu_ns": 19518907,
+                "wall_ns": 19609645
+              },
+              {
+                "cpu_ns": 19633931,
+                "wall_ns": 19701535
+              },
+              {
+                "cpu_ns": 19683232,
+                "wall_ns": 19753547
+              },
+              {
+                "cpu_ns": 19807386,
+                "wall_ns": 19877138
+              },
+              {
+                "cpu_ns": 18831992,
+                "wall_ns": 18876296
+              },
+              {
+                "cpu_ns": 19167471,
+                "wall_ns": 19215053
+              },
+              {
+                "cpu_ns": 18959586,
+                "wall_ns": 19009930
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 3,
+        "input_cache_bytes": 1139074,
+        "input_deserialized_bytes": 1138892,
+        "package_packed_bytes": 137879,
+        "package_unpacked_bytes": 625168,
+        "geometries": 2,
+        "bones": 121,
+        "cubes": 436,
+        "faces": 2616,
+        "textures": 1,
+        "material_layers": 0,
+        "pixels": 65536,
+        "animations": 102,
+        "keyframes": 7404,
+        "controllers": 0,
+        "controller_states": 0,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 0,
+        "sounds": 0,
+        "action_mappings": 8,
+        "form_buttons": 0,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 11553471,
+            "median_wall_ns": 11603670,
+            "passes": [
+              {
+                "cpu_ns": 11682383,
+                "wall_ns": 11729575
+              },
+              {
+                "cpu_ns": 11535811,
+                "wall_ns": 11595030
+              },
+              {
+                "cpu_ns": 11821447,
+                "wall_ns": 11873166
+              },
+              {
+                "cpu_ns": 11773934,
+                "wall_ns": 11836368
+              },
+              {
+                "cpu_ns": 10844065,
+                "wall_ns": 10885341
+              },
+              {
+                "cpu_ns": 11480717,
+                "wall_ns": 11524713
+              },
+              {
+                "cpu_ns": 11553471,
+                "wall_ns": 11603670
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 1760719,
+            "median_wall_ns": 1768332,
+            "passes": [
+              {
+                "cpu_ns": 1753168,
+                "wall_ns": 1757305
+              },
+              {
+                "cpu_ns": 1760719,
+                "wall_ns": 1768332
+              },
+              {
+                "cpu_ns": 2126154,
+                "wall_ns": 2137386
+              },
+              {
+                "cpu_ns": 2192828,
+                "wall_ns": 2218962
+              },
+              {
+                "cpu_ns": 1786905,
+                "wall_ns": 1795838
+              },
+              {
+                "cpu_ns": 1722963,
+                "wall_ns": 1731021
+              },
+              {
+                "cpu_ns": 1758440,
+                "wall_ns": 1766828
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 2952555,
+            "median_wall_ns": 2961740,
+            "passes": [
+              {
+                "cpu_ns": 2952555,
+                "wall_ns": 2961740
+              },
+              {
+                "cpu_ns": 3200276,
+                "wall_ns": 3212763
+              },
+              {
+                "cpu_ns": 3095601,
+                "wall_ns": 3132616
+              },
+              {
+                "cpu_ns": 2840410,
+                "wall_ns": 2852233
+              },
+              {
+                "cpu_ns": 2825759,
+                "wall_ns": 2832148
+              },
+              {
+                "cpu_ns": 3000609,
+                "wall_ns": 3012229
+              },
+              {
+                "cpu_ns": 2771615,
+                "wall_ns": 2781616
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 4,
+        "input_cache_bytes": 5174252,
+        "input_deserialized_bytes": 5174047,
+        "package_packed_bytes": 1201183,
+        "package_unpacked_bytes": 21354696,
+        "geometries": 3,
+        "bones": 801,
+        "cubes": 6433,
+        "faces": 38598,
+        "textures": 2,
+        "material_layers": 0,
+        "pixels": 4198400,
+        "animations": 362,
+        "keyframes": 54541,
+        "controllers": 6,
+        "controller_states": 60,
+        "vehicles": 0,
+        "projectiles": 1,
+        "functions": 0,
+        "sounds": 0,
+        "action_mappings": 36,
+        "form_buttons": 4,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 208039974,
+            "median_wall_ns": 209397162,
+            "passes": [
+              {
+                "cpu_ns": 208039974,
+                "wall_ns": 209397162
+              },
+              {
+                "cpu_ns": 215427470,
+                "wall_ns": 216922261
+              },
+              {
+                "cpu_ns": 210314591,
+                "wall_ns": 211735493
+              },
+              {
+                "cpu_ns": 216533065,
+                "wall_ns": 218141378
+              },
+              {
+                "cpu_ns": 206456565,
+                "wall_ns": 207893438
+              },
+              {
+                "cpu_ns": 206406800,
+                "wall_ns": 207764598
+              },
+              {
+                "cpu_ns": 204629921,
+                "wall_ns": 205990850
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 16934691,
+            "median_wall_ns": 16989282,
+            "passes": [
+              {
+                "cpu_ns": 17023504,
+                "wall_ns": 17111112
+              },
+              {
+                "cpu_ns": 18029342,
+                "wall_ns": 18093863
+              },
+              {
+                "cpu_ns": 16934691,
+                "wall_ns": 16989282
+              },
+              {
+                "cpu_ns": 17773580,
+                "wall_ns": 17837589
+              },
+              {
+                "cpu_ns": 16552778,
+                "wall_ns": 16605746
+              },
+              {
+                "cpu_ns": 16088854,
+                "wall_ns": 16122438
+              },
+              {
+                "cpu_ns": 16258761,
+                "wall_ns": 16297532
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 36797026,
+            "median_wall_ns": 39971375,
+            "passes": [
+              {
+                "cpu_ns": 36327460,
+                "wall_ns": 39316444
+              },
+              {
+                "cpu_ns": 38471348,
+                "wall_ns": 41161116
+              },
+              {
+                "cpu_ns": 39697454,
+                "wall_ns": 42489002
+              },
+              {
+                "cpu_ns": 38582198,
+                "wall_ns": 41408198
+              },
+              {
+                "cpu_ns": 36784013,
+                "wall_ns": 39971375
+              },
+              {
+                "cpu_ns": 36500497,
+                "wall_ns": 39615657
+              },
+              {
+                "cpu_ns": 36797026,
+                "wall_ns": 39440803
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 5,
+        "input_cache_bytes": 6265467,
+        "input_deserialized_bytes": 6265248,
+        "package_packed_bytes": 1377830,
+        "package_unpacked_bytes": 9636553,
+        "geometries": 2,
+        "bones": 1297,
+        "cubes": 7824,
+        "faces": 46944,
+        "textures": 2,
+        "material_layers": 2,
+        "pixels": 1048576,
+        "animations": 345,
+        "keyframes": 59135,
+        "controllers": 2,
+        "controller_states": 17,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 5,
+        "sounds": 0,
+        "action_mappings": 47,
+        "form_buttons": 5,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 141477962,
+            "median_wall_ns": 142743636,
+            "passes": [
+              {
+                "cpu_ns": 137036186,
+                "wall_ns": 138337009
+              },
+              {
+                "cpu_ns": 141477962,
+                "wall_ns": 142743636
+              },
+              {
+                "cpu_ns": 145303158,
+                "wall_ns": 146822118
+              },
+              {
+                "cpu_ns": 144512029,
+                "wall_ns": 145960244
+              },
+              {
+                "cpu_ns": 137401215,
+                "wall_ns": 138771342
+              },
+              {
+                "cpu_ns": 141768355,
+                "wall_ns": 143091887
+              },
+              {
+                "cpu_ns": 135457134,
+                "wall_ns": 136778117
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 16740483,
+            "median_wall_ns": 16801776,
+            "passes": [
+              {
+                "cpu_ns": 16859682,
+                "wall_ns": 16915049
+              },
+              {
+                "cpu_ns": 16740483,
+                "wall_ns": 16801776
+              },
+              {
+                "cpu_ns": 17907283,
+                "wall_ns": 17967543
+              },
+              {
+                "cpu_ns": 17928960,
+                "wall_ns": 17990627
+              },
+              {
+                "cpu_ns": 15837937,
+                "wall_ns": 15878577
+              },
+              {
+                "cpu_ns": 16058052,
+                "wall_ns": 16095754
+              },
+              {
+                "cpu_ns": 15984973,
+                "wall_ns": 16022290
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 38154108,
+            "median_wall_ns": 38278797,
+            "passes": [
+              {
+                "cpu_ns": 37733909,
+                "wall_ns": 37823938
+              },
+              {
+                "cpu_ns": 38154108,
+                "wall_ns": 38278797
+              },
+              {
+                "cpu_ns": 41185422,
+                "wall_ns": 41334424
+              },
+              {
+                "cpu_ns": 41373105,
+                "wall_ns": 41528005
+              },
+              {
+                "cpu_ns": 37939229,
+                "wall_ns": 38050275
+              },
+              {
+                "cpu_ns": 38667957,
+                "wall_ns": 38789889
+              },
+              {
+                "cpu_ns": 37510240,
+                "wall_ns": 37613886
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 6,
+        "input_cache_bytes": 4462486,
+        "input_deserialized_bytes": 4462246,
+        "package_packed_bytes": 912670,
+        "package_unpacked_bytes": 4857730,
+        "geometries": 2,
+        "bones": 435,
+        "cubes": 4320,
+        "faces": 25920,
+        "textures": 1,
+        "material_layers": 0,
+        "pixels": 262144,
+        "animations": 293,
+        "keyframes": 83358,
+        "controllers": 0,
+        "controller_states": 0,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 0,
+        "sounds": 0,
+        "action_mappings": 26,
+        "form_buttons": 1,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 72211850,
+            "median_wall_ns": 72413382,
+            "passes": [
+              {
+                "cpu_ns": 71659322,
+                "wall_ns": 71850349
+              },
+              {
+                "cpu_ns": 72211850,
+                "wall_ns": 72413382
+              },
+              {
+                "cpu_ns": 73683225,
+                "wall_ns": 73891601
+              },
+              {
+                "cpu_ns": 75331480,
+                "wall_ns": 75618789
+              },
+              {
+                "cpu_ns": 71393636,
+                "wall_ns": 71616093
+              },
+              {
+                "cpu_ns": 72649364,
+                "wall_ns": 72861481
+              },
+              {
+                "cpu_ns": 70594818,
+                "wall_ns": 70805484
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 14431846,
+            "median_wall_ns": 14468237,
+            "passes": [
+              {
+                "cpu_ns": 14223704,
+                "wall_ns": 14251881
+              },
+              {
+                "cpu_ns": 14431846,
+                "wall_ns": 14468237
+              },
+              {
+                "cpu_ns": 14630533,
+                "wall_ns": 14665900
+              },
+              {
+                "cpu_ns": 15219063,
+                "wall_ns": 15274424
+              },
+              {
+                "cpu_ns": 14475552,
+                "wall_ns": 14515684
+              },
+              {
+                "cpu_ns": 14394315,
+                "wall_ns": 14430634
+              },
+              {
+                "cpu_ns": 14151214,
+                "wall_ns": 14188034
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 27174595,
+            "median_wall_ns": 27242727,
+            "passes": [
+              {
+                "cpu_ns": 27016899,
+                "wall_ns": 27080232
+              },
+              {
+                "cpu_ns": 27414096,
+                "wall_ns": 27502677
+              },
+              {
+                "cpu_ns": 27234639,
+                "wall_ns": 27300513
+              },
+              {
+                "cpu_ns": 28139057,
+                "wall_ns": 28235172
+              },
+              {
+                "cpu_ns": 26962052,
+                "wall_ns": 27040396
+              },
+              {
+                "cpu_ns": 27174595,
+                "wall_ns": 27242727
+              },
+              {
+                "cpu_ns": 26612620,
+                "wall_ns": 26685210
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 7,
+        "input_cache_bytes": 121330,
+        "input_deserialized_bytes": 121216,
+        "package_packed_bytes": 36169,
+        "package_unpacked_bytes": 1154931,
+        "geometries": 2,
+        "bones": 34,
+        "cubes": 175,
+        "faces": 1050,
+        "textures": 1,
+        "material_layers": 0,
+        "pixels": 262144,
+        "animations": 34,
+        "keyframes": 252,
+        "controllers": 0,
+        "controller_states": 0,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 0,
+        "sounds": 0,
+        "action_mappings": 0,
+        "form_buttons": 0,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 10420180,
+            "median_wall_ns": 10455537,
+            "passes": [
+              {
+                "cpu_ns": 10420180,
+                "wall_ns": 10455537
+              },
+              {
+                "cpu_ns": 10467553,
+                "wall_ns": 10504439
+              },
+              {
+                "cpu_ns": 10382514,
+                "wall_ns": 10428157
+              },
+              {
+                "cpu_ns": 10974377,
+                "wall_ns": 11020147
+              },
+              {
+                "cpu_ns": 10129594,
+                "wall_ns": 10164511
+              },
+              {
+                "cpu_ns": 10482572,
+                "wall_ns": 10517653
+              },
+              {
+                "cpu_ns": 10089505,
+                "wall_ns": 10129144
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 790935,
+            "median_wall_ns": 795786,
+            "passes": [
+              {
+                "cpu_ns": 1273302,
+                "wall_ns": 1279692
+              },
+              {
+                "cpu_ns": 824793,
+                "wall_ns": 832708
+              },
+              {
+                "cpu_ns": 802104,
+                "wall_ns": 809123
+              },
+              {
+                "cpu_ns": 790935,
+                "wall_ns": 795786
+              },
+              {
+                "cpu_ns": 684527,
+                "wall_ns": 686215
+              },
+              {
+                "cpu_ns": 694252,
+                "wall_ns": 698938
+              },
+              {
+                "cpu_ns": 679139,
+                "wall_ns": 684360
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 1162738,
+            "median_wall_ns": 1167778,
+            "passes": [
+              {
+                "cpu_ns": 1611892,
+                "wall_ns": 1622511
+              },
+              {
+                "cpu_ns": 1110495,
+                "wall_ns": 1114530
+              },
+              {
+                "cpu_ns": 1257625,
+                "wall_ns": 2118450
+              },
+              {
+                "cpu_ns": 1071158,
+                "wall_ns": 1075813
+              },
+              {
+                "cpu_ns": 1209367,
+                "wall_ns": 1218558
+              },
+              {
+                "cpu_ns": 1162738,
+                "wall_ns": 1167778
+              },
+              {
+                "cpu_ns": 1084035,
+                "wall_ns": 1087884
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 8,
+        "input_cache_bytes": 6399246,
+        "input_deserialized_bytes": 6399023,
+        "package_packed_bytes": 3583895,
+        "package_unpacked_bytes": 8715919,
+        "geometries": 3,
+        "bones": 703,
+        "cubes": 2693,
+        "faces": 16158,
+        "textures": 6,
+        "material_layers": 0,
+        "pixels": 804096,
+        "animations": 271,
+        "keyframes": 74640,
+        "controllers": 9,
+        "controller_states": 43,
+        "vehicles": 0,
+        "projectiles": 1,
+        "functions": 0,
+        "sounds": 27,
+        "action_mappings": 22,
+        "form_buttons": 2,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 116648375,
+            "median_wall_ns": 117670429,
+            "passes": [
+              {
+                "cpu_ns": 114728142,
+                "wall_ns": 115903919
+              },
+              {
+                "cpu_ns": 117591329,
+                "wall_ns": 118844896
+              },
+              {
+                "cpu_ns": 116648375,
+                "wall_ns": 116983035
+              },
+              {
+                "cpu_ns": 122799808,
+                "wall_ns": 123222671
+              },
+              {
+                "cpu_ns": 123237295,
+                "wall_ns": 123696566
+              },
+              {
+                "cpu_ns": 116174812,
+                "wall_ns": 117670429
+              },
+              {
+                "cpu_ns": 113400668,
+                "wall_ns": 114572175
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 16684703,
+            "median_wall_ns": 16731468,
+            "passes": [
+              {
+                "cpu_ns": 16684703,
+                "wall_ns": 16731468
+              },
+              {
+                "cpu_ns": 16699316,
+                "wall_ns": 16743436
+              },
+              {
+                "cpu_ns": 16389384,
+                "wall_ns": 16439774
+              },
+              {
+                "cpu_ns": 17517935,
+                "wall_ns": 17571037
+              },
+              {
+                "cpu_ns": 18090702,
+                "wall_ns": 18161811
+              },
+              {
+                "cpu_ns": 16598020,
+                "wall_ns": 16657736
+              },
+              {
+                "cpu_ns": 16499863,
+                "wall_ns": 16554106
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 28998703,
+            "median_wall_ns": 29112044,
+            "passes": [
+              {
+                "cpu_ns": 28705906,
+                "wall_ns": 28776985
+              },
+              {
+                "cpu_ns": 31807555,
+                "wall_ns": 31898651
+              },
+              {
+                "cpu_ns": 28605950,
+                "wall_ns": 28689201
+              },
+              {
+                "cpu_ns": 31461234,
+                "wall_ns": 32977841
+              },
+              {
+                "cpu_ns": 30007595,
+                "wall_ns": 31475502
+              },
+              {
+                "cpu_ns": 28998703,
+                "wall_ns": 29112044
+              },
+              {
+                "cpu_ns": 28583259,
+                "wall_ns": 28673260
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 9,
+        "input_cache_bytes": 1225210,
+        "input_deserialized_bytes": 1225097,
+        "package_packed_bytes": 139295,
+        "package_unpacked_bytes": 4592862,
+        "geometries": 2,
+        "bones": 126,
+        "cubes": 426,
+        "faces": 2556,
+        "textures": 1,
+        "material_layers": 0,
+        "pixels": 1048576,
+        "animations": 88,
+        "keyframes": 10758,
+        "controllers": 0,
+        "controller_states": 0,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 0,
+        "sounds": 0,
+        "action_mappings": 8,
+        "form_buttons": 0,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 34791725,
+            "median_wall_ns": 34917563,
+            "passes": [
+              {
+                "cpu_ns": 34557182,
+                "wall_ns": 34651098
+              },
+              {
+                "cpu_ns": 34791725,
+                "wall_ns": 34917563
+              },
+              {
+                "cpu_ns": 35347030,
+                "wall_ns": 35469806
+              },
+              {
+                "cpu_ns": 37131209,
+                "wall_ns": 37268909
+              },
+              {
+                "cpu_ns": 36733829,
+                "wall_ns": 36873156
+              },
+              {
+                "cpu_ns": 33964393,
+                "wall_ns": 34058982
+              },
+              {
+                "cpu_ns": 34227568,
+                "wall_ns": 34318070
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 2728172,
+            "median_wall_ns": 2735298,
+            "passes": [
+              {
+                "cpu_ns": 2728172,
+                "wall_ns": 2735298
+              },
+              {
+                "cpu_ns": 2658005,
+                "wall_ns": 2664987
+              },
+              {
+                "cpu_ns": 2801393,
+                "wall_ns": 2810866
+              },
+              {
+                "cpu_ns": 2645238,
+                "wall_ns": 2656148
+              },
+              {
+                "cpu_ns": 2985984,
+                "wall_ns": 3001133
+              },
+              {
+                "cpu_ns": 2588237,
+                "wall_ns": 2595656
+              },
+              {
+                "cpu_ns": 2754340,
+                "wall_ns": 2766040
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 4320066,
+            "median_wall_ns": 4407650,
+            "passes": [
+              {
+                "cpu_ns": 4292584,
+                "wall_ns": 4305534
+              },
+              {
+                "cpu_ns": 4393889,
+                "wall_ns": 4407650
+              },
+              {
+                "cpu_ns": 4269512,
+                "wall_ns": 4287231
+              },
+              {
+                "cpu_ns": 4998493,
+                "wall_ns": 5016845
+              },
+              {
+                "cpu_ns": 4515934,
+                "wall_ns": 4532114
+              },
+              {
+                "cpu_ns": 4320066,
+                "wall_ns": 5394933
+              },
+              {
+                "cpu_ns": 4209783,
+                "wall_ns": 4222018
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 10,
+        "input_cache_bytes": 3984128,
+        "input_deserialized_bytes": 3983924,
+        "package_packed_bytes": 1893290,
+        "package_unpacked_bytes": 3567061,
+        "geometries": 2,
+        "bones": 294,
+        "cubes": 1469,
+        "faces": 8788,
+        "textures": 1,
+        "material_layers": 0,
+        "pixels": 65536,
+        "animations": 351,
+        "keyframes": 69612,
+        "controllers": 33,
+        "controller_states": 24,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 0,
+        "sounds": 2,
+        "action_mappings": 14,
+        "form_buttons": 2,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 49096774,
+            "median_wall_ns": 49236165,
+            "passes": [
+              {
+                "cpu_ns": 49042424,
+                "wall_ns": 49176471
+              },
+              {
+                "cpu_ns": 49096774,
+                "wall_ns": 49236165
+              },
+              {
+                "cpu_ns": 48909411,
+                "wall_ns": 49066609
+              },
+              {
+                "cpu_ns": 51859066,
+                "wall_ns": 52043531
+              },
+              {
+                "cpu_ns": 50893187,
+                "wall_ns": 51082038
+              },
+              {
+                "cpu_ns": 49626933,
+                "wall_ns": 49776872
+              },
+              {
+                "cpu_ns": 48239307,
+                "wall_ns": 48403263
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 12246985,
+            "median_wall_ns": 12281632,
+            "passes": [
+              {
+                "cpu_ns": 12150922,
+                "wall_ns": 12182697
+              },
+              {
+                "cpu_ns": 12246985,
+                "wall_ns": 12281632
+              },
+              {
+                "cpu_ns": 12152614,
+                "wall_ns": 12181655
+              },
+              {
+                "cpu_ns": 12858982,
+                "wall_ns": 12904955
+              },
+              {
+                "cpu_ns": 12470853,
+                "wall_ns": 12518013
+              },
+              {
+                "cpu_ns": 12262398,
+                "wall_ns": 12303370
+              },
+              {
+                "cpu_ns": 12157056,
+                "wall_ns": 12194958
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 19068808,
+            "median_wall_ns": 19119731,
+            "passes": [
+              {
+                "cpu_ns": 18938719,
+                "wall_ns": 18985449
+              },
+              {
+                "cpu_ns": 19068808,
+                "wall_ns": 19119731
+              },
+              {
+                "cpu_ns": 19092316,
+                "wall_ns": 22613237
+              },
+              {
+                "cpu_ns": 18995274,
+                "wall_ns": 19083570
+              },
+              {
+                "cpu_ns": 19479127,
+                "wall_ns": 19558876
+              },
+              {
+                "cpu_ns": 18962078,
+                "wall_ns": 19023848
+              },
+              {
+                "cpu_ns": 19142693,
+                "wall_ns": 19206997
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 11,
+        "input_cache_bytes": 2550333,
+        "input_deserialized_bytes": 2550129,
+        "package_packed_bytes": 645775,
+        "package_unpacked_bytes": 2686030,
+        "geometries": 2,
+        "bones": 181,
+        "cubes": 2594,
+        "faces": 15564,
+        "textures": 1,
+        "material_layers": 1,
+        "pixels": 131072,
+        "animations": 272,
+        "keyframes": 44566,
+        "controllers": 18,
+        "controller_states": 49,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 0,
+        "sounds": 0,
+        "action_mappings": 9,
+        "form_buttons": 1,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 44851844,
+            "median_wall_ns": 45007544,
+            "passes": [
+              {
+                "cpu_ns": 44298565,
+                "wall_ns": 44430482
+              },
+              {
+                "cpu_ns": 45200731,
+                "wall_ns": 45335309
+              },
+              {
+                "cpu_ns": 44851844,
+                "wall_ns": 45007544
+              },
+              {
+                "cpu_ns": 44126403,
+                "wall_ns": 44248899
+              },
+              {
+                "cpu_ns": 63375289,
+                "wall_ns": 63635217
+              },
+              {
+                "cpu_ns": 44415240,
+                "wall_ns": 44562061
+              },
+              {
+                "cpu_ns": 45231241,
+                "wall_ns": 45379932
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 8404134,
+            "median_wall_ns": 8429839,
+            "passes": [
+              {
+                "cpu_ns": 8412146,
+                "wall_ns": 8431366
+              },
+              {
+                "cpu_ns": 8219487,
+                "wall_ns": 8239241
+              },
+              {
+                "cpu_ns": 8404134,
+                "wall_ns": 8429049
+              },
+              {
+                "cpu_ns": 8395929,
+                "wall_ns": 8429839
+              },
+              {
+                "cpu_ns": 11249002,
+                "wall_ns": 11296935
+              },
+              {
+                "cpu_ns": 8153190,
+                "wall_ns": 8176452
+              },
+              {
+                "cpu_ns": 8681206,
+                "wall_ns": 8715915
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 15904990,
+            "median_wall_ns": 15950986,
+            "passes": [
+              {
+                "cpu_ns": 15730174,
+                "wall_ns": 15779102
+              },
+              {
+                "cpu_ns": 15421386,
+                "wall_ns": 15464901
+              },
+              {
+                "cpu_ns": 15904990,
+                "wall_ns": 15950986
+              },
+              {
+                "cpu_ns": 15888672,
+                "wall_ns": 15946506
+              },
+              {
+                "cpu_ns": 16376803,
+                "wall_ns": 16446631
+              },
+              {
+                "cpu_ns": 16098623,
+                "wall_ns": 16150677
+              },
+              {
+                "cpu_ns": 15992290,
+                "wall_ns": 16050246
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 12,
+        "input_cache_bytes": 3928112,
+        "input_deserialized_bytes": 3927951,
+        "package_packed_bytes": 1125376,
+        "package_unpacked_bytes": 12072628,
+        "geometries": 2,
+        "bones": 292,
+        "cubes": 6194,
+        "faces": 37164,
+        "textures": 2,
+        "material_layers": 0,
+        "pixels": 2097152,
+        "animations": 83,
+        "keyframes": 8998,
+        "controllers": 0,
+        "controller_states": 0,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 6,
+        "sounds": 0,
+        "action_mappings": 9,
+        "form_buttons": 1,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 119869278,
+            "median_wall_ns": 121201011,
+            "passes": [
+              {
+                "cpu_ns": 120238381,
+                "wall_ns": 121404057
+              },
+              {
+                "cpu_ns": 119140087,
+                "wall_ns": 120429985
+              },
+              {
+                "cpu_ns": 118353399,
+                "wall_ns": 118639950
+              },
+              {
+                "cpu_ns": 119869278,
+                "wall_ns": 121201011
+              },
+              {
+                "cpu_ns": 126107328,
+                "wall_ns": 127483765
+              },
+              {
+                "cpu_ns": 127943831,
+                "wall_ns": 128322689
+              },
+              {
+                "cpu_ns": 118665708,
+                "wall_ns": 119038134
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 8325548,
+            "median_wall_ns": 8355101,
+            "passes": [
+              {
+                "cpu_ns": 8325548,
+                "wall_ns": 8355101
+              },
+              {
+                "cpu_ns": 8378014,
+                "wall_ns": 8406352
+              },
+              {
+                "cpu_ns": 8216376,
+                "wall_ns": 8240824
+              },
+              {
+                "cpu_ns": 8959862,
+                "wall_ns": 8993598
+              },
+              {
+                "cpu_ns": 8434074,
+                "wall_ns": 8465229
+              },
+              {
+                "cpu_ns": 7951150,
+                "wall_ns": 7976127
+              },
+              {
+                "cpu_ns": 8049050,
+                "wall_ns": 8072742
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 25381485,
+            "median_wall_ns": 26325037,
+            "passes": [
+              {
+                "cpu_ns": 28089862,
+                "wall_ns": 28180061
+              },
+              {
+                "cpu_ns": 24928922,
+                "wall_ns": 24997170
+              },
+              {
+                "cpu_ns": 25381485,
+                "wall_ns": 25450562
+              },
+              {
+                "cpu_ns": 26213666,
+                "wall_ns": 26325037
+              },
+              {
+                "cpu_ns": 25319218,
+                "wall_ns": 25398762
+              },
+              {
+                "cpu_ns": 25032228,
+                "wall_ns": 28440252
+              },
+              {
+                "cpu_ns": 25596984,
+                "wall_ns": 28507627
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 13,
+        "input_cache_bytes": 923852,
+        "input_deserialized_bytes": 923729,
+        "package_packed_bytes": 179902,
+        "package_unpacked_bytes": 3796628,
+        "geometries": 3,
+        "bones": 168,
+        "cubes": 715,
+        "faces": 4290,
+        "textures": 2,
+        "material_layers": 2,
+        "pixels": 787456,
+        "animations": 153,
+        "keyframes": 17374,
+        "controllers": 0,
+        "controller_states": 0,
+        "vehicles": 0,
+        "projectiles": 1,
+        "functions": 0,
+        "sounds": 0,
+        "action_mappings": 11,
+        "form_buttons": 0,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 34682474,
+            "median_wall_ns": 34795252,
+            "passes": [
+              {
+                "cpu_ns": 34682474,
+                "wall_ns": 34795252
+              },
+              {
+                "cpu_ns": 35818588,
+                "wall_ns": 36873276
+              },
+              {
+                "cpu_ns": 35730083,
+                "wall_ns": 36715221
+              },
+              {
+                "cpu_ns": 33927284,
+                "wall_ns": 34037973
+              },
+              {
+                "cpu_ns": 33640408,
+                "wall_ns": 33737304
+              },
+              {
+                "cpu_ns": 34860358,
+                "wall_ns": 34962322
+              },
+              {
+                "cpu_ns": 34413410,
+                "wall_ns": 34513607
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 3829897,
+            "median_wall_ns": 3844829,
+            "passes": [
+              {
+                "cpu_ns": 3852233,
+                "wall_ns": 3868683
+              },
+              {
+                "cpu_ns": 4105655,
+                "wall_ns": 4121898
+              },
+              {
+                "cpu_ns": 4369100,
+                "wall_ns": 4387176
+              },
+              {
+                "cpu_ns": 3533380,
+                "wall_ns": 3544009
+              },
+              {
+                "cpu_ns": 3829897,
+                "wall_ns": 3844829
+              },
+              {
+                "cpu_ns": 3624613,
+                "wall_ns": 3638386
+              },
+              {
+                "cpu_ns": 3707101,
+                "wall_ns": 3716860
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 6219821,
+            "median_wall_ns": 6314603,
+            "passes": [
+              {
+                "cpu_ns": 7118104,
+                "wall_ns": 8028750
+              },
+              {
+                "cpu_ns": 6219821,
+                "wall_ns": 6240742
+              },
+              {
+                "cpu_ns": 6286283,
+                "wall_ns": 6314603
+              },
+              {
+                "cpu_ns": 6272437,
+                "wall_ns": 7239830
+              },
+              {
+                "cpu_ns": 6035871,
+                "wall_ns": 7057098
+              },
+              {
+                "cpu_ns": 5910821,
+                "wall_ns": 5930565
+              },
+              {
+                "cpu_ns": 6081371,
+                "wall_ns": 6102569
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 14,
+        "input_cache_bytes": 2999058,
+        "input_deserialized_bytes": 2998935,
+        "package_packed_bytes": 878280,
+        "package_unpacked_bytes": 6722551,
+        "geometries": 2,
+        "bones": 312,
+        "cubes": 2363,
+        "faces": 14178,
+        "textures": 1,
+        "material_layers": 0,
+        "pixels": 1048576,
+        "animations": 217,
+        "keyframes": 58514,
+        "controllers": 3,
+        "controller_states": 18,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 0,
+        "sounds": 2,
+        "action_mappings": 27,
+        "form_buttons": 4,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 74384172,
+            "median_wall_ns": 74954020,
+            "passes": [
+              {
+                "cpu_ns": 83249424,
+                "wall_ns": 83542183
+              },
+              {
+                "cpu_ns": 74712541,
+                "wall_ns": 74954020
+              },
+              {
+                "cpu_ns": 74734744,
+                "wall_ns": 74977664
+              },
+              {
+                "cpu_ns": 73556362,
+                "wall_ns": 73834974
+              },
+              {
+                "cpu_ns": 71683312,
+                "wall_ns": 71868796
+              },
+              {
+                "cpu_ns": 72581885,
+                "wall_ns": 74261961
+              },
+              {
+                "cpu_ns": 74384172,
+                "wall_ns": 75627620
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 11362763,
+            "median_wall_ns": 11392937,
+            "passes": [
+              {
+                "cpu_ns": 11362763,
+                "wall_ns": 11392937
+              },
+              {
+                "cpu_ns": 10945665,
+                "wall_ns": 10969497
+              },
+              {
+                "cpu_ns": 11991517,
+                "wall_ns": 12027879
+              },
+              {
+                "cpu_ns": 11583042,
+                "wall_ns": 11664516
+              },
+              {
+                "cpu_ns": 11269173,
+                "wall_ns": 11305773
+              },
+              {
+                "cpu_ns": 11193459,
+                "wall_ns": 11220773
+              },
+              {
+                "cpu_ns": 11659557,
+                "wall_ns": 11691660
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 19264404,
+            "median_wall_ns": 19318310,
+            "passes": [
+              {
+                "cpu_ns": 19264404,
+                "wall_ns": 19318310
+              },
+              {
+                "cpu_ns": 19628525,
+                "wall_ns": 19682142
+              },
+              {
+                "cpu_ns": 19815121,
+                "wall_ns": 19897073
+              },
+              {
+                "cpu_ns": 20031946,
+                "wall_ns": 20117423
+              },
+              {
+                "cpu_ns": 18881840,
+                "wall_ns": 18932702
+              },
+              {
+                "cpu_ns": 18996275,
+                "wall_ns": 19052363
+              },
+              {
+                "cpu_ns": 18924918,
+                "wall_ns": 18970085
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sample": 15,
+        "input_cache_bytes": 3104562,
+        "input_deserialized_bytes": 3104426,
+        "package_packed_bytes": 666360,
+        "package_unpacked_bytes": 4705415,
+        "geometries": 2,
+        "bones": 481,
+        "cubes": 2907,
+        "faces": 17442,
+        "textures": 1,
+        "material_layers": 1,
+        "pixels": 524288,
+        "animations": 314,
+        "keyframes": 54295,
+        "controllers": 1,
+        "controller_states": 9,
+        "vehicles": 0,
+        "projectiles": 0,
+        "functions": 3,
+        "sounds": 2,
+        "action_mappings": 28,
+        "form_buttons": 4,
+        "stages": {
+          "pack": {
+            "median_cpu_ns": 62843248,
+            "median_wall_ns": 63017398,
+            "passes": [
+              {
+                "cpu_ns": 62843248,
+                "wall_ns": 63017398
+              },
+              {
+                "cpu_ns": 64105307,
+                "wall_ns": 65449553
+              },
+              {
+                "cpu_ns": 63116150,
+                "wall_ns": 64187609
+              },
+              {
+                "cpu_ns": 64787808,
+                "wall_ns": 65037950
+              },
+              {
+                "cpu_ns": 61172541,
+                "wall_ns": 61346447
+              },
+              {
+                "cpu_ns": 60581678,
+                "wall_ns": 60767829
+              },
+              {
+                "cpu_ns": 61060197,
+                "wall_ns": 61244514
+              }
+            ]
+          },
+          "validate": {
+            "median_cpu_ns": 10217657,
+            "median_wall_ns": 10245382,
+            "passes": [
+              {
+                "cpu_ns": 10217657,
+                "wall_ns": 10245382
+              },
+              {
+                "cpu_ns": 11211303,
+                "wall_ns": 11251077
+              },
+              {
+                "cpu_ns": 11109618,
+                "wall_ns": 11165259
+              },
+              {
+                "cpu_ns": 10965933,
+                "wall_ns": 11010508
+              },
+              {
+                "cpu_ns": 9990905,
+                "wall_ns": 10126414
+              },
+              {
+                "cpu_ns": 9976258,
+                "wall_ns": 10004081
+              },
+              {
+                "cpu_ns": 10023733,
+                "wall_ns": 10087889
+              }
+            ]
+          },
+          "read_exact": {
+            "median_cpu_ns": 19584742,
+            "median_wall_ns": 19740556,
+            "passes": [
+              {
+                "cpu_ns": 19584742,
+                "wall_ns": 21254796
+              },
+              {
+                "cpu_ns": 19643765,
+                "wall_ns": 19703488
+              },
+              {
+                "cpu_ns": 19671284,
+                "wall_ns": 19740556
+              },
+              {
+                "cpu_ns": 20253219,
+                "wall_ns": 22497652
+              },
+              {
+                "cpu_ns": 19139098,
+                "wall_ns": 20690866
+              },
+              {
+                "cpu_ns": 19170072,
+                "wall_ns": 19232216
+              },
+              {
+                "cpu_ns": 19066248,
+                "wall_ns": 19138975
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "comparison": {
+    "packed_bytes_change": -1690983,
+    "packed_percent_change": -9.009,
+    "median_of_paired_percent_changes": {
+      "pack": {
+        "median_cpu_ns": -43.276,
+        "median_wall_ns": -43.229
+      },
+      "validate": {
+        "median_cpu_ns": -44.316,
+        "median_wall_ns": -44.225
+      },
+      "read_exact": {
+        "median_cpu_ns": -31.802,
+        "median_wall_ns": -32.998
+      }
+    }
+  }
+}

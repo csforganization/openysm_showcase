@@ -11,6 +11,7 @@ crash-reports/
 # Local tooling, scratch worlds, and packaged releases
 .mcdev/
 run-*/
+logs/
 .gradle-user-home/
 __pycache__/
 *.pyc

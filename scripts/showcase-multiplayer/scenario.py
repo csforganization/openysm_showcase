@@ -14,11 +14,10 @@ VIEWERS = ("ViewerA", "ViewerB")
 CANCEL_PULL_ID = 1_000_001
 
 
-def make_model(instance, name="showcase-fixture", with_action=False, storage="openysm_showcase", sound=None):
+def make_model(instance, name="showcase-fixture", with_action=False, storage="openysm_showcase", sound=None, size=256):
     """Generate a legacy folder model with a small multi-window runtime texture."""
     model = instance / "config" / storage / "custom" / name
     model.mkdir(parents=True)
-    size = 256
     geometry = {
         "format_version": "1.12.0",
         "minecraft:geometry": [{
@@ -290,6 +289,11 @@ def run_scenario(args, work, signals, watch, restart, marker, wait_for):
     server("io-stats cold")
     delivery = dict(line.split("=", 1) for line in (signals / "server-io-stats").read_text().splitlines())
     logical_windows = 2 * math.ceil(size / (8 * 24 * 1024))
+    require(int(delivery["directValidations"]) == 1 and int(delivery["stagedValidations"]) == 0
+            and int(delivery["bufferedUploadBytes"]) == 0 and int(delivery["peakBufferedUploadBytes"]) == size,
+            f"Unexpected upload validation or staging reservation: {delivery}")
+    note(f"The dedicated server validated {size} received bytes directly and released the upload reservation. "
+         "The unvalidated body never had to be staged and reread.")
     physical_windows = int(delivery["physicalWindows"])
     reused_windows = int(delivery["reusedWindows"]) + int(delivery["coalescedWindows"])
     read_bytes = int(delivery["readBytes"])
@@ -656,7 +660,8 @@ def run_local_model(args, work, signals, watch, marker, wait_for):
     def both_viewers(predicate):
         return all(predicate(report(role)) for role in VIEWERS)
 
-    await_state("imported model ready in isolated publisher", lambda: report(PUBLISHER).get("importedModelReady") == "true"
+    ready_key = "localSource" if args.staged_upload else "importedModelReady"
+    await_state("model ready in isolated publisher", lambda: report(PUBLISHER).get(ready_key) == "true"
                 and both_viewers(lambda state: state.get("ready") == "1"))
     server("stage")
     server("op")
@@ -664,26 +669,39 @@ def run_local_model(args, work, signals, watch, marker, wait_for):
     await_state("publisher uploads enabled", lambda: report(PUBLISHER).get("uploads") == "true")
     client(PUBLISHER, "public")
     await_state("publisher starts from public default", lambda: report(PUBLISHER).get("publisherKind") == "DEFAULT")
-    client(PUBLISHER, "select-imported")
+    client(PUBLISHER, "select staged" if args.staged_upload else "select-imported")
 
     def uploaded_or_rejected():
         state = report(PUBLISHER)
         upload_status = state.get("uploadStatus", "")
         if state.get("clientStatus", "").startswith("pack_") or upload_status not in ("", "published"):
-            raise RuntimeError(f"Imported .ysm rejected: {upload_status or state['clientStatus']}")
+            raise RuntimeError(f"Model rejected: {upload_status or state['clientStatus']}")
         return state.get("publisherKind") == "CUSTOM"
 
-    await_state("server validates imported .ysm publication", uploaded_or_rejected)
+    await_state("server validates model publication", uploaded_or_rejected)
+    size = int(report(PUBLISHER)["publisherBytes"])
+    server("io-stats uploaded")
+    io = dict(line.split("=", 1) for line in (signals / "server-io-stats").read_text().splitlines())
+    require(int(io["bufferedUploadBytes"]) == 0 and int(io["directValidations"]) + int(io["stagedValidations"]) == 1,
+            f"Expected exactly one completed validation and released reservation: {io}")
+    if args.staged_upload:
+        require(size > 4 * 1024 * 1024 and io["stagedValidations"] == "1" and io["peakBufferedUploadBytes"] == "0",
+                f"Large fixture used the wrong staging lane: {size} bytes, {io}")
     server("near")
     await_state("both observers assemble and bind imported runtime model", lambda: both_viewers(lambda state:
                 state.get("publisherAssembly") == "true" and state.get("publisherRendered") == "true"
-                and int(state.get("down", "0")) > 0))
+                and int(state.get("down", "0")) == size))
     client(PUBLISHER, "local withdraw")
     await_state("both observers release imported runtime model", lambda: both_viewers(lambda state:
                 state.get("publisherMode") == "LOCAL" and state.get("publisherAssembly") == "false"
                 and state.get("publisherRendered") == "false"))
-    size = int(report(PUBLISHER)["up"])
-    message = f"Imported .ysm validated ({size} runtime bytes), rendered on both observers, and released on withdrawal."
+    await_state("sole public body file is retired after withdrawal", lambda:
+                not any((work / "server").glob("**/openysm_showcase/session-*/pack-*.part")))
+    require(int(report(PUBLISHER)["up"]) == size, "Expected precisely one uploaded model body")
+    origin = "Generated large model" if args.staged_upload else "Imported .ysm"
+    path = "disk staging" if io["stagedValidations"] == "1" else "direct network chunks"
+    message = (f"{origin} validated through {path} ({size} runtime bytes), rendered on both observers, "
+               "and released its server file on withdrawal.")
     (work / "scenario.txt").write_text(message + "\n", encoding="utf-8")
     print(message, flush=True)
 

@@ -1,0 +1,1 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?><testsuite><testsuite time="35.197" timestamp="2026-12-06T18:38:05.094558920Z"><testcase classname="minecraft:empty" name="minecraft:always_pass" time="0.002"/><testcase classname="fabric-gametest-api-v1:empty" name="openysm-showcase-test:showcase_game_test_real_loopback_clients" time="32.585"/></testsuite></testsuite>
