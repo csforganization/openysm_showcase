@@ -34,7 +34,8 @@ import net.minecraft.resources.Identifier;
 public final class ScenarioClient implements ClientModInitializer {
     private static final String MODEL_PATH = "showcase-fixture";
     private static final String MODEL = ClientModelCatalog.localKey(MODEL_PATH);
-    private static final String IMPORTED_MODEL = ClientModelCatalog.localKey(MODEL_PATH + ".ysm");
+    private static final String IMPORTED_MODEL = ClientModelCatalog.localKey(
+            System.getProperty("showcase.test.model", MODEL_PATH + ".ysm"));
     private static final String SHARED_MODEL = ClientModelCatalog.localKey("showcase-shared");
     private static final List<String> STRESS_PUBLISHERS = List.of("Publisher", "LoadA", "LoadB", "LoadC");
     private static final List<UUID> STRESS_IDS = STRESS_PUBLISHERS.stream().map(UUIDUtil::createOfflinePlayerUUID).toList();

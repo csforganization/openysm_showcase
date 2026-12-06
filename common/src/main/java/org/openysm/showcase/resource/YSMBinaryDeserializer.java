@@ -36,8 +36,7 @@ public class YSMBinaryDeserializer implements AutoCloseable{
             deserializeModern();
         }
 
-        // 老版本格式可能有动画没模型没纹理
-        model.projectiles.removeIf(sub -> sub.model == null || sub.textures.isEmpty());
+        model.dropIncompleteAttachments();
 
         int offset = reader.getOffset(); // 关闭前获取偏移量
         if (closeOnExit) {
@@ -366,12 +365,10 @@ public class YSMBinaryDeserializer implements AutoCloseable{
             String hash = reader.readString();
 
             RawYsmModel.RawAnimationFile animRef = parseAnimations();
-            model.mainEntity.animationFiles.put(
-                    YSMFolderDeserializer.getAnimKeyFromType(type),
-                    animRef
-            );
             animRef.animType = type;
             animRef.fileHash = hash;
+            String slot = YSMFolderDeserializer.getAnimKeyFromType(type);
+            addAnimationFile(model.mainEntity.animationFiles, slot, i, animRef);
         }
 
         parseAnimationControllers(model.mainEntity.animationControllerFiles, true);
@@ -395,6 +392,20 @@ public class YSMBinaryDeserializer implements AutoCloseable{
         parseYSMJson();
     }
 
+    private static void addAnimationFile(Map<String, RawYsmModel.RawAnimationFile> files, String slot, int index,
+                                         RawYsmModel.RawAnimationFile file) {
+        RawYsmModel.RawAnimationFile previous = files.putIfAbsent(slot, file);
+        if (previous == null) return;
+        if (slot.equals("fp_arm")) {
+            // Both names for first-person files use numeric type 11.
+            previous.animations.putAll(file.animations);
+            return;
+        }
+        // The binary cache knows numeric slots only. Keep every file in input
+        // order so the runtime resolves duplicate clip names as the author did.
+        files.put(slot + "." + (index + 1), file);
+    }
+
     private void parseSubEntity(List<RawYsmModel.RawSubEntity> targetList, int index) {
         RawYsmModel.RawSubEntity subEntity = new RawYsmModel.RawSubEntity();
         String legacySubModuleName = "";
@@ -407,8 +418,8 @@ public class YSMBinaryDeserializer implements AutoCloseable{
         for (int i = 0; i < animationCount; ++i) {
             String hash = reader.readString();
             RawYsmModel.RawAnimationFile rawAnimationFile = parseAnimations();
-            subEntity.animationFiles.put("sub_anim", rawAnimationFile);
             rawAnimationFile.fileHash = hash;
+            addAnimationFile(subEntity.animationFiles, "sub_anim", i, rawAnimationFile);
         }
 
         parseAnimationControllers(subEntity.animationControllerFiles, false);

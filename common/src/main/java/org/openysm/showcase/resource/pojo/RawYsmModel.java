@@ -15,6 +15,11 @@ public class RawYsmModel {
     public Map<String, RawLanguageFile> languageFiles = new LinkedHashMap<>(); // locale -> key/value
     public RawFooter footer = new RawFooter();
 
+    public void dropIncompleteAttachments() {
+        vehicles.removeIf(sub -> sub.model == null || sub.textures.isEmpty());
+        projectiles.removeIf(sub -> sub.model == null || sub.textures.isEmpty());
+    }
+
     public static class RawMainEntity {
         public RawGeometry mainModel;
         public RawGeometry armModel;

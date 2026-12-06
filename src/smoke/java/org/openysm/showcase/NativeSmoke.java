@@ -133,13 +133,16 @@ public final class NativeSmoke {
 
     private static void pressure(boolean requireNative) throws ReflectiveOperationException {
         final int boneCount = 2048;
-        final int facesPerBone = 32;
+        final int cubesPerBone = 8;
+        final int facesPerCube = 6;
+        final int facesPerBone = cubesPerBone * facesPerCube;
         final int draws = 24;
         var bones = new ArrayList<GeoModel.BakedBone>(boneCount);
         for (int i = 0; i < boneCount; i++) {
             GeoModel.BakedBone bone = square(i % 32 == 0 ? -1 : i - 1, 1 + i % 3, i % 7 == 0);
             GeoModel.BakedCube cube = bone.cubes.getFirst();
-            for (int face = 1; face < facesPerBone; face++) cube.quads.add(cube.quads.getFirst());
+            for (int face = 1; face < facesPerCube; face++) cube.quads.add(cube.quads.getFirst());
+            for (int part = 1; part < cubesPerBone; part++) bone.cubes.add(cube);
             bones.add(bone);
         }
         float[] animation = new float[boneCount * 12];

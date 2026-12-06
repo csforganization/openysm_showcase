@@ -32,7 +32,17 @@ public final class PublishedMolangSmoke {
         require(published("loop(3, { tick(); }); return tick() + 2;", bindings).evalAsFloat(evaluator) == 7, "normal loop");
         expectParseLimit("(".repeat(90) + "1" + ")".repeat(90), bindings);
         expectParseLimit("1 + ".repeat(90) + "1", bindings);
-        expectParseLimit("1;".repeat(2_200), bindings);
+        // Generated model expressions can carry large flat data tables. The same tree
+        // depth, per-execution quota and side-effect rules still govern evaluation.
+        String longSource = "0000000;".repeat(26_000) + "return 9;";
+        require(MolangParser.parsePublishedExpressions(longSource, bindings).size() == 26_001,
+                "long flat model code compiles within its token allowance");
+        require(published("return 9;" + longSource, bindings).evalAsFloat(evaluator) == 9,
+                "long model script returns through the ordinary evaluator");
+        String tokenBoundary = "1;".repeat(32_768);
+        require(MolangParser.parsePublishedExpressions(tokenBoundary, bindings).size() == 32_768,
+                "the end marker does not consume the token allowance");
+        expectParseLimit(tokenBoundary + "1", bindings);
         expectParseLimit(" ".repeat(MolangParser.MAX_PUBLISHED_CHARS + 1), bindings);
         require(published("loop(1024, { child(loop(1024, {})); }); return 7;", bindings).evalAsFloat(evaluator) == 0,
                 "nested loop and child share execution budget");

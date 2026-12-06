@@ -7,7 +7,7 @@ import static org.openysm.showcase.publication.LookPackage.rejected;
 
 /** Per-package source budget. The codec deliberately leaves grammar to the observer's MoLang parser. */
 final class LookPackageExpression {
-    static final int MAX_ITEM_BYTES = 8 * 1024;
+    static final int MAX_ITEM_BYTES = 256 * 1024;
     private static final int MAX_TOTAL_BYTES = 8 * 1024 * 1024;
     private static final int MAX_ITEMS = 65_536;
 

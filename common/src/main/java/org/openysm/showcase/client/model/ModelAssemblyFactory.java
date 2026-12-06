@@ -59,7 +59,7 @@ public class ModelAssemblyFactory {
             for (Animation animation : animationFile.getAnimations().values()) {
                 if (animation.sourceKey == null) animation.sourceKey = str;
             }
-            if (FIRST_PERSON_ARM_BONE.equals(str)) {
+            if (FIRST_PERSON_ARM_BONE.equals(str) || "fp.arm".equals(str)) {
                 armAnimations.putAll(animationFile.getAnimations());
             } else {
                 object2ReferenceOpenHashMap.putAll(animationFile.getAnimations());

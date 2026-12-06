@@ -5,19 +5,21 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 ## 安装与试用
 
 1. 在 Minecraft 26.2 实例中安装 Fabric Loader 0.19.5 或更新的兼容版本，以及 Fabric API 0.161.1+26.2。客户端和专服安装同一版 Showcase。随包已提供 Architectury API、Forge Config API Port 和所需的 Cardinal Components 模块。
-2. 把 `openysm-showcase-fabric-1.2.0-dev.2+mc26.2.jar` 放进实例的 `mods`。旧 OpenYSM 或 Yes Steve Model 可保留在另一实例。若同一实例装了两个模组，Fabric 会在启动时报告冲突。
-3. 将要用的 `.ysm`、模型目录或模型包复制到本实例的 `config/openysm_showcase/custom/`。本地选择、收藏、配置和缓存各自使用新模组的存储。服主可把目录模型放入专服同一位置，再用 `/openysm_showcase model reload` 重载。
+2. 把 `openysm-showcase-fabric-1.2.0-dev.3+mc26.2.jar` 放进实例的 `mods`。旧 OpenYSM 或 Yes Steve Model 可保留在另一实例。若同一实例装了两个模组，Fabric 会在启动时报告冲突。
+3. 将 `.ysm`、模型目录、ZIP 或 7z 复制到本实例的 `config/openysm_showcase/custom/`。归档可直接包含模型文件，也可用子目录包裹或组织多个模型。服主可用同一目录和 `/openysm_showcase model reload` 重载。
 4. 游戏里按 **Y → 外观模式** 选择原版、本地或公开。进服默认本地模式。切到公开后，再明确选择自己的模型和贴图发布。按 **Y → 设置 → HUD** 或默认快捷键 **P**，可拖动、缩放、隐藏和保存 HUD 人偶。
 
 选模列表按模型原有路径展示。本机根目录的模型直接显示在首页，作者自建的文件夹保留。同名本机和服端模型各有一张卡片，可在提示中看来源。原有本机选择和收藏可以继续读取。
 
 ## 公开外观
 
-同一份运行包携带播放所需的几何、贴图、模型动画、MoLang、模型函数、控制器回调、时间线、模型音轨和载具及投射物资源。观察端用本地模型的解析和播放链路运行这些数据。使用 Opus 或 Vorbis 的模型音轨、RGBA、BMP、PNG、JPEG、WebP、AVIF 图片和 `ysm.particle` / `ysm.abs_particle` 可通过这条链路。公开模型在观察端受表达式复杂度、运算量、音频和粒子额度限制。`ysm.sync` 负责数值事件，`v.roaming` 负责漫游变量。单选、复选和滑条会同步模型内定义的动作，数值及布尔设置随当前外观同步。
+同一份运行包携带播放所需的几何、贴图、模型动画、MoLang、模型函数、控制器回调、时间线、模型音轨、载具及投射物资源，以及语言表和已定义的表单文案。观察端用本地模型的解析和播放链路运行这些数据。使用 Opus 或 Vorbis 的模型音轨、RGBA、BMP、PNG、JPEG、WebP、AVIF 图片和 `ysm.particle` / `ysm.abs_particle` 可通过这条链路。公开模型在观察端受表达式复杂度、运算量、音频和粒子额度限制。`ysm.sync` 负责数值事件，`v.roaming` 负责漫游变量。单选、复选和滑条会同步模型内定义的动作，数值及布尔设置随当前外观同步。
 
 专服默认关闭玩家上传。OP 可在 **Y → 外观模式 → 服务器管理 → 限额** 启用，或在 `config/openysm_showcase-server.toml` 的 `[showcase]` 设置 `AllowUploads = true`。单包默认限额为压缩后 8 MiB、解包后 32 MiB。服务端总出站限速读取 `[server_scheduler].BandwidthLimit`，每个活动专服会话的临时正文限额为 256 MiB / 1,024 项。每位玩家同时只有一个公开外观。重复点击当前已公开的同一份本机模型会保留贴图和发布状态，选其他模型会替换当前外观。专服校验数据、权限和限额，并按内容去重。4 MiB 以内的上传可使用每世界 16 MiB 的共享暂存预算，直接校验收到的分块再落盘。大包和超出暂存预算的上传使用磁盘暂存。多人同时看同一模型时可共用分块读取。低带宽下缩小预读窗口，让不同模型也能轮流发出。超限或校验失败时，选模界面显示发布状态。
 
-服务端临时正文和身份位于 `<world>/openysm_showcase/`。旁观端缓存位于 `config/openysm_showcase/cache/showcase-client/`，缓存密钥位于 `config/openysm_showcase/showcase-cache.key`。旁观端收到有效发布引用后才可读取对应缓存。公开意味着旁观者能接触自己收到的渲染数据。开发版 1.2.0-dev.2 使用 `appearance_v3` 和运行包 v4。观察端读取时保留当前缓存，直到读取结束。安装时请同步更新发布者、观察者和专服。
+服务端临时正文和身份位于 `<world>/openysm_showcase/`。旁观端缓存位于 `config/openysm_showcase/cache/showcase-client/`，缓存密钥位于 `config/openysm_showcase/showcase-cache.key`。旁观端收到有效发布引用后才可读取对应缓存。公开意味着旁观者能接触自己收到的渲染数据。开发版 1.2.0-dev.3 使用 `appearance_v4` 和运行包 v5。观察端读取时保留当前缓存，直到读取结束。安装时请同步更新发布者、观察者和专服。首次扫描会重建模型派生缓存。
+
+本版的兼容验证覆盖传统模型目录、现代 `ysm.json`、ZIP、7z 和多代 `.ysm`。公开包的贴图尺寸上限为 2,048 × 2,048，几何的逻辑 UV 图集可以更大。7z 支持普通单流压缩头、最多 16,384 项和 512 MiB 展开数据。`.mxc` 快照格式需要另行适配。[模型兼容验证](<docs/verification/model-compatibility/README.md>)
 
 ## 渲染与构建
 

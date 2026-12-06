@@ -27,7 +27,7 @@ API = "0.161.1+26.2"
 GAMETEST = "4.0.23+4a7fa0819e"
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.2+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.3+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -289,17 +289,20 @@ def main():
     mode.add_argument("--old-peer", type=Path, help="Run ViewerA with the historical .2 JAR and verify isolation.")
     mode.add_argument("--coinstall", type=Path, help="Require Fabric Loader to reject the supplied old JAR beside the standalone JAR.")
     mode.add_argument("--actions", action="store_true", help="Verify real action playback and full model behavior.")
-    mode.add_argument("--local-model", type=Path, help="Test one explicitly supplied .ysm in isolated clients.")
+    mode.add_argument("--local-model", type=Path, help="Test an explicitly supplied folder, .ysm, .zip or .7z model in isolated clients.")
     mode.add_argument("--staged-upload", action="store_true", help="Exercise disk staging with a generated package larger than 4 MiB.")
     mode.add_argument("--stress-rounds", type=int, nargs="?", const=6, choices=range(2, 13), metavar="2..12",
                       help="Run six real clients with simultaneous model publication (default six rounds).")
     mode.add_argument("--restart-policy", action="store_true", help="Verify persisted limits and temporary publication cleanup across a server restart.")
+    parser.add_argument("--model-id", help="Authored ID when the chosen archive contains wrapped or grouped models.")
     parser.add_argument("--native", action="store_true", help="Use the packaged OpenYSM native renderer and require it to load on all clients.")
     parser.add_argument("--wan", action="store_true", help="Apply seeded delay and loss to the isolated loopback only.")
     parser.add_argument("--timeout", type=int, default=240, help="Seconds allowed per stage.")
     parser.add_argument("--evidence-dir", type=Path, help="Save the scenario, GameTest XML and I/O counters outside the temporary instance.")
     parser.add_argument("--keep-work", action="store_true", help="Retain the isolated instance and full logs for debugging.")
     args = parser.parse_args()
+    if args.model_id and not args.local_model:
+        parser.error("--model-id requires --local-model")
     if sys.platform != "linux":
         parser.error("This harness requires Linux with unprivileged user and network namespaces.")
     if os.environ.get("OPENYSM_SHOWCASE_PARENT_NET_NS") is None:
@@ -401,6 +404,7 @@ def run(args, work):
                                                 f"pauseOnLostFocus:false\nenableVsync:false\nmaxFps:{max_fps}\n"
                                                 "soundCategory_master:0.0\n")
 
+    imported_id = "showcase-fixture.ysm"
     # The fixture import should leave the checked-out test sources untouched.
     sys.dont_write_bytecode = True
     if not args.bind_smoke:
@@ -415,11 +419,20 @@ def run(args, work):
                 raise RuntimeError(f"Invalid cached audio asset {asset}")
         if args.local_model:
             source = args.local_model.resolve(strict=True)
-            if not source.is_file() or args.local_model.suffix.lower() != ".ysm":
-                raise RuntimeError("--local-model requires one regular .ysm file")
-            target = client_dirs["Publisher"] / "config/openysm_showcase/custom/showcase-fixture.ysm"
-            target.parent.mkdir(parents=True)
-            shutil.copyfile(source, target)
+            custom = client_dirs["Publisher"] / "config/openysm_showcase/custom"
+            custom.mkdir(parents=True)
+            if source.is_dir():
+                imported_id = "showcase-fixture"
+                if any(path.is_symlink() for path in source.rglob("*")):
+                    raise RuntimeError("The test folder must contain only its own model assets")
+                shutil.copytree(source, custom / imported_id)
+            else:
+                suffix = args.local_model.suffix
+                if not source.is_file() or suffix.lower() not in (".ysm", ".zip", ".7z"):
+                    raise RuntimeError("Expected a model directory, .ysm, .zip or .7z")
+                imported_id = "showcase-fixture" + (suffix if suffix.lower() == ".ysm" else "")
+                shutil.copyfile(source, custom / ("showcase-fixture" + suffix))
+            imported_id = args.model_id or imported_id
         elif args.staged_upload:
             make_model(client_dirs["Publisher"], size=1152)
         elif args.stress_rounds:
@@ -493,7 +506,8 @@ def run(args, work):
             directory = client_dirs[role]
             return start(stack, [*java_for(directory, signals, port), "-Xms256m", "-Xmx1536m",
                                  f"-Dorg.lwjgl.librarypath={natives}",
-                                 f"-Dshowcase.test.role={role}", "-cp", classpath(client),
+                                 f"-Dshowcase.test.role={role}", f"-Dshowcase.test.model={imported_id}",
+                                 "-cp", classpath(client),
                                  main_class["client"], "--assetIndex", asset_index, "--assetsDir", str(assets),
                                  "--username", role, "--graphicsBackend", "opengl", "--width", "640",
                                  "--height", "480", "--quickPlayMultiplayer", f"127.0.0.1:{port}"],

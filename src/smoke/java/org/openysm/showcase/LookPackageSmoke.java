@@ -4,6 +4,7 @@ import org.openysm.showcase.resource.pojo.RawYsmModel;
 import org.openysm.showcase.resource.pojo.RawYsmModel.*;
 import org.openysm.showcase.publication.LookPackage;
 import org.openysm.showcase.publication.LookPackage.Problem;
+import org.openysm.showcase.publication.LookPackageCompatibilitySmoke;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -44,7 +45,7 @@ public final class LookPackageSmoke {
         Path first = scratch.resolve("first.pack");
         Path second = scratch.resolve("second.pack");
         try {
-            check(LookPackage.VERSION == 4, "runtime format version");
+            check(LookPackage.VERSION == 5, "runtime format version");
             RawYsmModel model = sample();
             var descriptor = LookPackage.pack(model, first, MAX, MAX);
             var repeated = LookPackage.pack(model, second, MAX, MAX);
@@ -71,7 +72,7 @@ public final class LookPackageSmoke {
             rejected(() -> decode(Arrays.copyOf(packed, packed.length - 1)));
             rejected(() -> decode(nextFrame));
             byte[] wrongVersion = packed.clone();
-            wrongVersion[7] = 3;
+            wrongVersion[7] = 4;
             rejected(() -> decode(wrongVersion));
             check(LookPackage.validate(new ByteArrayInputStream(packed), packed.length, descriptor.unpackedBytes())
                     .equals(descriptor), "validate from an exact network body");
@@ -90,6 +91,7 @@ public final class LookPackageSmoke {
             rejected(() -> decode(declaredDictionary));
             checkBody(model);
             assertRawPixels(first, sample());
+            LookPackageCompatibilitySmoke.run(second);
 
             RawAnimation walk = model.mainEntity.animationFiles.get("main").animations.get("walk");
             Object[] keyframe = walk.boneAnimations.getFirst().rotation.getFirst().postData;
@@ -187,7 +189,7 @@ public final class LookPackageSmoke {
         rejectedByBoth(read, replace(raw, reference + 2, 1, 0)); // marked channel with zero keyframes
         rejectedByBoth(read, replace(raw, reference + 7, 1, 3)); // reserved interpolation mode
         rejectedByBoth(read, replace(raw, reference + 8, 1, 0x80)); // invalid vector mask
-        rejectedByBoth(read, replace(raw, source - 2, 2, 0x81, 0x40)); // source length 8193
+        rejectedByBoth(read, replace(raw, source - 2, 2, 0x81, 0x80, 0x10)); // source length 262145
         int ogg = locate(raw, "OggS");
         rejectedByBoth(read, replace(raw, ogg - 2, 2, 0x81, 0x80, 0x80, 2)); // sound length 4 MiB + 1
         rejectedByBoth(read, replace(raw, locate(raw, "#example:weapons/arrows") + 1, 1, 'E'));

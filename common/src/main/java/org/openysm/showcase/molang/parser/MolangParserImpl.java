@@ -26,7 +26,7 @@ public final class MolangParserImpl implements MolangParser {
     private int consumptions;
     private int depth;
 
-    private static final int MAX_CONSUMPTIONS = 4096;
+    private static final int MAX_CONSUMPTIONS = 65_536;
     private static final int MAX_DEPTH = 48;
 
     // the last parsed expression, returned by next()
@@ -44,10 +44,11 @@ public final class MolangParserImpl implements MolangParser {
     }
 
     private Token consume(MolangLexer lexer) throws IOException {
-        if (this.published && ++this.consumptions > MAX_CONSUMPTIONS) {
+        Token token = lexer.next();
+        if (this.published && token.kind() != TokenKind.EOF && ++this.consumptions > MAX_CONSUMPTIONS) {
             throw new ParseException("Published MoLang token limit exceeded", lexer.cursor());
         }
-        return lexer.next();
+        return token;
     }
 
     //

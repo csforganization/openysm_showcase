@@ -24,7 +24,7 @@ import java.util.Objects;
 
 /** Versioned, render-only player assets. No legacy serialization or client assembly runs here. */
 public final class LookPackage {
-    public static final int VERSION = 4;
+    public static final int VERSION = 5;
     static final int MAX_FORM_BUTTONS = 256;
     static final int MAX_FORM_ID_BYTES = 256;
     static final int MAX_FORMS_PER_BUTTON = 256;

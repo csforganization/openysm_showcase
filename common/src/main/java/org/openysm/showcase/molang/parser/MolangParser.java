@@ -123,7 +123,8 @@ public /* sealed */ interface MolangParser /* permits MolangParserImpl */ extend
         }
     }
 
-    int MAX_PUBLISHED_CHARS = 32_768;
+    // Input size and parse work are bounded separately from per-frame execution.
+    int MAX_PUBLISHED_CHARS = 256 * 1024;
 
     static @NotNull List<Expression> parseExpressions(@NotNull Reader reader, @NotNull ObjectBinding objectBinding) throws IOException {
         MolangParser molangParser = parser(reader, objectBinding);

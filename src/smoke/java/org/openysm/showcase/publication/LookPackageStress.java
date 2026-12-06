@@ -30,7 +30,7 @@ public final class LookPackageStress {
     private static final int WORKERS = 4;
     private static final int ROUNDS = 12;
     private static final String MAX_NAME = "界".repeat(84) + "🦊";
-    private static final String MAX_SOURCE = "return 1; /* 界🦊 */" + " ".repeat(8169);
+    private static final String MAX_SOURCE = "return 1; /* " + " ".repeat((256 << 10) - 23) + "界🦊 */";
     private static final String SOURCE_128 = "return 1;" + " ".repeat(119);
     private static final int[] CHUNKS = {1, 3, 127, 4093, 65_536};
 
@@ -58,7 +58,7 @@ public final class LookPackageStress {
         RawYsmModel model = smallModel(29);
         var descriptor = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
         byte[] packed = Files.readAllBytes(target);
-        check(ByteBuffer.wrap(packed).getInt() == 0x59534d4c && ByteBuffer.wrap(packed).getInt(4) == 4, "v4 header bytes");
+        check(ByteBuffer.wrap(packed).getInt() == 0x59534d4c && ByteBuffer.wrap(packed).getInt(4) == 5, "v5 header bytes");
         check(descriptor.packedBytes() == packed.length, "exact packed size");
         check(descriptor.sha256().equals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(packed))),
                 "hash includes the complete packed frame");
@@ -94,7 +94,7 @@ public final class LookPackageStress {
         face.positions[3] = new float[]{65536f, -65536f, Float.MIN_VALUE};
         face.normal[0] = -0f;
         var cube = new RawCube();
-        cube.faces = Collections.nCopies(4, face);
+        cube.faces = Collections.nCopies(6, face);
         for (int index = 0; index < 2048; index++) {
             var bone = new RawBone();
             bone.name = "bone" + index;
@@ -124,7 +124,7 @@ public final class LookPackageStress {
             rotation.add(repeated);
         }
         var descriptor = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
-        check(descriptor.unpackedBytes() == 24_753_066, "exact v4 model body size");
+        check(descriptor.unpackedBytes() == 27_767_723, "exact v5 model body size");
         check(LookPackage.validate(target, descriptor.packedBytes(), descriptor.unpackedBytes()).equals(descriptor), "model limit validation");
         RawYsmModel decoded;
         try (var stream = Files.newInputStream(target)) {
@@ -139,7 +139,7 @@ public final class LookPackageStress {
             cubes += bone.cubes.size();
             for (var value : bone.cubes) faces += value.faces.size();
         }
-        check(cubes == 16_384 && faces == 65_536, "exact geometry totals");
+        check(cubes == 16_384 && faces == 98_304, "exact geometry totals");
         var lastFace = bones.getLast().cubes.getLast().faces.getLast();
         check(Arrays.equals(lastFace.positions[3], face.positions[3]) && Float.floatToRawIntBits(lastFace.normal[0]) == 0x80000000,
                 "face coordinate limits, signed zero and subnormal");
@@ -185,7 +185,7 @@ public final class LookPackageStress {
             animation.timelineEvents.add(event);
         }
         var descriptor = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
-        check(descriptor.unpackedBytes() == 8_520_647, "exact v4 expression body size");
+        check(descriptor.unpackedBytes() == 8_520_648, "exact v5 expression body size");
         check(descriptor.equals(LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT)), "65536 items and 8 MiB of expression source");
         try (var input = Files.newInputStream(target)) {
             var decoded = LookPackage.readExact(input, descriptor.packedBytes(), descriptor.unpackedBytes());
@@ -198,6 +198,18 @@ public final class LookPackageStress {
         animation.blendWeight = MAX_SOURCE;
         animation.timelineEvents.getLast().events = Collections.nCopies(1023, SOURCE_128);
         reject(LookPackage.Problem.EXPRESSION, () -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT));
+
+        animation.timelineEvents.removeLast();
+        animation.timelineEvents.removeLast();
+        var maxItem = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
+        check(maxItem.equals(LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT)), "256 KiB text at the 8 MiB aggregate limit");
+        try (var input = Files.newInputStream(target)) {
+            var decoded = LookPackage.readExact(input, maxItem.packedBytes(), maxItem.unpackedBytes());
+            check(MAX_SOURCE.equals(decoded.mainEntity.animationFiles.get("main").animations.get("source").blendWeight),
+                    "maximum text with supplementary UTF-8 near the end");
+        }
+        animation.blendWeight = MAX_SOURCE + " ";
+        reject(() -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT));
         return descriptor;
     }
 
@@ -323,7 +335,7 @@ public final class LookPackageStress {
         check(MAX_NAME.equals(channel.boneName) && MAX_SOURCE.equals(animation.blendWeight)
                 && Float.floatToRawIntBits(keyframe.timestamp) == 0x80000000
                 && Arrays.equals(keyframe.postData, new Object[]{"return 1; /* 界🦊 */", -0f, Float.MIN_VALUE}),
-                "8192-byte expression, supplementary UTF-8 and exact float bits");
+                "256 KiB expression, supplementary UTF-8 and exact float bits");
     }
 
     private static void reject(IoAction action) throws Exception {

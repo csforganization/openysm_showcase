@@ -1,0 +1,340 @@
+package org.openysm.showcase.publication;
+
+import net.minecraft.resources.Identifier;
+import org.openysm.showcase.client.gui.ModelMetadataPresenter;
+import org.openysm.showcase.client.gui.custom.AbstractConfig;
+import org.openysm.showcase.client.gui.custom.configs.RadioConfig;
+import org.openysm.showcase.client.model.ModelAssemblyFactory;
+import org.openysm.showcase.publication.client.ShowcaseModels;
+import org.openysm.showcase.client.texture.OuterFileTexture;
+import org.openysm.showcase.molang.runtime.ExpressionEvaluatorImpl;
+import org.openysm.showcase.resource.YSMBinaryDeserializer;
+import org.openysm.showcase.resource.YSMBinarySerializer;
+import org.openysm.showcase.resource.YSMClientMapper;
+import org.openysm.showcase.resource.pojo.RawYsmModel;
+import org.openysm.showcase.resource.pojo.RawYsmModel.*;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/** Synthetic projection and observer assembly checks invoked by the package smoke. */
+public final class LookPackageCompatibilitySmoke {
+    private static final int LIMIT = 4 << 20;
+    private static final String CUSTOM_SLOT = "author.动作";
+    private static final String BUTTON_ID = "fixture";
+    private static final String FORM_KEY = "properties.extra_animation_buttons.fixture.config_forms.0";
+    private static final String FIRST_OPTION = "雾 🦊";
+    private static final String SECOND_OPTION = "Brilliant";
+    private static final String FIRST_SOURCE = "v.fixture_mode = 0;";
+    private static final String SECOND_SOURCE = "v.fixture_mode = 1;";
+
+    private LookPackageCompatibilitySmoke() {}
+
+    public static void run(Path frame) throws Exception {
+        var local = sample();
+        var descriptor = LookPackage.pack(local, frame, LIMIT, LIMIT);
+        check(LookPackage.validate(frame, descriptor.packedBytes(), descriptor.unpackedBytes()).equals(descriptor),
+                "compatibility fixture validates at its exact package size");
+        RawYsmModel decoded;
+        try (var input = Files.newInputStream(frame)) {
+            decoded = LookPackage.readExact(input, descriptor.packedBytes(), descriptor.unpackedBytes());
+        }
+        var geometry = decoded.mainEntity.mainModel;
+        var texture = decoded.mainEntity.textures.get("skin");
+        check(geometry.textureWidth == 4096 && geometry.textureHeight == 4096 && texture.width == 2 && texture.height == 2,
+                "logical 4096 atlas and 2-pixel bitmap dimensions are independent");
+        check(new ArrayList<>(decoded.mainEntity.animationFiles.keySet()).equals(List.of("main", CUSTOM_SLOT)),
+                "ordinary and custom slot keys and order");
+        check(new ArrayList<>(decoded.properties.extraAnimations.keySet()).equals(List.of("", " ", ".", "extra0")),
+                "blank and dot display action keys retain their encounter order");
+        var group = decoded.properties.extraAnimationButtons.getFirst();
+        var radio = group.forms.getFirst();
+        check(group.name.equals("Fixture options") && group.description.equals("Choose a mode\nExample")
+                && radio.title.equals("Fixture settings") && radio.description.equals("Mode selection")
+                && radio.defaultValue.equals("v.fixture_mode"), "authored form text and bound value");
+        check(new ArrayList<>(radio.labels.keySet()).equals(List.of(FIRST_OPTION, SECOND_OPTION))
+                && new ArrayList<>(radio.labels.values()).equals(List.of(FIRST_SOURCE, SECOND_SOURCE)),
+                "authored radio labels and matching expression source order");
+        check(new ArrayList<>(decoded.languageFiles.keySet()).equals(List.of("en_us", "zh_cn"))
+                && decoded.languageFiles.get("en_us").hash.isEmpty() && decoded.metadata.links.isEmpty(),
+                "translations are projected without source hashes or link metadata");
+        // The observer assigns the authenticated package digest immediately before assembly.
+        decoded.properties.sha256 = descriptor.sha256();
+        checkObserver(decoded);
+        checkLimits(local, frame);
+        checkCachedAnimationsAndAttachments(frame);
+    }
+
+    private static RawYsmModel sample() {
+        var model = baseModel();
+        model.mainEntity.mainModel.textureWidth = 4096;
+        model.mainEntity.mainModel.textureHeight = 4096;
+        model.mainEntity.animationFiles.put("main", animation("walk", 1));
+        model.mainEntity.animationFiles.put(CUSTOM_SLOT, animation("gesture", 2));
+        model.properties.extraAnimations.put("", "");
+        model.properties.extraAnimations.put(" ", "");
+        model.properties.extraAnimations.put(".", "");
+        model.properties.extraAnimations.put("extra0", "gesture");
+        model.metadata.links.put("fixture", "https://example.invalid/model");
+
+        var group = new ExtraAnimationButton();
+        group.id = BUTTON_ID;
+        group.name = "Fixture options";
+        group.description = "Choose a mode\nExample";
+        var ignored = new ConfigForm();
+        ignored.type = "unrecognized";
+        group.forms.add(ignored);
+        var radio = new ConfigForm();
+        radio.type = "radio";
+        radio.title = "Fixture settings";
+        radio.description = "Mode selection";
+        radio.defaultValue = "v.fixture_mode";
+        radio.labels.put(FIRST_OPTION, FIRST_SOURCE);
+        radio.labels.put(SECOND_OPTION, SECOND_SOURCE);
+        group.forms.add(radio);
+        model.properties.extraAnimationButtons.add(group);
+        model.languageFiles.put("en_us", new RawLanguageFile("source only", Map.of(FORM_KEY + ".title", "Translated title")));
+        model.languageFiles.put("zh_cn", new RawLanguageFile("source only", Map.of(FORM_KEY + ".labels.0", "翻译选项")));
+        return model;
+    }
+
+    private static RawYsmModel baseModel() {
+        var model = new RawYsmModel();
+        model.properties.sha256 = "0".repeat(64);
+        model.mainEntity.mainModel = new RawGeometry();
+        model.mainEntity.mainModel.visibleBoundsOffset = new float[3];
+        var texture = new RawTexture();
+        texture.name = "skin";
+        texture.width = texture.height = 2;
+        texture.imageFormat = -1;
+        texture.data = new byte[16];
+        model.mainEntity.textures.put(texture.name, texture);
+        return model;
+    }
+
+    private static RawAnimationFile animation(String name, float seconds) {
+        var animation = new RawAnimation();
+        animation.name = name;
+        animation.loopMode = 1;
+        animation.length = seconds;
+        var file = new RawAnimationFile();
+        file.animations.put(name, animation);
+        return file;
+    }
+
+    private static void checkObserver(RawYsmModel decoded) throws Exception {
+        ModelAssemblyFactory.buildAssembly(YSMClientMapper.buildParsedBundle(baseModel(), "fixture"), true, false);
+        var assembly = ShowcaseModels.assemble(decoded);
+        var animations = assembly.getAnimationBundle().getMainAnimations();
+        check(animations.get("walk").animationLength == 20 && animations.get("walk").sourceKey.equals("main")
+                && animations.get("gesture").animationLength == 40 && animations.get("gesture").sourceKey.equals(CUSTOM_SLOT),
+                "observer resolves ordinary and custom-slot playback in the main animation table");
+        var group = assembly.getModelData().getModelProperties().getExtraAnimationButtons().get(BUTTON_ID);
+        var forms = group.getConfigForms();
+        check(forms.length == 1 && forms[0] instanceof RadioConfig, "filtered form retains the authorized index");
+        var radio = (RadioConfig) forms[0];
+        var labels = radio.getLabels();
+        check(ModelMetadataPresenter.getLocalizedModelStringForLocale(assembly, "fr_fr", FORM_KEY + ".title", radio.getTitle())
+                .equals("Translated title"), "absent locale falls back to en_us");
+        check(ModelMetadataPresenter.getLocalizedModelStringForLocale(assembly, "zh_cn", FORM_KEY + ".labels.0", labels.getKeyAt(0))
+                .equals("翻译选项"), "current locale resolves the option's original ordinal");
+        check(ModelMetadataPresenter.getLocalizedModelStringForLocale(assembly, "zh_cn", FORM_KEY + ".labels.1", labels.getKeyAt(1))
+                .equals(SECOND_OPTION), "missing translation falls back to the authored label");
+        var formSource = ShowcaseModels.class.getDeclaredMethod("formSource", AbstractConfig.class, float.class);
+        formSource.setAccessible(true);
+        check(FIRST_SOURCE.equals(formSource.invoke(null, radio, 0f)) && SECOND_SOURCE.equals(formSource.invoke(null, radio, 1f))
+                && formSource.invoke(null, radio, 0.5f) == null && formSource.invoke(null, radio, 2f) == null,
+                "observer still selects author-owned source by a bounded integral index");
+    }
+
+    private static void checkCachedAnimationsAndAttachments(Path frame) throws Exception {
+        var model = baseModel();
+        model.mainEntity.mainModel.modelType = 1;
+        var locator = new RawBone();
+        locator.name = "LeftHandLocator";
+        locator.parentName = "RemovedRoot";
+        model.mainEntity.mainModel.bones.add(locator);
+        var first = animation("first.custom", 1);
+        var second = animation("second.custom", 2);
+        var duplicate = new RawAnimation();
+        duplicate.name = "priority";
+        duplicate.length = 3;
+        first.animations.put("priority", duplicate);
+        var main = animation("priority", 4);
+        main.animType = 1;
+        var last = new RawAnimation();
+        last.name = "priority";
+        last.length = 6;
+        second.animations.put("priority", last);
+        model.mainEntity.animationFiles.put("custom-first", first);
+        model.mainEntity.animationFiles.put("main", main);
+        model.mainEntity.animationFiles.put("custom-second", second);
+        var armDotted = animation("fp.arm.left", 1);
+        var armUnderscore = animation("fp.arm.right", 2);
+        armDotted.animType = armUnderscore.animType = 11;
+        model.mainEntity.animationFiles.put("fp.arm", armDotted);
+        model.mainEntity.animationFiles.put("fp_arm", armUnderscore);
+        var time = new RawTimelineEvent();
+        time.timestamp = 0.25f;
+        for (int item = 0; item < 1200; item++) time.events.add("0;");
+        time.events.add("17;");
+        first.animations.get("first.custom").timelineEvents.add(time);
+
+        var arrow = new RawSubEntity();
+        arrow.matchIds = new String[]{"minecraft:arrow"};
+        arrow.model = model.mainEntity.mainModel;
+        var texture = model.mainEntity.textures.get("skin");
+        var normal = new RawTexture.SubTexture();
+        normal.data = new byte[16];
+        normal.width = normal.height = 2;
+        normal.imageFormat = -1;
+        normal.specularType = 1;
+        texture.subTextures.add(normal);
+        arrow.textures.put(texture.name, texture);
+        arrow.animationFiles.put("early", animation("projectile.early", 1));
+        arrow.animationFiles.put("late", animation("projectile.late", 2));
+        model.projectiles.add(arrow);
+
+        var source = ModelAssemblyFactory.buildAssembly(YSMClientMapper.buildParsedBundle(model, "format-test"), false, false);
+        check(source.getAnimationBundle().getArmAnimations().containsKey("fp.arm.left"), "dotted first-person alias before caching");
+        RawYsmModel cached;
+        try (var cache = YSMBinarySerializer.serialize(model, 32, false);
+             var reader = new YSMBinaryDeserializer(cache.toArray(), 32)) {
+            cached = reader.deserializeKeepOpen();
+        }
+        check(new ArrayList<>(cached.mainEntity.animationFiles.keySet()).equals(List.of("unknown", "main", "unknown.3", "fp_arm")),
+                "numeric cache slots retain all animation files in encounter order");
+        var descriptor = LookPackage.pack(cached, frame, LIMIT, LIMIT);
+        RawYsmModel received;
+        try (var input = Files.newInputStream(frame)) {
+            received = LookPackage.readExact(input, descriptor.packedBytes(), descriptor.unpackedBytes());
+        }
+        received.properties.sha256 = descriptor.sha256();
+        var observer = ShowcaseModels.assemble(received);
+        var body = observer.getAnimationBundle();
+        var clips = body.getMainAnimations();
+        var instructions = clips.get("first.custom").customInstructionKeyframes.getFirst().getEventData();
+        check(clips.containsKey("second.custom") && clips.get("priority").animationLength == 120,
+                "cache and publication retain distinct clips and last-definition precedence");
+        check(body.getArmAnimations().keySet().containsAll(List.of("fp.arm.left", "fp.arm.right"))
+                && !clips.containsKey("fp.arm.left"), "both first-person files reach the arm table");
+        check(instructions.length == 1201 && instructions[1200].evalAsFloat(new ExpressionEvaluatorImpl<>(new Object())) == 17,
+                "dense timeline preserves the last instruction and evaluates it");
+        check(body.getMainModel().leftHandIds.size() == 1, "missing parent ends the locator chain at its available root");
+        var projectile = observer.getProjectileModels().get(Identifier.parse("minecraft:arrow"));
+        check(projectile.getAnimations().keySet().containsAll(List.of("projectile.early", "projectile.late")),
+                "multiple attachment animation files reach playback");
+        check(((OuterFileTexture) projectile.getTexture()).getSuffixTextures().size() == 1,
+                "attachment texture retains its authored normal map");
+    }
+
+    private static void checkLimits(RawYsmModel model, Path frame) throws Exception {
+        for (int i = 0; i < 12; i++) model.mainEntity.animationFiles.put("custom-" + i, new RawAnimationFile());
+        LookPackage.pack(model, frame, LIMIT, LIMIT);
+        model.mainEntity.animationFiles.put("custom-over-limit", new RawAnimationFile());
+        reject("animation files limit", () -> LookPackage.pack(model, frame, LIMIT, LIMIT));
+        model.mainEntity.animationFiles.remove("custom-over-limit");
+        model.mainEntity.mainModel.textureWidth = 65537;
+        reject("geometry texture width", () -> LookPackage.pack(model, frame, LIMIT, LIMIT));
+        model.mainEntity.mainModel.textureWidth = 4096;
+        model.mainEntity.textures.get("skin").width = 4096;
+        reject("texture dimensions", () -> LookPackage.pack(model, frame, LIMIT, LIMIT));
+        model.mainEntity.textures.get("skin").width = 2;
+        model.properties.extraAnimationButtons.getFirst().name = "\uD800";
+        reject("invalid UTF-8", () -> LookPackage.pack(model, frame, LIMIT, LIMIT));
+
+        rejectBody("invalid UTF-8", out -> {
+            out.writeByte(1);
+            text(out, "en_us");
+            out.writeByte(1);
+            text(out, "title");
+            out.writeByte(1);
+            out.writeByte(0xc0);
+        });
+        rejectBody("locales limit", out -> out.writeByte(65));
+        rejectBody("translations per locale limit", out -> {
+            out.writeByte(1);
+            text(out, "en_us");
+            out.writeByte(0x81);
+            out.writeByte(32);
+        });
+        rejectBody("total metadata byte limit", out -> {
+            out.writeByte(1);
+            text(out, "en_us");
+            out.writeByte(0x80);
+            out.writeByte(2); // 256 translations, each with an 8 KiB string and a key.
+            byte[] value = new byte[8192];
+            for (int i = 0; i < 256; i++) {
+                text(out, Integer.toString(i));
+                out.writeByte(0x80);
+                out.writeByte(0x40);
+                out.write(value);
+            }
+        });
+        rejectBody("total metadata item limit", out -> {
+            out.writeByte(4);
+            for (int locale = 0; locale < 4; locale++) {
+                text(out, "locale_" + locale);
+                out.writeByte(0x80);
+                out.writeByte(32); // 4096 entries per locale.
+                for (int i = 0; i < 4096; i++) {
+                    text(out, Integer.toString(i));
+                    text(out, "");
+                }
+            }
+        });
+    }
+
+    /** Replace the empty language section of a synthetic body and exercise both reader modes. */
+    private static void rejectBody(String problem, BodyWriter writer) throws IOException {
+        var bytes = new ByteArrayOutputStream();
+        var out = new DataOutputStream(bytes);
+        LookPackagePayload.write(out, () -> LIMIT - bytes.size(), baseModel());
+        byte[] base = bytes.toByteArray();
+        check(base[base.length - 1] == 0, "empty language section");
+        bytes.reset();
+        out.write(base, 0, base.length - 1);
+        writer.write(out);
+        byte[] body = bytes.toByteArray();
+        for (boolean materialize : new boolean[]{false, true}) {
+            var input = new ByteArrayInputStream(body);
+            reject(problem, () -> LookPackagePayload.read(new DataInputStream(input), input::available, materialize));
+        }
+    }
+
+    private static void text(DataOutputStream out, String value) throws IOException {
+        byte[] encoded = value.getBytes(StandardCharsets.UTF_8);
+        check(encoded.length <= 127, "short text fixture");
+        out.writeByte(encoded.length);
+        out.write(encoded);
+    }
+
+    private static void reject(String problem, IoAction action) throws IOException {
+        try {
+            action.run();
+        } catch (IOException expected) {
+            if (expected.getMessage().contains(problem)) return;
+            throw new AssertionError("Expected " + problem, expected);
+        }
+        throw new AssertionError("Accepted an invalid package: " + problem);
+    }
+
+    private static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+
+    @FunctionalInterface
+    private interface BodyWriter { void write(DataOutputStream out) throws IOException; }
+
+    @FunctionalInterface
+    private interface IoAction { void run() throws IOException; }
+}

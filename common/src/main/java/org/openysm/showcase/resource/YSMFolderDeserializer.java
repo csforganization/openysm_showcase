@@ -17,10 +17,7 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.FileSystem;
-import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -31,6 +28,12 @@ import static org.openysm.showcase.util.DigestUtil.md5Hex;
 import static org.openysm.showcase.util.DigestUtil.sha256Hex;
 
 public class YSMFolderDeserializer implements AutoCloseable {
+    private static final String DEFAULT_SOUND_DIRECTORY = "sounds/";
+    private static final String DEFAULT_LANGUAGE_DIRECTORY = "lang/";
+    private static final String DEFAULT_FUNCTION_DIRECTORY = "functions/";
+    // Cached model bodies are keyed by this digest, independently of the catalog version.
+    private static final byte[] IMPORT_REVISION = "OpenYSM Showcase folder import 1\0".getBytes(StandardCharsets.US_ASCII);
+
     private final Map<String, String> readFilesMd5Map = new TreeMap<>();
     private String finalFolderHash;
     private final Path rootPath;
@@ -48,13 +51,20 @@ public class YSMFolderDeserializer implements AutoCloseable {
         }
 
         this.inMemoryFiles = null;
-        this.rootPath = sourcePath;
+        this.rootPath = sourcePath.toAbsolutePath().normalize();
         this.model = new RawYsmModel();
         this.model.formatVersion = 65535;
     }
 
     public YSMFolderDeserializer(Map<String, byte[]> memoryFiles) {
-        this.inMemoryFiles = memoryFiles;
+        this.inMemoryFiles = new TreeMap<>();
+        memoryFiles.forEach((name, data) -> {
+            String path = normalizeResourcePath(name);
+            if (path == null || path.isEmpty()) return;
+            if (inMemoryFiles.putIfAbsent(path, data) != null) {
+                throw new IllegalArgumentException("Multiple entries for the same model resource");
+            }
+        });
         this.rootPath = null;
         this.model = new RawYsmModel();
         this.model.formatVersion = 65535;
@@ -62,25 +72,20 @@ public class YSMFolderDeserializer implements AutoCloseable {
 
     private byte[] readResource(String relativePath) {
         if (relativePath == null || relativePath.isEmpty()) return null;
+        String normalizedPath = normalizeResourcePath(relativePath);
+        if (normalizedPath == null || normalizedPath.isEmpty()) return null;
         try {
-            if (relativePath.startsWith("/")) {
-                relativePath = relativePath.substring(1);
-            }
-            String normalizedPath = relativePath.replace('\\', '/');
             byte[] data = null;
-
             if (inMemoryFiles == null) {
-                Path target = rootPath.resolve(relativePath);
-                if (Files.exists(target) && Files.isRegularFile(target)) {
+                Path target = rootPath.resolve(normalizedPath).normalize();
+                if (target.startsWith(rootPath) && Files.isRegularFile(target)) {
                     data = Files.readAllBytes(target);
                 }
             } else {
                 data = inMemoryFiles.get(normalizedPath);
             }
 
-            if (data != null && !readFilesMd5Map.containsKey(normalizedPath)) {
-                readFilesMd5Map.put(normalizedPath, md5Hex(data));
-            }
+            if (data != null) rememberResource(normalizedPath, data);
             return data;
 
         } catch (Exception e) {
@@ -89,15 +94,26 @@ public class YSMFolderDeserializer implements AutoCloseable {
         return null;
     }
 
+    private void rememberResource(String path, byte[] data) {
+        readFilesMd5Map.computeIfAbsent(path, ignored -> md5Hex(data));
+    }
+
     public RawYsmModel deserialize() {
+        JsonObject files = null;
         byte[] ysmJsonBytes = readResource("ysm.json");
-        if (ysmJsonBytes != null) {  // https://ysm.cfpa.team/wiki/struct/#%E6%96%87%E4%BB%B6%E7%9B%AE%E5%BD%95%E7%BB%93%E6%9E%84
+        if (ysmJsonBytes != null) {
             String jsonStr = new String(ysmJsonBytes, StandardCharsets.UTF_8);
             JsonObject ysmJson = JsonParser.parseString(jsonStr).getAsJsonObject();
-            parseYsmJson(ysmJson);
-        } else parseLegacyFormat();
+            if (ysmJson.has("metadata")) parseMetadata(ysmJson.getAsJsonObject("metadata"));
+            if (ysmJson.has("properties")) parseProperties(ysmJson.getAsJsonObject("properties"));
+            files = ysmJson.getAsJsonObject("files");
+            if (files != null) parseModelFiles(files);
+        } else {
+            parseLegacyFormat();
+        }
 
-        parseGlobalResources();
+        model.dropIncompleteAttachments();
+        parseGlobalResources(files);
 
         this.finalFolderHash = calculateFinalFolderHash();
         model.properties.sha256 = finalFolderHash;
@@ -111,14 +127,17 @@ public class YSMFolderDeserializer implements AutoCloseable {
         if (inMemoryFiles != null) inMemoryFiles.clear();
     }
 
-    private void parseYsmJson(JsonObject ysmJson) {
-        if (ysmJson.has("metadata")) parseMetadata(ysmJson.getAsJsonObject("metadata"));
-        if (ysmJson.has("properties")) parseProperties(ysmJson.getAsJsonObject("properties"));
-        if (ysmJson.has("files")) {
-            JsonObject files = ysmJson.getAsJsonObject("files");
-            if (files.has("player")) parseMainEntity(files.getAsJsonObject("player"));
-            if (files.has("vehicles")) parseSubEntities(files.get("vehicles"), model.vehicles);
-            if (files.has("projectiles")) parseSubEntities(files.get("projectiles"), model.projectiles);
+    private void parseModelFiles(JsonObject files) {
+        if (files.has("player")) parseMainEntity(files.getAsJsonObject("player"));
+        if (files.has("vehicles")) parseSubEntities(files.get("vehicles"), model.vehicles);
+        JsonElement projectiles = files.get("projectiles");
+        if (projectiles != null && (projectiles.isJsonArray() || projectiles.isJsonObject())) {
+            parseSubEntities(projectiles, model.projectiles);
+        } else if (files.has("arrow") && files.get("arrow").isJsonObject()) {
+            // YSM 2.2.x–2.4.x declared the arrow before adding the projectiles section.
+            RawYsmModel.RawSubEntity arrow = parseSubEntityItem(files.getAsJsonObject("arrow"), 0);
+            arrow.matchIds = new String[]{"minecraft:arrow"};
+            model.projectiles.add(arrow);
         }
     }
 
@@ -916,18 +935,26 @@ public class YSMFolderDeserializer implements AutoCloseable {
         }
     }
 
-    private void parseGlobalResources() {
+    private void parseGlobalResources(JsonObject files) {
+        String sounds = resourceDirectory(files, "sound_path", null);
+        String languages = resourceDirectory(files, "language_path", DEFAULT_LANGUAGE_DIRECTORY);
+        String functions = resourceDirectory(files, "function_path", DEFAULT_FUNCTION_DIRECTORY);
         if (inMemoryFiles != null) {
             for (Map.Entry<String, byte[]> entry : inMemoryFiles.entrySet()) {
-                processGlobalResourceFile(entry.getKey(), entry.getValue());
+                String path = entry.getKey();
+                byte[] data = entry.getValue();
+                rememberResource(path, data);
+                processGlobalResourceFile(path, data, sounds, languages, functions);
             }
         } else {
             try (Stream<Path> stream = Files.walk(rootPath)) {
-                stream.filter(Files::isRegularFile).forEach(path -> {
-                    String relativePath = rootPath.relativize(path).toString().replace('\\', '/');
+                // The digest and callback order must agree on disk, in ZIP and in older YSM containers.
+                stream.filter(Files::isRegularFile)
+                        .map(path -> normalizeResourcePath(rootPath.relativize(path).toString()))
+                        .filter(Objects::nonNull).sorted().forEach(relativePath -> {
                     byte[] data = readResource(relativePath);
                     if (data != null) {
-                        processGlobalResourceFile(relativePath, data);
+                        processGlobalResourceFile(relativePath, data, sounds, languages, functions);
                     }
                 });
             } catch (IOException e) {
@@ -936,14 +963,17 @@ public class YSMFolderDeserializer implements AutoCloseable {
         }
     }
 
-    private void processGlobalResourceFile(String relativePath, byte[] data) {
-        if (relativePath.startsWith("sounds/") || relativePath.endsWith(".ogg")) {
-            String soundName = extractFileName(relativePath);
-            String hash = sha256Hex(data);
-            model.soundFiles.put(soundName, new RawYsmModel.RawDataFile(hash, data));
-        }
-        else if (relativePath.startsWith("lang/") && relativePath.endsWith(".json")) {
-            String locale = relativePath.substring("lang/".length(), relativePath.length() - 5);
+    private static String resourceDirectory(JsonObject files, String key, String fallback) {
+        String path = files == null ? "" : getStr(files, key, "");
+        if (path.isEmpty()) return fallback;
+        String directory = normalizeResourcePath(path);
+        if (directory == null) return "/";
+        return directory.isEmpty() ? directory : directory + '/';
+    }
+
+    private void processGlobalResourceFile(String relativePath, byte[] data, String sounds, String languages, String functions) {
+        if (relativePath.startsWith(languages) && relativePath.endsWith(".json")) {
+            String locale = relativePath.substring(languages.length(), relativePath.length() - 5);
             try {
                 String hash = sha256Hex(data);
                 String langJsonStr = new String(data, StandardCharsets.UTF_8);
@@ -956,14 +986,28 @@ public class YSMFolderDeserializer implements AutoCloseable {
                 }
                 model.languageFiles.put(locale, new RawYsmModel.RawLanguageFile(hash, langMap));
             } catch (Exception ignored) {}
-        }
-        else if (relativePath.startsWith("functions/") && relativePath.endsWith(".molang")) {
+        } else if (relativePath.startsWith(functions) && relativePath.endsWith(".molang")) {
             String fnName = extractFileName(relativePath);
             String hash = sha256Hex(data);
             model.functionFiles.put(fnName, new RawYsmModel.RawDataFile(hash, data));
+        } else if (matchesSoundFile(relativePath, data, sounds)) {
+            String soundName = extractFileName(relativePath);
+            String hash = sha256Hex(data);
+            model.soundFiles.put(soundName, new RawYsmModel.RawDataFile(hash, data));
         }
     }
 
+    private static boolean matchesSoundFile(String relativePath, byte[] data, String directory) {
+        if (directory != null && !relativePath.startsWith(directory)) return false;
+        int dot = relativePath.lastIndexOf('.');
+        if (dot >= 0) {
+            String extension = relativePath.substring(dot).toLowerCase(Locale.ROOT);
+            if (extension.equals(".ogg") || extension.equals(".opus") || extension.equals(".oga")) return true;
+        }
+        // Dedicated sound directories can contain Ogg tracks with custom names alongside notes.
+        return (directory != null || relativePath.startsWith(DEFAULT_SOUND_DIRECTORY)) && data.length >= 4
+                && data[0] == 'O' && data[1] == 'g' && data[2] == 'g' && data[3] == 'S';
+    }
 
     private record ImageMeta(int width, int height, int format) {}
 
@@ -1068,8 +1112,23 @@ public class YSMFolderDeserializer implements AutoCloseable {
         return result;
     }
 
+    private static String normalizeResourcePath(String path) {
+        Deque<String> parts = new ArrayDeque<>();
+        for (String part : path.replace('\\', '/').split("/")) {
+            switch (part) {
+                case "", "." -> { }
+                case ".." -> {
+                    if (parts.isEmpty()) return null;
+                    parts.removeLast();
+                }
+                default -> parts.addLast(part);
+            }
+        }
+        return String.join("/", parts);
+    }
+
     private static String extractFileName(String fullPath) {
-        String name = fullPath;
+        String name = normalizeResourcePath(fullPath);
         int lastSlash = name.lastIndexOf('/');
         if (lastSlash >= 0) name = name.substring(lastSlash + 1);
         int dotIdx = name.lastIndexOf('.');
@@ -1080,6 +1139,7 @@ public class YSMFolderDeserializer implements AutoCloseable {
     private String calculateFinalFolderHash() {
         try {
             MessageDigest digest = MessageDigest.getInstance("MD5");
+            digest.update(IMPORT_REVISION);
             for (Map.Entry<String, String> entry : readFilesMd5Map.entrySet()) {
                 digest.update(entry.getKey().getBytes(StandardCharsets.UTF_8));
                 digest.update(entry.getValue().getBytes(StandardCharsets.UTF_8));

@@ -58,7 +58,6 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -119,7 +118,8 @@ public final class ServerModelManager {
     private static volatile boolean initialized = false;
     private static volatile String loadedSourceState;
     private static final Gson GSON = new Gson();
-    private static final int CATALOG_VERSION = 2;
+    private static final int CATALOG_VERSION = 3;
+    private static final byte[] BINARY_IMPORT_REVISION = "OpenYSM Showcase binary import 1\0".getBytes(StandardCharsets.US_ASCII);
 
     private static RateLimiter bandwidthLimiter = null;
     private static Semaphore threadLimiter = null;
@@ -603,55 +603,52 @@ public final class ServerModelManager {
         scanDirectoryModels(baseDir, "", cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup, null);
 
         List<Path> zipFiles = new ArrayList<>();
+        List<Path> sevenZipFiles = new ArrayList<>();
         try (Stream<Path> stream = Files.walk(baseDir, FileVisitOption.FOLLOW_LINKS)) {
-            stream.filter(Files::isRegularFile)
-                    .filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".zip"))
-                    .forEach(zipFiles::add);
+            stream.filter(Files::isRegularFile).forEach(file -> {
+                String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
+                if (name.endsWith(".zip")) {
+                    zipFiles.add(file);
+                } else if (name.endsWith(".7z")) {
+                    sevenZipFiles.add(file);
+                }
+            });
         } catch (FileSystemLoopException e) {
-            OpenYsmShowcase.LOGGER.warn("Symlink loop while scanning zips in: " + baseDir, e);
+            OpenYsmShowcase.LOGGER.warn("Symlink loop while scanning archives in: " + baseDir, e);
         } catch (IOException e) {
-            OpenYsmShowcase.LOGGER.error("Failed to collect zip files from: " + baseDir, e);
+            OpenYsmShowcase.LOGGER.error("Failed to collect model archives from: " + baseDir, e);
             return;
         }
 
         zipFiles.parallelStream().forEach(zipFile -> processZip(zipFile, baseDir, cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup));
+        sevenZipFiles.sort(Comparator.naturalOrder());
+        for (Path archiveFile : sevenZipFiles) {
+            try (SevenZipModelSource archive = SevenZipModelSource.open(archiveFile)) {
+                scanArchiveRoot(archive.root(), archiveFile, baseDir, cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup);
+            } catch (Exception e) {
+                OpenYsmShowcase.LOGGER.error("Failed to scan 7z model source: " + archiveFile, e);
+            }
+        }
     }
 
     private static void processZip(Path zipFile, Path baseDir, Path cacheDir, Map<String, ServerModelData> loaded, Set<String> authIds, Set<String> validCaches, boolean isAuth, CatalogFile previousCatalog, Map<String, CachedModelMetadata> nextCatalog, ConcurrentMap<String, SourceSnapshot> snapshots, String sourceGroup) {
-        String zipName = zipFile.getFileName().toString();
-        String zipBaseName = zipName.substring(0, zipName.length() - 4);
-
-        Path parent = zipFile.getParent();
-        String prefix = parent != null ? baseDir.relativize(parent).toString().replace('\\', '/') : "";
-        if (!prefix.isEmpty() && !prefix.endsWith("/")) prefix += "/";
-
-        try {
-            URI uri = URI.create("jar:" + zipFile.toUri());
-            try (FileSystem fs = FileSystems.newFileSystem(uri, Collections.emptyMap())) {
-                Path root = fs.getPath("/");
-                if (YSMFolderDeserializer.isModelFolder(root)) {
-                    String modelId = prefix + zipBaseName;
-                    String catalogKey = catalogKey(sourceGroup, modelId);
-                    CachedModelMetadata previous = previousCatalog.models.get(catalogKey);
-                    SourceSnapshot snapshot = snapshot(zipFile, previous != null ? previous.source : null, snapshots);
-                    ServerModelData cached = restoreCachedModel(modelId, previous, snapshot, cacheDir, isAuth, validCaches);
-                    if (cached != null) {
-                        registerModel(catalogKey, modelId, cached, previous, snapshot, loaded, authIds, nextCatalog, isAuth);
-                    } else {
-                        try (YSMFolderDeserializer deserializer = new YSMFolderDeserializer(root)) {
-                            RawYsmModel rawModel = deserializer.deserialize();
-                            registerParsedModel(catalogKey, modelId, rawModel, snapshot, cacheDir, loaded, authIds, validCaches, nextCatalog, isAuth);
-                        } catch (Exception e) {
-                            OpenYsmShowcase.LOGGER.error("Failed to load model in zip: " + zipFile, e);
-                        }
-                    }
-                } else {
-                    scanDirectoryPacks(root, prefix);
-                    scanDirectoryModels(root, prefix, cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup, zipFile);
-                }
-            }
+        try (FileSystem fs = FileSystems.newFileSystem(zipFile)) {
+            scanArchiveRoot(fs.getPath("/"), zipFile, baseDir, cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup);
         } catch (Exception e) {
             OpenYsmShowcase.LOGGER.error("Failed to scan zip model source: " + zipFile, e);
+        }
+    }
+
+    private static void scanArchiveRoot(Path root, Path archiveFile, Path baseDir, Path cacheDir, Map<String, ServerModelData> loaded, Set<String> authIds, Set<String> validCaches, boolean isAuth, CatalogFile previousCatalog, Map<String, CachedModelMetadata> nextCatalog, ConcurrentMap<String, SourceSnapshot> snapshots, String sourceGroup) {
+        String prefix = baseDir.relativize(archiveFile.getParent()).toString().replace('\\', '/');
+        if (!prefix.isEmpty() && !prefix.endsWith("/")) prefix += '/';
+        if (YSMFolderDeserializer.isModelFolder(root)) {
+            String archiveName = archiveFile.getFileName().toString();
+            String modelId = prefix + archiveName.substring(0, archiveName.lastIndexOf('.'));
+            processModelFolder(root, modelId, archiveFile, cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup);
+        } else {
+            scanDirectoryPacks(root, prefix);
+            scanDirectoryModels(root, prefix, cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup, archiveFile);
         }
     }
 
@@ -679,7 +676,9 @@ public final class ServerModelManager {
 
                 @Override
                 public @NotNull FileVisitResult visitFile(@NotNull Path file, @NotNull BasicFileAttributes attrs) {
-                    if (file.getFileName().toString().endsWith(".ysm")) ysmFiles.add(file);
+                    if (attrs.isRegularFile() && file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".ysm")) {
+                        ysmFiles.add(file);
+                    }
                     return FileVisitResult.CONTINUE;
                 }
 
@@ -698,16 +697,28 @@ public final class ServerModelManager {
             return;
         }
 
-        modelFolders.parallelStream().forEach(dir -> processModelFolder(dir, searchRoot, prefix, cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup, sourceOverride));
+        modelFolders.parallelStream().forEach(dir -> {
+            String modelId = prefix + searchRoot.relativize(dir).toString().replace('\\', '/');
+            Path source = sourceOverride != null ? sourceOverride : dir;
+            processModelFolder(dir, modelId, source, cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup);
+        });
         ysmFiles.parallelStream().forEach(file -> processYsmFile(file, searchRoot, prefix, cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup, sourceOverride));
     }
 
-    private static void processModelFolder(Path dir, Path searchRoot, String prefix, Path cacheDir, Map<String, ServerModelData> loaded, Set<String> authIds, Set<String> validCaches, boolean isAuth, CatalogFile previousCatalog, Map<String, CachedModelMetadata> nextCatalog, ConcurrentMap<String, SourceSnapshot> snapshots, String sourceGroup, @Nullable Path sourceOverride) {
+    private static boolean keepExistingArchiveEntry(Path archive, String modelId, String key,
+                                                    Map<String, CachedModelMetadata> catalog) {
+        if (archive == null || !archive.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".7z")
+                || !catalog.containsKey(key)) return false;
+        // New 7z support must not replace an existing model selection in the same source group.
+        OpenYsmShowcase.LOGGER.warn("Ignoring duplicate 7z model id {} in {}", modelId, archive);
+        return true;
+    }
+
+    private static void processModelFolder(Path dir, String modelId, Path source, Path cacheDir, Map<String, ServerModelData> loaded, Set<String> authIds, Set<String> validCaches, boolean isAuth, CatalogFile previousCatalog, Map<String, CachedModelMetadata> nextCatalog, ConcurrentMap<String, SourceSnapshot> snapshots, String sourceGroup) {
         try {
-            String modelId = prefix + searchRoot.relativize(dir).toString().replace('\\', '/');
             String key = catalogKey(sourceGroup, modelId);
+            if (!dir.equals(source) && keepExistingArchiveEntry(source, modelId, key, nextCatalog)) return;
             CachedModelMetadata previous = previousCatalog.models.get(key);
-            Path source = sourceOverride != null ? sourceOverride : dir;
             SourceSnapshot current = snapshot(source, previous != null ? previous.source : null, snapshots);
             ServerModelData cached = restoreCachedModel(modelId, previous, current, cacheDir, isAuth, validCaches);
             if (cached != null) {
@@ -739,6 +750,7 @@ public final class ServerModelManager {
             String modelId = prefix + searchRoot.relativize(file).toString().replace('\\', '/');
             String key = catalogKey(sourceGroup, modelId);
             CachedModelMetadata previous = previousCatalog.models.get(key);
+            if (keepExistingArchiveEntry(sourceOverride, modelId, key, nextCatalog)) return;
             Path source = sourceOverride != null ? sourceOverride : file;
             SourceSnapshot current = snapshot(source, previous != null ? previous.source : null, snapshots);
             ServerModelData cached = restoreCachedModel(modelId, previous, current, cacheDir, isAuth, validCaches);
@@ -760,6 +772,11 @@ public final class ServerModelManager {
                 byte[] decrypted = YsmCrypt.decryptYsmFile(raw);
                 try (YSMBinaryDeserializer deserializer = new YSMBinaryDeserializer(decrypted)) {
                     rawModel = deserializer.deserializeKeepOpen();
+                    // The ordinary cache also carries export metadata from the footer.
+                    MessageDigest digest = newSha256();
+                    digest.update(BINARY_IMPORT_REVISION);
+                    digest.update(decrypted);
+                    rawModel.properties.sha256 = HexFormat.of().formatHex(digest.digest());
                     deserializer.parseYSMFooter(rawModel);
                 }
             }

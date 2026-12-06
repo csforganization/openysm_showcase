@@ -267,7 +267,7 @@ public class ShowcasePackBenchmark {
         if (!match) throw new IllegalStateException();
     }
 
-    private static void checkParity(RawYsmModel before, RawYsmModel after) throws Exception {
+    static void checkParity(RawYsmModel before, RawYsmModel after) throws Exception {
         check(new Counts(before).columns().equals(new Counts(after).columns()));
         RawProperties a = before.properties;
         RawProperties b = after.properties;

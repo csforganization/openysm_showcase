@@ -359,6 +359,22 @@ public class YSMClientMapper {
         return new OuterFileTexture(encodeToPng(image, data));
     }
 
+    private static OuterFileTexture modelTexture(RawYsmModel.RawTexture raw, BufferedImage image) {
+        OuterFileTexture texture = toTexture(raw.data, raw.imageFormat, raw.width, raw.height, image);
+        Map<ShadersTextureType, OuterFileTexture> layers = new LinkedHashMap<>();
+        for (var sub : raw.subTextures) {
+            if (sub.data == null) continue;
+            var type = switch (sub.specularType) {
+                case 1 -> ShadersTextureType.NORMAL;
+                case 2 -> ShadersTextureType.SPECULAR;
+                default -> null;
+            };
+            if (type != null) layers.put(type, toTexture(sub.data, sub.imageFormat, sub.width, sub.height));
+        }
+        texture.setSuffixTextures(layers);
+        return texture;
+    }
+
     public static ClientModelInfo buildParsedBundle(RawYsmModel raw, String modelId) {
         return buildParsedBundle(raw, false);
     }
@@ -381,18 +397,7 @@ public class YSMClientMapper {
             BufferedImage img = decodeToImage(rt.data, rt.imageFormat, rt.width, rt.height);
             imagesList.add(img);
 
-            OuterFileTexture tex = toTexture(rt.data, rt.imageFormat, rt.width, rt.height, img);
-            Map<ShadersTextureType, OuterFileTexture> suffixTextures = new LinkedHashMap<>();
-            for (RawYsmModel.RawTexture.SubTexture sub : rt.subTextures) {
-                if (sub.data == null) continue;
-                if (sub.specularType == 1) {
-                    suffixTextures.put(ShadersTextureType.NORMAL, toTexture(sub.data, sub.imageFormat, sub.width, sub.height));
-                } else if (sub.specularType == 2) {
-                    suffixTextures.put(ShadersTextureType.SPECULAR, toTexture(sub.data, sub.imageFormat, sub.width, sub.height));
-                }
-            }
-            tex.setSuffixTextures(suffixTextures);
-            mainTextures.put(rt.name, tex);
+            mainTextures.put(rt.name, modelTexture(rt, img));
         }
         Map<String, OuterFileTexture> avatarTextures = new LinkedHashMap<>();
         for (RawYsmModel.RawMetadata.Author author : raw.metadata.authors) {
@@ -886,7 +891,7 @@ public class YSMClientMapper {
                 BufferedImage img = decodeToImage(rt.data, rt.imageFormat, rt.width, rt.height);
                 imgList.add(img);
                 if (texture == null) {
-                    texture = toTexture(rt.data, rt.imageFormat, rt.width, rt.height, img);
+                    texture = modelTexture(rt, img);
                 }
             }
             if (sub.model != null) {
@@ -927,7 +932,7 @@ public class YSMClientMapper {
                 BufferedImage img = decodeToImage(rt.data, rt.imageFormat, rt.width, rt.height);
                 imgList.add(img);
                 if (texture == null) {
-                    texture = toTexture(rt.data, rt.imageFormat, rt.width, rt.height, img);
+                    texture = modelTexture(rt, img);
                 }
             }
             if (sub.model != null) {
@@ -993,7 +998,7 @@ public class YSMClientMapper {
         List<String> path = new ArrayList<>();
         Set<String> visited = new HashSet<>();
         String current = targetBone;
-        while (current != null && !current.isEmpty()) {
+        while (current != null && parentMap.containsKey(current)) {
             if (!visited.add(current)) throw new IllegalArgumentException("Cyclic model locator: " + targetBone);
             path.add(current);
             current = parentMap.get(current);

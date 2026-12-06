@@ -709,7 +709,8 @@ def run_local_model(args, work, signals, watch, marker, wait_for):
     await_state("sole public body file is retired after withdrawal", lambda:
                 not any((work / "server").glob("**/openysm_showcase/session-*/pack-*.part")))
     require(int(report(PUBLISHER)["up"]) == size, "Expected precisely one uploaded model body")
-    origin = "Generated large model" if args.staged_upload else "Imported .ysm"
+    origin = ("Generated large model" if args.staged_upload else
+              f"Imported {args.local_model.suffix.lower() or 'folder'} model")
     path = "disk staging" if io["stagedValidations"] == "1" else "direct network chunks"
     message = (f"{origin} validated through {path} ({size} runtime bytes), rendered on both observers, "
                "and released its server file on withdrawal.")
