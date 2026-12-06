@@ -40,8 +40,9 @@ public final class LookPackageSmoke {
             + "AFOf2FoCAAAATaWjxwIDA/j//vj//g==");
 
     public static void main(String[] args) throws Exception {
-        Path first = Files.createTempFile("openysm-look-", ".pack");
-        Path second = Files.createTempFile("openysm-look-", ".pack");
+        Path scratch = Files.createTempDirectory("openysm-look-smoke-");
+        Path first = scratch.resolve("first.pack");
+        Path second = scratch.resolve("second.pack");
         try {
             check(LookPackage.VERSION == 4, "runtime format version");
             RawYsmModel model = sample();
@@ -116,6 +117,7 @@ public final class LookPackageSmoke {
         } finally {
             Files.deleteIfExists(first);
             Files.deleteIfExists(second);
+            Files.delete(scratch);
         }
     }
 

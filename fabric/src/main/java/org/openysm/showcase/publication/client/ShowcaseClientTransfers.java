@@ -9,6 +9,7 @@ import org.openysm.showcase.model.ServerModelManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -455,6 +456,8 @@ final class ShowcaseClientTransfers {
         try (InputStream stream = cache.open(pull.scope, LookPackage.VERSION, pull.target.hash(), pull.target.packed())) {
             if (stream == null) return null;
             raw = decode(pull, stream);
+        } catch (CancelledPull ignored) {
+            return null;
         } catch (IOException ex) {
             throw new BadCacheEntry(ex);
         }
@@ -462,8 +465,23 @@ final class ShowcaseClientTransfers {
     }
 
     private static RawYsmModel decode(PullTransfer pull, InputStream stream) throws IOException {
-        var raw = LookPackage.readExact(stream, pull.target.packed(), pull.target.unpacked());
-        if (stream.read() != -1) throw new IOException("Unexpected data after the authenticated package");
+        var cancellable = new FilterInputStream(stream) {
+            private void checkCancelled() throws CancelledPull {
+                if (pull.cancelled) throw new CancelledPull();
+            }
+
+            @Override public int read() throws IOException {
+                checkCancelled();
+                return super.read();
+            }
+
+            @Override public int read(byte[] bytes, int offset, int length) throws IOException {
+                checkCancelled();
+                return super.read(bytes, offset, length);
+            }
+        };
+        var raw = LookPackage.readExact(cancellable, pull.target.packed(), pull.target.unpacked());
+        if (cancellable.read() != -1) throw new IOException("Unexpected data after the authenticated package");
         return raw;
     }
 
@@ -479,6 +497,8 @@ final class ShowcaseClientTransfers {
             throw new AssemblyFailure(failure);
         }
     }
+
+    private static final class CancelledPull extends IOException {}
 
     private static final class AssemblyFailure extends IOException {
         AssemblyFailure(Throwable cause) { super(cause); }
@@ -501,6 +521,8 @@ final class ShowcaseClientTransfers {
         try (var receiver = pull.receiver) {
             try (InputStream stream = receiver.openForValidation()) {
                 raw = decode(pull, stream);
+            } catch (CancelledPull ignored) {
+                return null;
             } catch (IOException ex) {
                 throw new BadCacheEntry(ex);
             }
@@ -671,7 +693,12 @@ final class ShowcaseClientTransfers {
                 var receiver = pull.receiver;
                 pull.cleanupJob = job(pullWorkers, () -> { receiver.close(); return null; });
             }
-            if (pull.cleanupJob == null || pull.cleanupJob.outcome != null) it.remove();
+            if (pull.cleanupJob == null || pull.cleanupJob.outcome != null) {
+                if (pull.cleanupJob != null && pull.cleanupJob.outcome.failure() != null) {
+                    LOGGER.warn("Could not remove a partial showcase download", pull.cleanupJob.outcome.failure());
+                }
+                it.remove();
+            }
         }
     }
 }

@@ -34,7 +34,7 @@ public final class NativeLibLoader {
                     ? extractPackagedLibrary(platform)
                     : Path.of(override).toAbsolutePath().normalize();
             System.load(library.toString());
-            if (nativeAbiVersion() != 2) throw new UnsatisfiedLinkError("Incompatible OpenYSM Showcase renderer ABI");
+            if (nativeAbiVersion() != 3) throw new UnsatisfiedLinkError("Incompatible OpenYSM Showcase renderer ABI");
             loaded = true;
             unavailableReason = null;
             OpenYsmShowcase.LOGGER.info("OpenYSM renderer: openysm.cpp SIMD ({})", platform);

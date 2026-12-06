@@ -41,8 +41,8 @@ static_assert(sizeof(std::size_t) == 8 && sizeof(void *) == sizeof(jlong));
 constexpr std::size_t kJniSizeLimit = std::numeric_limits<jint>::max();
 constexpr std::size_t kAnimationStride = 12;
 constexpr std::size_t kMatrixTransferFloats = 48; // pose[16], normal[9], padding, projection[16] at 32
-constexpr std::size_t kFloatsPerVertex = 12;
-constexpr std::size_t kIntsPerVertex = 2;
+// Position, UV, and normal vary by vertex. Color and overlay belong to the draw.
+constexpr std::size_t kFloatsPerVertex = 8;
 constexpr std::size_t kVerticesPerQuad = 4;
 constexpr jint kGlowLight = (15 << 4) | (15 << 20);
 
@@ -183,7 +183,7 @@ struct VertexScratch {
     std::vector<Mat4> globalTransforms;
     std::vector<Mat4> globalNormals;
     std::vector<PrecomputedBoneMats> precompMats;
-    std::vector<int> visibleBones;
+    std::vector<uint8_t> visibleBones;
     std::vector<jfloat> fData;
     std::vector<jint> iData;
 };
@@ -502,7 +502,7 @@ void computeBoneMatrices(NativeGpuMesh &mesh, const float *anim, jint packedLigh
 
 extern "C" {
 JNIEXPORT jint JNICALL Java_org_openysm_showcase_NativeLibLoader_nativeAbiVersion(JNIEnv *, jclass) {
-    return 2;
+    return 3;
 }
 
 // Java owns the handles and must not free a cache or GPU buffer while it is in use.
@@ -545,8 +545,6 @@ JNIEXPORT void JNICALL Java_org_openysm_showcase_geckolib3_geo_render_built_GeoM
     jfloat r, jfloat g, jfloat b, jfloat a) try {
     const auto *model = reinterpret_cast<const NativeModel *>(handle);
     if (!model || model->fastQuads.empty() || !vertexConsumer || !g_submitVerticesID) return;
-    const __m128 rgba = _mm_setr_ps(r, g, b, a);
-
     jfloat matrices[kMatrixTransferFloats];
     if (!copyFloats(env, matrixArray, matrices, kMatrixTransferFloats)) return;
     static thread_local VertexScratch threadScratch;
@@ -561,8 +559,7 @@ JNIEXPORT void JNICALL Java_org_openysm_showcase_geckolib3_geo_render_built_GeoM
     if (scratch.globalTransforms.size() < boneCount) scratch.globalTransforms.resize(boneCount);
     if (scratch.globalNormals.size() < boneCount) scratch.globalNormals.resize(boneCount);
     if (scratch.precompMats.size() < boneCount) scratch.precompMats.resize(boneCount);
-    scratch.visibleBones.clear();
-    scratch.visibleBones.reserve(boneCount);
+    scratch.visibleBones.assign(boneCount, 0);
 
     const Mat4 rootPoseMat(matrices);
     const Mat4 rootNormalMat = rootNormalMatrix(matrices + 16);
@@ -586,6 +583,7 @@ JNIEXPORT void JNICALL Java_org_openysm_showcase_geckolib3_geo_render_built_GeoM
         }
     }
 
+    std::size_t maxVertices = 0;
     for (std::size_t k = 0; k < boneCount;) {
         const int bIdx = model->evalOrder[k];
         const NativeBone &bone = model->bones[bIdx];
@@ -602,34 +600,27 @@ JNIEXPORT void JNICALL Java_org_openysm_showcase_geckolib3_geo_render_built_GeoM
         globalNormalMat = (bone.parentIdx != -1) ? scratch.globalNormals[bone.parentIdx] : rootNormalMat;
         globalNormalMat.mul(localMat.normalMatrix4x4());
 
-        if (!(cullingEnabled && bone.quadCount > 0 && outsideFrustum(bone, globalMat, frustum))) {
+        if (bone.quadCount > 0 && (part == 0 || bone.partMask == part || bone.partMask == 3)
+                && (!cullingEnabled || !outsideFrustum(bone, globalMat, frustum))) {
             auto &precomp = scratch.precompMats[bIdx];
             std::memcpy(precomp.gb, globalMat.m, sizeof(precomp.gb));
             precomp.gn_c0 = _mm_load_ps(&globalNormalMat.m[0]);
             precomp.gn_c1 = _mm_load_ps(&globalNormalMat.m[4]);
             precomp.gn_c2 = _mm_load_ps(&globalNormalMat.m[8]);
             precomp.currentLight = bone.glow ? kGlowLight : packedLight;
-            scratch.visibleBones.push_back(bIdx);
+            scratch.visibleBones[bIdx] = 1;
+            maxVertices += static_cast<std::size_t>(bone.quadCount) * kVerticesPerQuad;
         }
         k += params[10] != 0.0f ? bone.subtreeCount + 1 : 1;
     }
 
-    const auto matchesPart = [&](const NativeBone &bone) {
-        return part == 0 || bone.partMask == part || bone.partMask == 3;
-    };
-    std::size_t maxVertices = 0;
-    for (int bIdx : scratch.visibleBones) {
-        const NativeBone &bone = model->bones[bIdx];
-        if (matchesPart(bone)) maxVertices += static_cast<std::size_t>(bone.quadCount) * kVerticesPerQuad;
-    }
     if (maxVertices == 0) return;
 
-    // The normal's four-wide store at float 9 spans float 12. Make the
-    // trailing float part of the vector's size (but never expose it to Java).
+    // The four-wide normal store spans into the next vertex. One padding
+    // float keeps the last store in bounds and stays outside the JVM view.
     const auto maxFloats = maxVertices * kFloatsPerVertex + 1;
-    const auto maxInts = maxVertices * kIntsPerVertex;
     if (scratch.fData.size() < maxFloats) scratch.fData.resize(maxFloats);
-    if (scratch.iData.size() < maxInts) scratch.iData.resize(maxInts);
+    if (scratch.iData.size() < maxVertices) scratch.iData.resize(maxVertices);
     float *fPtr = scratch.fData.data();
     jint *iPtr = scratch.iData.data();
     jint actualVertices = 0;
@@ -641,9 +632,11 @@ JNIEXPORT void JNICALL Java_org_openysm_showcase_geckolib3_geo_render_built_GeoM
     const __m128 p30 = _mm_set1_ps(projMat.m[3]), p31 = _mm_set1_ps(projMat.m[7]);
     const __m128 p32 = _mm_set1_ps(projMat.m[11]), p33 = _mm_set1_ps(projMat.m[15]);
 
-    for (int bIdx : scratch.visibleBones) {
+    // Transform dependencies are resolved in hierarchy order. Emit in authored
+    // order like the Java renderer so depth and translucent blending agree.
+    for (std::size_t bIdx = 0; bIdx < boneCount; ++bIdx) {
+        if (!scratch.visibleBones[bIdx]) continue;
         const NativeBone &bone = model->bones[bIdx];
-        if (bone.quadCount == 0 || !matchesPart(bone)) continue;
         const auto &pMat = scratch.precompMats[bIdx];
         const __m128 gb0 = _mm_set1_ps(pMat.gb[0]), gb1 = _mm_set1_ps(pMat.gb[1]), gb2 = _mm_set1_ps(pMat.gb[2]);
         const __m128 gb4 = _mm_set1_ps(pMat.gb[4]), gb5 = _mm_set1_ps(pMat.gb[5]), gb6 = _mm_set1_ps(pMat.gb[6]);
@@ -691,14 +684,11 @@ JNIEXPORT void JNICALL Java_org_openysm_showcase_geckolib3_geo_render_built_GeoM
                 fPtr[0] = fx[v];
                 fPtr[1] = fy[v];
                 fPtr[2] = fz[v];
-                _mm_storeu_ps(fPtr + 3, rgba);
-                fPtr[7] = fu[v];
-                fPtr[8] = fv[v];
-                _mm_storeu_ps(fPtr + 9, n_res);
+                fPtr[3] = fu[v];
+                fPtr[4] = fv[v];
+                _mm_storeu_ps(fPtr + 5, n_res);
                 fPtr += kFloatsPerVertex;
-                iPtr[0] = packedOverlay;
-                iPtr[1] = pMat.currentLight;
-                iPtr += kIntsPerVertex;
+                *iPtr++ = pMat.currentLight;
             }
             actualVertices += kVerticesPerQuad;
         }
@@ -709,9 +699,10 @@ JNIEXPORT void JNICALL Java_org_openysm_showcase_geckolib3_geo_render_built_GeoM
                                                    static_cast<jlong>(actualVertices * kFloatsPerVertex * sizeof(jfloat)));
     if (!fBuf) return;
     const jobject iBuf = env->NewDirectByteBuffer(scratch.iData.data(),
-                                                   static_cast<jlong>(actualVertices * kIntsPerVertex * sizeof(jint)));
+                                                   static_cast<jlong>(actualVertices * sizeof(jint)));
     if (iBuf) {
-        env->CallStaticVoidMethod(g_NativeModelRendererClass, g_submitVerticesID, vertexConsumer, actualVertices, fBuf, iBuf);
+        env->CallStaticVoidMethod(g_NativeModelRendererClass, g_submitVerticesID, vertexConsumer, actualVertices,
+                                  fBuf, iBuf, packedOverlay, r, g, b, a);
         env->DeleteLocalRef(iBuf);
     }
     env->DeleteLocalRef(fBuf);
@@ -900,7 +891,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *) {
     const jclass renderer = env->FindClass("org/openysm/showcase/geckolib3/geo/NativeModelRenderer");
     if (!renderer) return JNI_ERR;
     const jmethodID submit = env->GetStaticMethodID(renderer, "submitVertices",
-                                                     "(Ljava/lang/Object;ILjava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)V");
+                                                     "(Ljava/lang/Object;ILjava/nio/ByteBuffer;Ljava/nio/ByteBuffer;IFFFF)V");
     if (!submit) return JNI_ERR;
     const jclass byteBuffer = env->FindClass("java/nio/ByteBuffer");
     if (!byteBuffer) return JNI_ERR;

@@ -38,6 +38,7 @@ public final class EncryptedLookCacheSmoke {
             precommitValidation(work.resolve("precommit"));
             corrupt(work.resolve("corruption"));
             capacity(work.resolve("capacity"));
+            overlappingLeases(work.resolve("leases"));
             System.out.println("EncryptedLookCacheSmoke passed");
         } finally {
             List<Path> paths;
@@ -270,6 +271,53 @@ public final class EncryptedLookCacheSmoke {
         EncryptedLookCache expired = new EncryptedLookCache(data, key, CAP, 4, Duration.ofMillis(1));
         require(expired.open(SCOPE, FORMAT, hash(largeCombined), largeCombined.length) == null, "TTL did not expire entries");
         require(usedFiles(data, ".bin").isEmpty() && Files.exists(unrelated), "TTL cleanup escaped cache entries");
+    }
+
+    private static void overlappingLeases(Path work) throws Exception {
+        Path data = work.resolve("data");
+        EncryptedLookCache cache = new EncryptedLookCache(data, work.resolve("private/cache.key"), CAP, 3, TTL);
+        byte[] published = {1};
+        byte[] discardable = {2};
+        byte[] next = {3};
+        String publishedHash = hash(published);
+        put(cache, SCOPE, FORMAT, published);
+        Path oldFile = onlyFile(data, ".bin");
+        put(cache, SCOPE, FORMAT, discardable);
+        Files.setLastModifiedTime(oldFile, FileTime.from(Instant.EPOCH));
+
+        try (var replacement = cache.begin(SCOPE, FORMAT, publishedHash, published.length);
+             var independent = cache.begin(SCOPE, FORMAT, hash(next), next.length)) {
+            require(cache.open(SCOPE, FORMAT, hash(discardable), discardable.length) == null,
+                    "Evicted the old copy while its replacement was incomplete");
+            hit(cache, SCOPE, FORMAT, published);
+            try (InputStream first = cache.open(SCOPE, FORMAT, publishedHash, published.length);
+                 InputStream second = cache.open(SCOPE, FORMAT, publishedHash, published.length)) {
+                expectIOException(() -> cache.invalidate(SCOPE, FORMAT, publishedHash));
+                replacement.append(published);
+                expectIOException(replacement::commit);
+                cache.prune();
+                require(Arrays.equals(first.readAllBytes(), published), "First reader lost reserved content");
+                first.close();
+                expectIOException(replacement::commit);
+                require(Arrays.equals(second.readAllBytes(), published), "Second reader lost reserved content");
+            }
+            replacement.commit();
+            independent.append(next);
+            independent.commit();
+        }
+        hit(cache, SCOPE, FORMAT, published);
+        hit(cache, SCOPE, FORMAT, next);
+
+        EncryptedLookCache oneSlot = new EncryptedLookCache(work.resolve("one-slot"), work.resolve("private/cache.key"),
+                CAP, 1, TTL);
+        put(oneSlot, SCOPE, FORMAT, published);
+        try (InputStream leased = oneSlot.open(SCOPE, FORMAT, publishedHash, published.length)) {
+            expectIOException(() -> oneSlot.begin(SCOPE, FORMAT, hash(next), next.length));
+            require(Arrays.equals(leased.readAllBytes(), published), "Admission evicted a leased reader");
+        }
+        put(oneSlot, SCOPE, FORMAT, next);
+        require(oneSlot.open(SCOPE, FORMAT, publishedHash, published.length) == null, "Closed reader kept its lease");
+        hit(oneSlot, SCOPE, FORMAT, next);
     }
 
     private static void put(EncryptedLookCache cache, String scope, int version, byte[] content) throws Exception {

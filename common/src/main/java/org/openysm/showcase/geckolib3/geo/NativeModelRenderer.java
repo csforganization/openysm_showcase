@@ -155,16 +155,17 @@ public final class NativeModelRenderer {
 
     /** JNI ABI: native output buffers are borrowed only for the duration of this call. */
     @SuppressWarnings("unused")
-    public static void submitVertices(Object target, int count, ByteBuffer floats, ByteBuffer integers) {
+    public static void submitVertices(Object target, int count, ByteBuffer floats, ByteBuffer lights, int overlay,
+                                      float red, float green, float blue, float alpha) {
         if (count == 0) return;
         VertexConsumer consumer = (VertexConsumer) target;
-        FloatBuffer f = floats.order(ByteOrder.nativeOrder()).asFloatBuffer();
-        IntBuffer i = integers.order(ByteOrder.nativeOrder()).asIntBuffer();
-        // openysm.cpp takes one RGBA color per draw and writes it on every vertex.
-        int color = ARGB.colorFromFloat(f.get(6), f.get(3), f.get(4), f.get(5));
-        for (int n = 0, a = 0, b = 0; n < count; n++, a += 12, b += 2) {
-            consumer.addVertex(f.get(a), f.get(a + 1), f.get(a + 2), color, f.get(a + 7), f.get(a + 8),
-                    i.get(b), i.get(b + 1), f.get(a + 9), f.get(a + 10), f.get(a + 11));
+        FloatBuffer vertices = floats.order(ByteOrder.nativeOrder()).asFloatBuffer();
+        IntBuffer lighting = lights.order(ByteOrder.nativeOrder()).asIntBuffer();
+        int color = ARGB.colorFromFloat(alpha, red, green, blue);
+        for (int n = 0, offset = 0; n < count; n++, offset += 8) {
+            consumer.addVertex(vertices.get(offset), vertices.get(offset + 1), vertices.get(offset + 2), color,
+                    vertices.get(offset + 3), vertices.get(offset + 4), overlay, lighting.get(n),
+                    vertices.get(offset + 5), vertices.get(offset + 6), vertices.get(offset + 7));
         }
         if (REPORTED_NATIVE_DRAW.compareAndSet(false, true)) {
             OpenYsmShowcase.LOGGER.info("OpenYSM SIMD first geometry submission: {} vertices", count);

@@ -81,7 +81,8 @@ select_target() {
     case "$1" in
         *-x64) cpu=x86_64 ;; # Zig's macOS "baseline" otherwise enables SSSE3.
     esac
-    flags+=(-target "$target" "-mcpu=$cpu" -std=c++17 -O3 -g0 -shared
+    # Strip toolchain debug tables and local symbols from the distributed library.
+    flags+=(-target "$target" "-mcpu=$cpu" -std=c++17 -O3 -g0 -shared -s
             -fvisibility=hidden -fvisibility-inlines-hidden -fno-rtti
             -ffp-contract=off -fno-math-errno -I "$root/native/include" -isystem "$jdk/include")
     case "$1" in

@@ -26,7 +26,8 @@ LOADER = "0.19.5"
 API = "0.161.1+26.2"
 GAMETEST = "4.0.23+4a7fa0819e"
 ROLES = ("Publisher", "ViewerA", "ViewerB")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.1+mc26.2.jar"
+STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.2+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -290,8 +291,11 @@ def main():
     mode.add_argument("--actions", action="store_true", help="Verify real action playback and full model behavior.")
     mode.add_argument("--local-model", type=Path, help="Test one explicitly supplied .ysm in isolated clients.")
     mode.add_argument("--staged-upload", action="store_true", help="Exercise disk staging with a generated package larger than 4 MiB.")
+    mode.add_argument("--stress-rounds", type=int, nargs="?", const=6, choices=range(2, 13), metavar="2..12",
+                      help="Run six real clients with simultaneous model publication (default six rounds).")
     mode.add_argument("--restart-policy", action="store_true", help="Verify persisted limits and temporary publication cleanup across a server restart.")
     parser.add_argument("--native", action="store_true", help="Use the packaged OpenYSM native renderer and require it to load on all clients.")
+    parser.add_argument("--wan", action="store_true", help="Apply seeded delay and loss to the isolated loopback only.")
     parser.add_argument("--timeout", type=int, default=240, help="Seconds allowed per stage.")
     parser.add_argument("--evidence-dir", type=Path, help="Save the scenario, GameTest XML and I/O counters outside the temporary instance.")
     parser.add_argument("--keep-work", action="store_true", help="Retain the isolated instance and full logs for debugging.")
@@ -308,6 +312,10 @@ def main():
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError("Refusing to start the game with any non-loopback network interface")
     subprocess.run(["ip", "link", "set", "dev", "lo", "up"], check=True)
+    if args.wan:
+        subprocess.run(["tc", "qdisc", "replace", "dev", "lo", "root", "netem", "delay", "45ms", "7ms",
+                        "loss", "random", "0.2%", "seed", "4602"], check=True)
+        print("Isolated loopback impairment: 45 ms ± 7 ms per packet, 0.2% loss, seed 4602.", flush=True)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     signal.signal(signal.SIGHUP, signal.default_int_handler)
     temporary_root = Path(tempfile.gettempdir()).resolve()
@@ -358,7 +366,10 @@ def run(args, work):
     client, server, api, gametest, natives, assets, asset_index, main_class = launch_inputs(args.gradle_home.resolve(), work)
     mode = "smoke" if args.bind_smoke else "actions" if args.actions else "current"
     env = sanitized_env()
-    java_options = [java, "--enable-native-access=ALL-UNNAMED", "-XX:ActiveProcessorCount=4",
+    processors = 2 if args.stress_rounds else 4
+    if args.stress_rounds:
+        env["LP_NUM_THREADS"] = "2"
+    java_options = [java, "--enable-native-access=ALL-UNNAMED", f"-XX:ActiveProcessorCount={processors}",
                     "-Dfile.encoding=UTF-8",
                     *[f"-Dminecraft.api.{name}.host=http://127.0.0.1:1"
                       for name in ("session", "services", "profiles")]]
@@ -378,14 +389,16 @@ def run(args, work):
         old_fixture = build_fixture(javac, work, client, old_mod, api, gametest, "old-peer")
     serv_dir = work / "server"
     setup_instance(serv_dir, [server_mod, api, gametest, fixture])
-    client_dirs = {role: work / role for role in ROLES}
+    roles = (*ROLES, *STRESS_PUBLISHERS[1:]) if args.stress_rounds else ROLES
+    client_dirs = {role: work / role for role in roles}
+    max_fps = 20 if args.stress_rounds else 30
     for role, directory in client_dirs.items():
         if role == "ViewerA" and args.old_peer:
             setup_instance(directory, [old_mod, api, old_fixture])
         else:
             setup_instance(directory, [mod, api, fixture])
         (directory / "options.txt").write_text("renderDistance:3\nsimulationDistance:5\n"
-                                                "pauseOnLostFocus:false\nenableVsync:false\nmaxFps:30\n"
+                                                f"pauseOnLostFocus:false\nenableVsync:false\nmaxFps:{max_fps}\n"
                                                 "soundCategory_master:0.0\n")
 
     # The fixture import should leave the checked-out test sources untouched.
@@ -409,6 +422,10 @@ def run(args, work):
             shutil.copyfile(source, target)
         elif args.staged_upload:
             make_model(client_dirs["Publisher"], size=1152)
+        elif args.stress_rounds:
+            for index, role in enumerate(STRESS_PUBLISHERS):
+                make_model(client_dirs[role], size=512, seed=1206 + index)
+                make_model(client_dirs[role], name="showcase-shared", size=384, seed=1205)
         else:
             for role in ("Publisher", "ViewerB"):
                 make_model(client_dirs[role], with_action=args.actions, sound=sound if role == "Publisher" else None)
@@ -438,7 +455,8 @@ def run(args, work):
 
     def java_for(directory, signals, port):
         return [*java_options, f"-Duser.home={directory / 'home'}", f"-Djava.io.tmpdir={directory}",
-                f"-Dshowcase.test.signals={signals}", f"-Dshowcase.test.port={port}"]
+                f"-Dshowcase.test.signals={signals}", f"-Dshowcase.test.port={port}",
+                f"-Dshowcase.test.roles={','.join(roles)}"]
 
     with ExitStack() as stack:
         def boot_server(signals, port, suffix=""):
@@ -455,14 +473,14 @@ def run(args, work):
                 raise RuntimeError("Fabric GameTest did not pass")
 
         def join_clients(signals, watch):
-            wait_for("three loopback clients in play", lambda: all((signals / f"joined-{role}").is_file() for role in ROLES)
+            wait_for(f"{len(roles)} loopback clients in play", lambda: all((signals / f"joined-{role}").is_file() for role in roles)
                      and (signals / "server-joined").is_file(), watch, args.timeout)
-            print("Three Fabric clients joined via real TCP loopback.", flush=True)
+            print(f"{len(roles)} Fabric clients joined via real TCP loopback.", flush=True)
             if args.native:
-                for role in ROLES:
+                for role in roles:
                     if (signals / f"renderer-{role}").read_text() != "native":
                         raise RuntimeError(f"{role} did not load the packaged OpenYSM native library")
-                print("All three clients loaded the packaged OpenYSM native library.", flush=True)
+                print("All clients loaded the packaged OpenYSM native library.", flush=True)
 
         signals = work / "signals"
         port = available_port()
@@ -481,7 +499,7 @@ def run(args, work):
                                  "--height", "480", "--quickPlayMultiplayer", f"127.0.0.1:{port}"],
                          directory, work / f"{role}{suffix}.log", env)
 
-        for role in ROLES:
+        for role in roles:
             watch.append((role, boot_client(role)))
 
         def restart(role):
@@ -505,7 +523,7 @@ def run(args, work):
         elif args.old_peer:
             run_old_peer_scenario(args, work, signals, watch, marker, wait_for)
         elif args.actions:
-            run_actions_scenario(args, work, signals, watch, marker, wait_for)
+            run_actions_scenario(args, work, signals, watch, restart, marker, wait_for)
         elif args.local_model or args.staged_upload:
             run_local_model(args, work, signals, watch, marker, wait_for)
         elif args.restart_policy:
@@ -521,12 +539,15 @@ def run(args, work):
                 server_process = boot_server(signals, port, "-restarted")
                 watch = [("Server", server_process)]
                 wait_for("restarted loopback listener", (signals / "server-ready").is_file, watch, args.timeout)
-                for role in ROLES:
+                for role in roles:
                     watch.append((role, boot_client(role, "-restarted")))
                 join_clients(signals, watch)
                 return signals, watch
 
             run_restart_policy(args, work, signals, watch, reboot, marker, wait_for)
+        elif args.stress_rounds:
+            from stress import run_stress
+            run_stress(args.stress_rounds, STRESS_PUBLISHERS, work, signals, watch, restart, marker, wait_for, args.timeout)
         else:
             run_scenario(args, work, signals, watch, restart, marker, wait_for)
         finish_server(server_process, signals)
@@ -537,7 +558,7 @@ def run(args, work):
                 if not sentinel.is_file() or sentinel.read_bytes() != original:
                     raise RuntimeError(f"Historical data changed: {sentinel}")
             print(f"All {len(sentinels)} historical data sentinels survived unchanged.", flush=True)
-        print(f"FABRIC SHOWCASE PASS. Logs and GameTest XML: {work}", flush=True)
+        print("FABRIC SHOWCASE PASS.", flush=True)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,3 @@
+Before the submitted-order fix:
+Exception in thread "main" java.lang.AssertionError: x mismatch: 1.0 vs 0.0
+Final build: forward-parent pose, author order, inherited arm pass, and both geometry pressure tasks passed.

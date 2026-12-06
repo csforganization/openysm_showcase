@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'org.openysm.showcase'
-version = '1.2.0-dev.1+mc26.2'
+version = '1.2.0-dev.2+mc26.2'
 base { archivesName = 'openysm-showcase-fabric' }
 
 repositories {
@@ -102,6 +102,37 @@ def showcaseSmokeTasks = [
 
 tasks.named('check') {
     dependsOn tasks.named('fallbackSmokeTest'), showcaseSmokeTasks, 'verifyStandaloneJar'
+}
+
+def pressureTasks = [
+    lookPackageStressTest: ['org.openysm.showcase.publication.LookPackageStress'],
+    encryptedCacheStressTest: ['org.openysm.showcase.publication.EncryptedLookCacheStress'],
+    showcaseTransferPressureTest: ['org.openysm.showcase.publication.server.ShowcaseTransferPressureSmoke'],
+    nativeRendererPressureTest: ['org.openysm.showcase.NativeSmoke', 'native', 'pressure'],
+    javaRendererPressureTest: ['org.openysm.showcase.NativeSmoke', 'fallback', 'pressure']
+].collect { testName, entry ->
+    tasks.register(testName, JavaExec) {
+        group = 'verification'
+        dependsOn tasks.named('smokeClasses')
+        classpath = sourceSets.smoke.runtimeClasspath
+        mainClass = entry.first()
+        args entry.drop(1)
+        javaLauncher = javaToolchains.launcherFor(java.toolchain)
+        maxHeapSize = '768m'
+        jvmArgs '-XX:ActiveProcessorCount=4', '--enable-native-access=ALL-UNNAMED'
+        jvmArgs '-Xcheck:jni'
+        systemProperty 'java.awt.headless', true
+        if (entry.size() > 1) {
+            environment 'OPENYSM_SHOWCASE_CORE_LIB', ''
+            systemProperty 'openysm.showcase.disableNative', entry[1] == 'fallback'
+        }
+    }
+}
+
+tasks.register('showcasePressureTest') {
+    group = 'verification'
+    description = 'Run the bounded codec, cache, transfer and geometry pressure tests.'
+    dependsOn pressureTasks
 }
 
 // Fail an actual packaging run if any public identity accidentally moves back to the old mod.

@@ -23,10 +23,11 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = Path(__file__).with_name('ShowcasePackBenchmark.java')
-BASELINE = ROOT / 'dist/openysm-showcase-fabric-1.1.0+mc26.2.jar'
+BASELINE = ROOT / 'dist/openysm-showcase-fabric-1.2.0-dev.1+mc26.2.jar'
 BASELINE_HASHES = {
     '733027033420af1e5a02edc01ceb00a9f0dcb36c621b0b068c10bef9d72437c8',
     '1d1f2d475bcfdf3d8263dab59853690bb020098d21a96fa506c3821f5838c8b7',
+    '90247f8078171a7882fba192ee1ef1e58a1573712b28189a824c41d88c1baa05',
 }
 CACHED_MODULES = ROOT / '.upstream-probe/gradle-home/caches/modules-2/files-2.1'
 MODULES = (
@@ -207,7 +208,7 @@ def compare(before, after):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--baseline', type=Path, default=BASELINE, help='immutable packaged OpenYSM baseline (defaults to 1.1.0)')
+    parser.add_argument('--baseline', type=Path, default=BASELINE, help='immutable packaged OpenYSM baseline (defaults to 1.2.0-dev.1)')
     candidate = parser.add_mutually_exclusive_group()
     candidate.add_argument('--candidate', type=Path, help='candidate mod JAR')
     candidate.add_argument('--candidate-overlay', type=Path, help='local development class overlay for the baseline JAR')

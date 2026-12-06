@@ -1,0 +1,156 @@
+Full feature matrix JAR SHA-256 2dfde1ab3f8e9f84fdd4cc0f5e764aa83ad7eb59cc9d535b974daeaad3eb93ef
+
+main PASS (1 passing GameTest report(s))
+
+LOCAL selection sent zero offers and zero upload bytes.
+Entering PUBLIC selected the server's OpenYSM default and sent no model body.
+Uploads disabled by policy kept a regular player's explicit selection off the wire.
+Validated upload used 263495 body bytes. Both Nether viewers received zero bytes before tracking.
+Reselecting the same active local model retained the revision and sent zero additional upload bytes.
+Normal peers could not read/reconfigure management, and removal of OP blocked revocation and configuration on the same connection.
+Tracked publisher sent zero body bytes while invisible or behind both cameras. Server rejected 0 initial requests during entity pairing; the settled observers sent no further requests before approaching.
+Both viewers assembled the cold model in 1.20s from approach (263495 bytes each, 520 ms of overlapping body receipt). ViewerA committed a ciphertext record.
+The dedicated server validated 263495 received bytes directly and released the upload reservation. The unvalidated body never had to be staged and reread.
+The dedicated server opened 2 physical windows for 4 viewer windows, reading 263495 bytes for 526990 bytes delivered.
+A new ViewerA process rebuilt the current view from disk in 15.90s including startup, with zero pulls and zero body bytes.
+Two players published the same SHA-256 and shared one server body file (e49aa7dce7383c8f553193281b1d662fab45addb36f98f5bd5669b380d9d39d9).
+In-flight transfer stopped after eight parts. Late acknowledgement produced no additional part.
+The operator client ignored an abandoned reply and accepted the matching request with its corrected page number.
+OP revoked the targeted revision, observers released it, and the unchanged same-hash publisher retained the body file.
+A normal viewer's explicit request for a valid publication across dimensions was denied with zero body bytes.
+Two rapid public selections followed by LOCAL withdrew the live reference with zero additional upload bytes.
+Disabling uploads withdrew the last reference, restored the default, and removed the server body file.
+
+physicalWindows=2
+coalescedWindows=1
+reusedWindows=1
+readBytes=263495
+directValidations=1
+stagedValidations=0
+bufferedUploadBytes=0
+peakBufferedUploadBytes=263495
+
+actions PASS (1 passing GameTest report(s))
+
+Vanilla mode became effective on the publisher, was observed by both clients, and transferred zero model bytes.
+The public appearance retained the texture key with a Minecraft formatting marker.
+The real render predicates sought an already-running action 40 and 36 ticks after start.
+Forward input stopped the owner's emote and both observers cleared it with 552 ticks left before natural expiry.
+Both late observers rendered the model after a second action's expiration without seeking that expired action.
+Both observers executed the controller's on-entry, transition and on-exit callbacks, ran the timeline's model function with a loop and random math, queued a custom model sound, and assembled both attachment types and model scales from the publication.
+The published timeline's ysm.particle call succeeded on both observers.
+The publisher's imported function called ysm.sync and both observers evaluated their @sync script with 41.
+The published model's authored radio option set the scoped string to cobalt on both observers.
+Both observers bound the remote model to a stock minecart and arrow. The cart released on dismount. The arrow followed owner changes on the same tracked entity and released on publication withdrawal.
+The model menu showed both same-named models at its root, with the local source distinguished from the server directory.
+The two cards selected their own sources. The legacy favorite and the star button marked only the local card, and choosing the server card uploaded zero model bytes.
+The HUD editor cancelled one draft and saved another: dragging clamped at the screen edge, rotation and scale changed, visibility toggled, and all settings survived a client JVM restart.
+
+stress PASS (1 passing GameTest report(s))
+
+Stress setup: 4 producers, 2 observing Fabric clients, 12 cycles, one dedicated server.
+Four independent publications completed in 5.15s with 4199780 peak reserved upload bytes.
+Cycle 1: 4 distinct independent body files, both viewers rendered in 15.43s, 8399560 downloaded bytes, 48 physical windows and 8399560 read bytes.
+Cycle 2: 1 distinct shared body files, both viewers rendered in 3.03s, 1182362 downloaded bytes, 4 physical windows and 591181 read bytes.
+A restarted observer rendered all four shared appearances with zero requests and zero body bytes.
+Cycle 3: 4 distinct independent body files, both viewers rendered in 1.66s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 4: 1 distinct shared body files, both viewers rendered in 0.76s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 5: 4 distinct independent body files, both viewers rendered in 1.06s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 6: 1 distinct shared body files, both viewers rendered in 1.06s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 7: 4 distinct independent body files, both viewers rendered in 1.21s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 8: 1 distinct shared body files, both viewers rendered in 0.60s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 9: 4 distinct independent body files, both viewers rendered in 1.06s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 10: 1 distinct shared body files, both viewers rendered in 0.60s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 11: 4 distinct independent body files, both viewers rendered in 1.36s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 12: 1 distinct shared body files, both viewers rendered in 0.91s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Stress passed: 48 explicit publications, 39387024 upload bytes, 9581922 cold download bytes, and zero server body files after the final withdrawal.
+
+physicalWindows=52
+coalescedWindows=0
+reusedWindows=4
+readBytes=8990741
+directValidations=48
+stagedValidations=0
+bufferedUploadBytes=0
+peakBufferedUploadBytes=4199780
+
+staged PASS (1 passing GameTest report(s))
+
+Generated large model validated through disk staging (5309881 runtime bytes), rendered on both observers, and released its server file on withdrawal.
+
+physicalWindows=0
+coalescedWindows=0
+reusedWindows=0
+readBytes=0
+directValidations=0
+stagedValidations=1
+bufferedUploadBytes=0
+peakBufferedUploadBytes=0
+
+restart-native PASS (2 passing GameTest report(s))
+
+OP changed all showcase limits and the publisher was rendered with an active custom model before shutdown.
+After normal restart of the same world, all seven limits persisted, the management listing was empty, and the prior publication had no body file or viewer download.
+
+actual-native PASS (1 passing GameTest report(s))
+
+Imported .ysm validated through disk staging (4421068 runtime bytes), rendered on both observers, and released its server file on withdrawal.
+
+physicalWindows=0
+coalescedWindows=0
+reusedWindows=0
+readBytes=0
+directValidations=0
+stagedValidations=1
+bufferedUploadBytes=0
+peakBufferedUploadBytes=0
+
+old-peer PASS (1 passing GameTest report(s))
+
+Historical .2 client joined and tracked the publisher with zero model payloads and no model negotiation or publication. The standalone observer rendered the publication and the forced directory model. The standalone server exposes only its own command and ignores the old model directory.
+
+All 11 historical data sentinels survived unchanged.
+
+coinstall PASS
+Fabric Loader rejected both generations before standalone initialization.
+
+SHA-256 2dfde1ab3f8e9f84fdd4cc0f5e764aa83ad7eb59cc9d535b974daeaad3eb93ef
+SIGTERM after three Fabric TCP joins. Harness exited 1, reaped every process in its session and removed its scratch tree.
+
+Distributed JAR SHA-256 b151cd79b3c778a7e43c0df5aa8c1da0ed69665c62bc5ad71e4a0bc84ccf221d
+
+stress PASS
+Stress setup: 4 producers, 2 observing Fabric clients, 12 cycles, one dedicated server.
+Four independent publications completed in 5.28s with 4199780 peak reserved upload bytes.
+Cycle 1: 4 distinct independent body files, both viewers rendered in 15.13s, 8399560 downloaded bytes, 38 physical windows and 6433480 read bytes.
+Cycle 2: 1 distinct shared body files, both viewers rendered in 3.03s, 1182362 downloaded bytes, 4 physical windows and 591181 read bytes.
+A restarted observer rendered all four shared appearances with zero requests and zero body bytes.
+Cycle 3: 4 distinct independent body files, both viewers rendered in 1.21s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 4: 1 distinct shared body files, both viewers rendered in 0.76s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 5: 4 distinct independent body files, both viewers rendered in 1.21s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 6: 1 distinct shared body files, both viewers rendered in 0.91s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 7: 4 distinct independent body files, both viewers rendered in 1.06s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 8: 1 distinct shared body files, both viewers rendered in 0.75s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 9: 4 distinct independent body files, both viewers rendered in 0.90s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 10: 1 distinct shared body files, both viewers rendered in 0.91s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 11: 4 distinct independent body files, both viewers rendered in 1.23s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 12: 1 distinct shared body files, both viewers rendered in 0.76s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Stress passed: 48 explicit publications, 39387024 upload bytes, 9581922 cold download bytes, and zero server body files after the final withdrawal.
+
+actions PASS
+Vanilla mode became effective on the publisher, was observed by both clients, and transferred zero model bytes.
+The public appearance retained the texture key with a Minecraft formatting marker.
+The real render predicates sought an already-running action 38 and 34 ticks after start.
+Forward input stopped the owner's emote and both observers cleared it with 553 ticks left before natural expiry.
+Both late observers rendered the model after a second action's expiration without seeking that expired action.
+Both observers executed the controller's on-entry, transition and on-exit callbacks, ran the timeline's model function with a loop and random math, queued a custom model sound, and assembled both attachment types and model scales from the publication.
+The published timeline's ysm.particle call succeeded on both observers.
+The publisher's imported function called ysm.sync and both observers evaluated their @sync script with 41.
+The published model's authored radio option set the scoped string to cobalt on both observers.
+Both observers bound the remote model to a stock minecart and arrow. The cart released on dismount. The arrow followed owner changes on the same tracked entity and released on publication withdrawal.
+The model menu showed both same-named models at its root, with the local source distinguished from the server directory.
+The two cards selected their own sources. The legacy favorite and the star button marked only the local card, and choosing the server card uploaded zero model bytes.
+The HUD editor cancelled one draft and saved another: dragging clamped at the screen edge, rotation and scale changed, visibility toggled, and all settings survived a client JVM restart.
+
+actual-native PASS
+Imported .ysm validated through disk staging (4421068 runtime bytes), rendered on both observers, and released its server file on withdrawal.

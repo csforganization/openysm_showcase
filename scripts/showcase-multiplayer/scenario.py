@@ -14,7 +14,7 @@ VIEWERS = ("ViewerA", "ViewerB")
 CANCEL_PULL_ID = 1_000_001
 
 
-def make_model(instance, name="showcase-fixture", with_action=False, storage="openysm_showcase", sound=None, size=256):
+def make_model(instance, name="showcase-fixture", with_action=False, storage="openysm_showcase", sound=None, size=256, seed=1206):
     """Generate a legacy folder model with a small multi-window runtime texture."""
     model = instance / "config" / storage / "custom" / name
     model.mkdir(parents=True)
@@ -30,7 +30,7 @@ def make_model(instance, name="showcase-fixture", with_action=False, storage="op
     }
     for name in ("main.json", "arm.json"):
         (model / name).write_text(json.dumps(geometry), encoding="utf-8")
-    rng = random.Random(1206)
+    rng = random.Random(seed)
     pixels = b"".join(b"\0" + rng.randbytes(size * 4) for _ in range(size))
 
     def png_chunk(kind, data):
@@ -448,7 +448,7 @@ def run_old_peer_scenario(args, work, signals, watch, marker, wait_for):
     print(message, flush=True)
 
 
-def run_actions_scenario(args, work, signals, watch, marker, wait_for):
+def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for):
     def await_state(description, predicate):
         wait_for(description, predicate, watch, args.timeout)
 
@@ -636,6 +636,17 @@ def run_actions_scenario(args, work, signals, watch, marker, wait_for):
                 state(PUBLISHER).get("publisherKind") == "DIRECTORY" and state(PUBLISHER).get("publisherModel") == "showcase-fixture")
     require(int(state(PUBLISHER)["up"]) == before, "Selecting a server directory card uploaded the local model")
     note("The two cards selected their own sources. The legacy favorite and the star button marked only the local card, and choosing the server card uploaded zero model bytes.")
+
+    send("ViewerA", "hud-edit cancel")
+    send("ViewerA", "hud-edit save")
+    hud_state = signals / "hud-ViewerA"
+    send("ViewerA", "hud-read saved")
+    saved = hud_state.read_text()
+    require("shown=false" in saved, "The fixture did not persist the HUD visibility change")
+    restart("ViewerA")
+    send("ViewerA", "hud-read reloaded")
+    require(hud_state.read_text() == saved, "The restarted client lost the HUD settings")
+    note("The HUD editor cancelled one draft and saved another: dragging clamped at the screen edge, rotation and scale changed, visibility toggled, and all settings survived a client JVM restart.")
 
 
 def run_local_model(args, work, signals, watch, marker, wait_for):

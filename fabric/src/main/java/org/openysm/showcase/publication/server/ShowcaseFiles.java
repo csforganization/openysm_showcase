@@ -16,10 +16,10 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -37,7 +37,9 @@ import static java.nio.file.StandardOpenOption.WRITE;
 final class ShowcaseFiles {
     private static final Pattern RUN_NAME = Pattern.compile("session-[0-9]+");
     private static final Pattern PACK_NAME = Pattern.compile("pack-[0-9a-f-]{36}\\.part");
-    private static final Set<Path> LIVE_DIRECTORIES = ConcurrentHashMap.newKeySet();
+    private static final Map<Path, RunState> RUNS = new ConcurrentHashMap<>();
+
+    private enum RunState { ACTIVE, CLOSING }
     private static final String SCOPE_NAME = "server-scope";
     private static final long STORAGE_LIMIT = 256L * 1024 * 1024;
     private static final int FILE_LIMIT = 1024;
@@ -52,13 +54,14 @@ final class ShowcaseFiles {
     private final Map<Path, Integer> reservations = new HashMap<>();
     private final Map<Path, PendingDelete> deletions = new LinkedHashMap<>();
     private long reservedBytes;
+    private final CompletableFuture<Boolean> cleanup = new CompletableFuture<>();
 
     private ShowcaseFiles(UUID scope, Path directory) {
         this.scope = scope;
         this.directory = directory;
     }
 
-    static ShowcaseFiles open(Path worldRoot) throws IOException {
+    static synchronized ShowcaseFiles open(Path worldRoot) throws IOException {
         Path root = worldRoot.toRealPath().resolve(OpenYsmShowcase.MOD_ID);
         if (Files.notExists(root, NOFOLLOW_LINKS)) Files.createDirectory(root);
         if (!Files.isDirectory(root, NOFOLLOW_LINKS)) throw new IOException("Invalid showcase cache directory");
@@ -82,13 +85,15 @@ final class ShowcaseFiles {
         try (var directories = Files.newDirectoryStream(root)) {
             for (Path oldRun : directories) {
                 if (!RUN_NAME.matcher(oldRun.getFileName().toString()).matches()) continue;
-                if (LIVE_DIRECTORIES.contains(oldRun) || !sweep(oldRun)) {
+                RunState state = RUNS.get(oldRun);
+                if (state == RunState.CLOSING) continue;
+                if (state == RunState.ACTIVE || !sweep(oldRun)) {
                     throw new IOException("Previous showcase session could not be cleaned: " + oldRun);
                 }
             }
         }
         Path directory = Files.createTempDirectory(root, "session-");
-        LIVE_DIRECTORIES.add(directory);
+        RUNS.put(directory, RunState.ACTIVE);
         return new ShowcaseFiles(scope, directory);
     }
 
@@ -100,6 +105,8 @@ final class ShowcaseFiles {
         return path;
     }
 
+    long reservedBytes() { return reservedBytes; }
+
     boolean writeAsync(Runnable task) {
         return submit(writers, task);
     }
@@ -109,7 +116,7 @@ final class ShowcaseFiles {
     }
 
     void complete(Runnable callback) {
-        completions.add(callback);
+        if (RUNS.get(directory) == RunState.ACTIVE) completions.add(callback);
     }
 
     void drainCompletions() {
@@ -126,7 +133,7 @@ final class ShowcaseFiles {
         for (var entry : deletions.entrySet()) {
             Path path = entry.getKey();
             PendingDelete deletion = entry.getValue();
-            if (deletion.working || deletion.failed && now - deletion.failedAt < DELETE_RETRY_NANOS) continue;
+            if (deletion.working || deletion.failed && now - deletion.attemptedAt < DELETE_RETRY_NANOS) continue;
             if (!writeAsync(() -> {
                 IOException failure = null;
                 try {
@@ -139,6 +146,7 @@ final class ShowcaseFiles {
                 complete(() -> finishDelete(path, deletion, result));
             })) break;
             deletion.working = true;
+            deletion.attemptedAt = now;
             if (++scheduled == 8) break;
         }
     }
@@ -151,14 +159,13 @@ final class ShowcaseFiles {
         } else {
             if (!deletion.failed) OpenYsmShowcase.LOGGER.warn("[Showcase] Will retry temporary package deletion {}", path, failure);
             deletion.failed = true;
-            deletion.failedAt = System.nanoTime();
         }
     }
 
     private static final class PendingDelete {
         boolean working;
         boolean failed;
-        long failedAt;
+        long attemptedAt;
     }
 
     static void writeWindow(Path path, int offset, List<byte[]> chunks) throws IOException {
@@ -257,20 +264,39 @@ final class ShowcaseFiles {
         return List.copyOf(chunks);
     }
 
-    void close() {
+    CompletableFuture<Boolean> close() {
+        if (!RUNS.replace(directory, RunState.ACTIVE, RunState.CLOSING)) return cleanup;
         writers.shutdown();
         readers.shutdown();
         Thread.ofPlatform().daemon(true).name("ysm-showcase-cleanup").start(() -> {
+            boolean cleaned = false;
             try {
-                writers.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
-                readers.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
-                sweep(directory);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+                awaitWorkers(writers);
+                awaitWorkers(readers);
+                cleaned = sweep(directory);
             } finally {
-                LIVE_DIRECTORIES.remove(directory);
+                completions.clear();
+                RUNS.remove(directory, RunState.CLOSING);
+                cleanup.complete(cleaned);
             }
         });
+        return cleanup;
+    }
+
+    // Keep the closing directory protected until even interrupted cleanup has joined its workers.
+    private static void awaitWorkers(ThreadPoolExecutor workers) {
+        boolean interrupted = false;
+        try {
+            while (!workers.isTerminated()) {
+                try {
+                    workers.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
     }
 
     private static ThreadPoolExecutor workers(String kind, int threads, int capacity) {

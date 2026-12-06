@@ -14,6 +14,7 @@ import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 
 /** Runs the production JNI bindings and vertex callback without a window or Minecraft bootstrap. */
 public final class NativeSmoke {
@@ -85,14 +86,118 @@ public final class NativeSmoke {
         check(!draw(mesh, new Recorder(), matrices, animation, 0), "released cache falls back");
         mesh.freeNativeCache();
         System.out.println(requireNative ? "OpenYSM JNI smoke: native geometry matches Java" : "OpenYSM JNI smoke: disabled, Java geometry verified");
+        if (args.length > 1 && args[1].equals("pressure")) {
+            forwardParents(requireNative);
+            pressure(requireNative);
+        }
+    }
+
+    private static void forwardParents(boolean requireNative) throws ReflectiveOperationException {
+        var child = square(2, 0, false);
+        var unrelated = square(-1, 2, true);
+        var parent = square(-1, 1, false);
+        GeoModel mesh = makeMesh(List.of(child, unrelated, parent));
+        float[] animation = new float[36];
+        Arrays.fill(animation, 6, 9, 1f);
+        Arrays.fill(animation, 18, 21, 1f);
+        Arrays.fill(animation, 30, 33, 1f);
+        animation[3] = -16;
+        animation[16] = 16;
+        animation[29] = 16;
+        PoseStack pose = new PoseStack();
+        float[] matrices = new float[48];
+        pose.last().pose().get(matrices, 0);
+        pose.last().normal().get(matrices, 16);
+        new Matrix4f().get(matrices, 32);
+        try {
+            Recorder all = javaDraw(mesh, pose, animation, 0);
+            check(all.out.size() == 12, "forward parents emit all quads");
+            close(all.out.getFirst().x, 1, "child remains first in authored order");
+            close(all.out.getFirst().z, 1, "child uses its later parent's transform");
+            if (requireNative) {
+                Recorder actual = new Recorder();
+                check(draw(mesh, actual, matrices, animation, 0), "forward parent native draw");
+                compare(all, actual);
+            }
+            Recorder arm = javaDraw(mesh, pose, animation, 1);
+            check(arm.out.size() == 8, "forward child inherits its arm mask");
+            if (requireNative) {
+                Recorder actual = new Recorder();
+                check(draw(mesh, actual, matrices, animation, 1), "inherited native arm mask");
+                compare(arm, actual);
+            }
+        } finally {
+            mesh.freeNativeCache();
+        }
+    }
+
+    private static void pressure(boolean requireNative) throws ReflectiveOperationException {
+        final int boneCount = 2048;
+        final int facesPerBone = 32;
+        final int draws = 24;
+        var bones = new ArrayList<GeoModel.BakedBone>(boneCount);
+        for (int i = 0; i < boneCount; i++) {
+            GeoModel.BakedBone bone = square(i % 32 == 0 ? -1 : i - 1, 1 + i % 3, i % 7 == 0);
+            GeoModel.BakedCube cube = bone.cubes.getFirst();
+            for (int face = 1; face < facesPerBone; face++) cube.quads.add(cube.quads.getFirst());
+            bones.add(bone);
+        }
+        float[] animation = new float[boneCount * 12];
+        PoseStack pose = new PoseStack();
+        pose.translate(0.25, -1.5, 2.0);
+        float[] matrices = new float[48];
+        pose.last().pose().get(matrices, 0);
+        pose.last().normal().get(matrices, 16);
+        new Matrix4f().get(matrices, 32);
+        var random = new Random(4602);
+        long vertices = 0;
+        long start = System.nanoTime();
+        GeoModel mesh = makeMesh(bones);
+        try {
+            for (int i = 0; i < draws; i++) {
+                for (int bone = 0; bone < boneCount; bone++) {
+                    int offset = 12 * bone;
+                    for (int axis = 0; axis < 3; axis++) {
+                        animation[offset + axis] = random.nextFloat(-0.2f, 0.2f);
+                        animation[offset + 3 + axis] = random.nextFloat(-1.0f, 1.0f);
+                        animation[offset + 6 + axis] = random.nextFloat(0.94f, 1.06f);
+                    }
+                    animation[offset + 10] = i > 0 && i % 3 == 0 && bone % 32 == 3 ? 1 : 0;
+                }
+                int mask = switch (i % 4) {
+                    case 1 -> 1 | GeoModel.CULLABLE;
+                    case 2 -> 2 | GeoModel.TWO_SIDED;
+                    default -> 0;
+                };
+                Recorder expected = javaDraw(mesh, pose, animation, mask);
+                check(!expected.out.isEmpty(), "pressure draw emits vertices");
+                if (i == 0) check(expected.out.size() == 4 * boneCount * facesPerBone, "full draw face count");
+                if (requireNative) {
+                    Recorder actual = new Recorder();
+                    check(draw(mesh, actual, matrices, animation, mask), "large native draw");
+                    compare(expected, actual);
+                }
+                vertices += expected.out.size();
+            }
+        } finally {
+            mesh.freeNativeCache();
+        }
+        check(!draw(mesh, new Recorder(), matrices, animation, 0), "large native cache released");
+        System.out.printf("Renderer pressure passed (%s): %d bones, %d faces, %d draws, %d vertices checked, %.2f s%n",
+                requireNative ? "JNI and Java" : "Java", boneCount, boneCount * facesPerBone, draws, vertices,
+                (System.nanoTime() - start) / 1e9);
     }
 
     private static GeoModel makeMesh() {
+        return makeMesh(List.of(square(-1, 1, false), square(0, 2, true)));
+    }
+
+    private static GeoModel makeMesh(List<GeoModel.BakedBone> bones) {
         String[][] locators = new String[35][];
         Arrays.setAll(locators, i -> new String[0]);
         GeoModel mesh = new GeoModel(new GeoBone[0], locators, new boolean[3],
                 new GeometryDescription("geometry.native_smoke", 16, 16, 1, 1, new double[3]), new boolean[1]);
-        mesh.setBakedBones(List.of(square(-1, 1, false), square(0, 2, true)));
+        mesh.setBakedBones(bones);
         return mesh;
     }
 

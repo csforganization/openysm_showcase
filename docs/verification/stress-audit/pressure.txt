@@ -1,0 +1,26 @@
+SHA-256 b151cd79b3c778a7e43c0df5aa8c1da0ed69665c62bc5ad71e4a0bc84ccf221d
+EncryptedLookCacheSmoke passed
+OpenYSM JNI smoke: disabled, Java geometry verified
+Look package smoke passed (731 packed, 9790 unpacked bytes)
+[03:47:28] [Server thread/INFO] (Minecraft) All 3 required tests passed :)
+Verified standalone mod, components, classes and resources in openysm-showcase-fabric-1.2.0-dev.2+mc26.2.jar
+Verified five renderer and five Zstandard native targets in openysm-showcase-fabric-1.2.0-dev.2+mc26.2.jar
+OpenYSM JNI smoke: native geometry matches Java
+cache cycles=72 lanes=3 receives=216 committed=198 cancelled=18 reopened=12 corruption_recoveries=8 appended_bytes=26247888 committed_bytes=25952976 capacity_bytes=2097152 entries=4
+cache large lanes=3 sizes=[33554432, 5309881, 1048583] appended_bytes=39912896 exact_disk_bytes=39922864
+OpenYSM JNI smoke: disabled, Java geometry verified
+Renderer pressure passed (Java): 2048 bones, 65536 faces, 24 draws, 3571712 vertices checked, 0.21 s
+Look package stress passed (48 concurrent pack/validate/read rounds, 5 chunk sizes, model limits 186727/24753066 bytes, expression limits 1173/8520647 bytes)
+OpenYSM JNI smoke: native geometry matches Java
+Renderer pressure passed (JNI and Java): 2048 bones, 65536 faces, 24 draws, 3571712 vertices checked, 2.65 s
+cycle=0 shared=false bytes=14423232 reads=640 maxGap=12.80s virtual=117.10s peakChunks=64
+cycle=0 shared=true bytes=14423232 reads=80 maxGap=12.80s virtual=117.25s peakChunks=64
+cycle=0 stagedBytes=33522520 peakUploadBuffer=16761524 reservedLimit=268435456
+cycle=1 shared=false bytes=14423232 reads=640 maxGap=12.80s virtual=117.10s peakChunks=64
+cycle=1 shared=true bytes=14423232 reads=80 maxGap=12.80s virtual=117.25s peakChunks=64
+cycle=1 stagedBytes=33522520 peakUploadBuffer=16761524 reservedLimit=268435456
+cycle=2 shared=false bytes=14423232 reads=640 maxGap=12.80s virtual=117.10s peakChunks=64
+cycle=2 shared=true bytes=14423232 reads=80 maxGap=12.80s virtual=117.25s peakChunks=64
+cycle=2 stagedBytes=33522520 peakUploadBuffer=16761524 reservedLimit=268435456
+Showcase transfer pressure passed: 3 cycles, 1 Mbps, 64 pulls, 8 per viewer
+BUILD SUCCESSFUL in 32s

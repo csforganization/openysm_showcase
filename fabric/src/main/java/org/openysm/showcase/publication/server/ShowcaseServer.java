@@ -52,7 +52,7 @@ public final class ShowcaseServer {
     private ShowcaseServer(MinecraftServer server, ShowcaseFiles files) {
         this.server = server;
         this.files = files;
-        this.transfers = new ShowcaseTransfers(this, files);
+        this.transfers = new ShowcaseTransfers(new TransferHost(), files);
     }
 
     public static void register() {
@@ -72,7 +72,7 @@ public final class ShowcaseServer {
         });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             ShowcaseServer state = SERVERS.remove(server);
-            if (state != null) state.files.close();
+            if (state != null) state.transfers.close();
         });
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             ShowcaseServer state = SERVERS.get(server);
@@ -558,6 +558,28 @@ public final class ShowcaseServer {
                 && PlayerLookup.tracking(owner.player()).contains(viewer.player());
     }
 
+    private final class TransferHost implements ShowcaseTransfers.Host {
+        @Override public Limits limits() { return ShowcaseServer.this.limits; }
+        @Override public long now() { return System.nanoTime(); }
+        @Override public int bandwidthMbps() { return ServerConfig.BANDWIDTH_LIMIT.get(); }
+        @Override public boolean canChoose(Peer peer) { return ShowcaseServer.this.canChoose(peer); }
+        @Override public boolean send(Peer peer, Reply reply) { return ShowcaseServer.send(peer, reply); }
+        @Override public Peer peer(UUID id) { return ShowcaseServer.this.peer(id); }
+        @Override public boolean connected(Peer peer) { return ShowcaseServer.this.connected(peer); }
+        @Override public boolean hasLegacyOverride(Peer peer) { return ShowcaseServer.hasLegacyOverride(peer); }
+        @Override public boolean sameLevel(Peer viewer, Peer owner) { return viewer.player().level() == owner.player().level(); }
+
+        @Override public String pullBlockReason(Peer viewer, Peer owner) {
+            if (!tracks(viewer, owner)) return "not_tracking";
+            ServerPlayer player = owner.player();
+            return player.isInvisibleTo(viewer.player()) && !player.isCurrentlyGlowing() ? "not_visible" : null;
+        }
+
+        @Override public void publish(Peer peer, Offer offer, ShowcaseTransfers.Content content) {
+            ShowcaseServer.this.publish(peer, offer, content);
+        }
+    }
+
     private static boolean canSend(ServerPlayer player) {
         return player.connection != null && player.connection.isAcceptingMessages()
                 && ServerPlayNetworking.canSend(player, ToClient.TYPE);
@@ -621,8 +643,12 @@ public final class ShowcaseServer {
         ShowcaseTransfers.Upload upload;
 
         Peer(ServerPlayer player, long revision) {
-            this.id = player.getUUID();
-            this.connection = player.connection;
+            this(player.getUUID(), player.connection, revision);
+        }
+
+        Peer(UUID id, ServerGamePacketListenerImpl connection, long revision) {
+            this.id = id;
+            this.connection = connection;
             this.revision = revision;
         }
 

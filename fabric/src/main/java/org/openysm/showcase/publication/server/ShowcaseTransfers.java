@@ -1,6 +1,5 @@
 package org.openysm.showcase.publication.server;
 
-import org.openysm.showcase.config.ServerConfig;
 import org.openysm.showcase.publication.LookPackage;
 import org.openysm.showcase.publication.LookProtocol.*;
 import org.openysm.showcase.publication.server.ShowcaseServer.Peer;
@@ -24,22 +23,35 @@ import java.util.regex.Pattern;
 
 import static org.openysm.showcase.publication.LookProtocol.CHUNK_BYTES;
 import static org.openysm.showcase.publication.LookProtocol.PULL_WINDOW;
-import static org.openysm.showcase.publication.server.ShowcaseServer.send;
 
-/** Runs on the server thread. A transfer occupies its slot until pending worker I/O has finished. */
+/** Runs on the server thread. Workers hold their own read references. */
 final class ShowcaseTransfers {
     private static final long TIMEOUT = TimeUnit.SECONDS.toNanos(30);
     private static final int MAX_SENDS_PER_TICK = 256;
-    private static final int MAX_BUFFERED_WINDOWS = 8; // 8 x 8 x 24 KiB = 1.5 MiB maximum
+    private static final int MAX_BUFFERED_CHUNKS = 8 * PULL_WINDOW; // 1.5 MiB maximum
+    private static final long READ_AHEAD_SECONDS = 12;
     private static final int MAX_BUFFERED_UPLOAD_BYTES = 16 * 1024 * 1024;
     private static final int MAX_MEMORY_PACKAGE_BYTES = 4 * 1024 * 1024;
     private static final long WINDOW_REUSE_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
     // Leave time for first-chunk delivery within the client's 400-tick timeout, even at minimum bandwidth.
-    private static final long INITIAL_WINDOW_WAIT = TimeUnit.SECONDS.toNanos(5);
-    private static final long CONTINUATION_WINDOW_WAIT = TimeUnit.SECONDS.toNanos(7);
+    private static final long SEND_TIMEOUT = TimeUnit.SECONDS.toNanos(17);
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
 
-    private final ShowcaseServer server;
+    interface Host {
+        Limits limits();
+        long now();
+        int bandwidthMbps();
+        boolean canChoose(Peer peer);
+        boolean send(Peer peer, Reply reply);
+        Peer peer(UUID id);
+        boolean connected(Peer peer);
+        boolean hasLegacyOverride(Peer peer);
+        boolean sameLevel(Peer viewer, Peer owner);
+        String pullBlockReason(Peer viewer, Peer owner);
+        void publish(Peer peer, Offer offer, Content content);
+    }
+
+    private final Host server;
     private final ShowcaseFiles files;
     private final Map<String, Content> contents = new HashMap<>();
     private final Set<Upload> uploads = new LinkedHashSet<>();
@@ -47,13 +59,16 @@ final class ShowcaseTransfers {
     private final LinkedHashSet<Download> ready = new LinkedHashSet<>();
     // Queued reads have no reserved payload; reading and ready windows share one global budget.
     private final Map<WindowKey, ReadWindow> windows = new LinkedHashMap<>();
+    private final LinkedHashSet<ReadWindow> pendingReads = new LinkedHashSet<>();
     private int bufferedUploadBytes;
     private int peakBufferedUploadBytes;
     private long directValidations;
     private long stagedValidations;
-    private int pendingWindows;
+    private int readingWindows;
     private int bufferedWindows;
     private int peakBufferedWindows;
+    private int bufferedChunks;
+    private int peakBufferedChunks;
     private long physicalWindows;
     private long coalescedWindows;
     private long reusedWindows;
@@ -63,7 +78,7 @@ final class ShowcaseTransfers {
     private double bandwidth;
     private long bandwidthAt;
 
-    ShowcaseTransfers(ShowcaseServer server, ShowcaseFiles files) {
+    ShowcaseTransfers(Host server, ShowcaseFiles files) {
         this.server = server;
         this.files = files;
     }
@@ -80,18 +95,18 @@ final class ShowcaseTransfers {
                 || !ShowcaseServer.safeText(offer.texture(), true)) reason = "invalid_offer";
         else if (uploads.size() >= limits.uploadsGlobal()) reason = "busy";
         if (reason != null) {
-            send(peer, new UploadResult(offer.intent(), false, reason));
+            server.send(peer, new UploadResult(offer.intent(), false, reason));
             return;
         }
         Content reuse = contents.get(offer.sha256());
         if (reuse != null && (reuse.descriptor.packedBytes() != offer.packedBytes()
                 || reuse.descriptor.unpackedBytes() != offer.unpackedBytes())) {
-            send(peer, new UploadResult(offer.intent(), false, "invalid_offer"));
+            server.send(peer, new UploadResult(offer.intent(), false, "invalid_offer"));
             return;
         }
         Path path = reuse == null ? files.reservePackage(offer.packedBytes()) : null;
         if (reuse == null && path == null) {
-            send(peer, new UploadResult(offer.intent(), false, "storage_limit"));
+            server.send(peer, new UploadResult(offer.intent(), false, "storage_limit"));
             return;
         }
         int memoryBytes = reuse == null && offer.packedBytes() <= MAX_MEMORY_PACKAGE_BYTES
@@ -129,7 +144,7 @@ final class ShowcaseTransfers {
     private void permit(Upload upload) {
         int chunksLeft = Math.ceilDiv(upload.offer.packedBytes() - upload.offset, CHUNK_BYTES);
         upload.window = Math.min(chunksLeft, server.limits().uploadWindow());
-        if (!send(upload.owner, new UploadPermit(upload.offer.intent(), upload.offset, upload.window))) {
+        if (!server.send(upload.owner, new UploadPermit(upload.offer.intent(), upload.offset, upload.window))) {
             stopUpload(upload.owner, null);
         }
     }
@@ -187,14 +202,14 @@ final class ShowcaseTransfers {
             stopUpload(peer, null);
             return;
         }
-        if (System.nanoTime() - upload.lastProgress >= TIMEOUT) {
+        if (server.now() - upload.lastProgress >= TIMEOUT) {
             stopUpload(peer, "timeout");
             return;
         }
         enforceUploadLimits(peer);
         if (peer.upload != upload) return;
         upload.written = offset;
-        upload.lastProgress = System.nanoTime();
+        upload.lastProgress = server.now();
         if (result == null) {
             permit(upload);
         } else if (result.descriptor() == null) {
@@ -236,8 +251,8 @@ final class ShowcaseTransfers {
         peer.upload = null;
         upload.cancelled = true;
         upload.chunks.clear();
-        if (status != null) send(peer, new UploadResult(upload.offer.intent(), false, status));
         if (!upload.working) dispose(upload);
+        if (status != null) server.send(peer, new UploadResult(upload.offer.intent(), false, status));
     }
 
     private void retireUpload(Upload upload) {
@@ -261,22 +276,22 @@ final class ShowcaseTransfers {
     void pull(Peer viewer, Pull request, long now) {
         if (request.id() <= viewer.lastPull) {
             // An active ID still belongs to its original transfer; do not send a second terminal reply for it.
-            if (!viewer.downloads.containsKey(request.id())) send(viewer, new PullFailed(request.id(), "stale"));
+            if (!viewer.downloads.containsKey(request.id())) server.send(viewer, new PullFailed(request.id(), "stale"));
             return;
         }
         viewer.lastPull = request.id();
         Peer target = server.peer(request.target());
         if (target == null || target.revision != request.revision() || !server.connected(target)) {
-            send(viewer, new PullFailed(request.id(), "stale"));
+            server.send(viewer, new PullFailed(request.id(), "stale"));
             return;
         }
         String block = pullBlockReason(viewer, target);
         if (block != null) {
-            send(viewer, new PullFailed(request.id(), block));
-        } else if (target.content == null || !server.limits().uploads() || ShowcaseServer.hasLegacyOverride(target)) {
-            send(viewer, new PullFailed(request.id(), "unavailable"));
+            server.send(viewer, new PullFailed(request.id(), block));
+        } else if (target.content == null || !server.limits().uploads() || server.hasLegacyOverride(target)) {
+            server.send(viewer, new PullFailed(request.id(), "unavailable"));
         } else if (pullLimitReached(viewer, target.content)) {
-            send(viewer, new PullFailed(request.id(), "busy"));
+            server.send(viewer, new PullFailed(request.id(), "busy"));
         } else {
             Download download = new Download(viewer, target, request, now);
             download.content.references++;
@@ -298,9 +313,7 @@ final class ShowcaseTransfers {
 
     private String pullBlockReason(Peer viewer, Peer target) {
         trackingChecks++;
-        if (!ShowcaseServer.tracks(viewer, target)) return "not_tracking";
-        var player = target.player();
-        return player.isInvisibleTo(viewer.player()) && !player.isCurrentlyGlowing() ? "not_visible" : null;
+        return server.pullBlockReason(viewer, target);
     }
 
     /** The caller has checked this viewer independently before requesting a window. */
@@ -312,9 +325,17 @@ final class ShowcaseTransfers {
             window = null;
         }
         if (window == null) {
-            window = new ReadWindow(key);
+            // Smaller physical reads under constrained bandwidth let more independent
+            // pulls become ready together. Wire acknowledgements still cover eight chunks.
+            int chunks = PULL_WINDOW;
+            long bytesPerSecond = bytesPerSecond();
+            while (chunks > 1 && (long) chunks * CHUNK_BYTES * server.limits().pullsGlobal()
+                    > READ_AHEAD_SECONDS * bytesPerSecond) chunks /= 2;
+            int untilAck = PULL_WINDOW - (download.sent / CHUNK_BYTES) % PULL_WINDOW;
+            int remaining = download.content.descriptor.packedBytes() - download.sent;
+            window = new ReadWindow(key, Math.min(Math.min(chunks, untilAck), Math.ceilDiv(remaining, CHUNK_BYTES)));
             windows.put(key, window);
-            pendingWindows++;
+            pendingReads.add(window);
         } else if (window.state == WindowState.READY) {
             reusedWindows++;
         } else {
@@ -329,14 +350,12 @@ final class ShowcaseTransfers {
     }
 
     private void startReads() {
-        while (pendingWindows != 0) {
-            if (bufferedWindows == MAX_BUFFERED_WINDOWS && !evictIdleWindow()) return;
-            for (ReadWindow window : windows.values()) {
-                if (window.state == WindowState.QUEUED) {
-                    startRead(window);
-                    break;
-                }
+        while (!pendingReads.isEmpty()) {
+            ReadWindow next = pendingReads.getFirst();
+            while (next.capacity > MAX_BUFFERED_CHUNKS - bufferedChunks) {
+                if (!evictIdleWindow()) return;
             }
+            startRead(next);
         }
     }
 
@@ -352,17 +371,20 @@ final class ShowcaseTransfers {
 
     private void startRead(ReadWindow window) {
         window.state = WindowState.READING;
-        pendingWindows--;
+        pendingReads.remove(window);
+        readingWindows++;
         bufferedWindows++;
+        bufferedChunks += window.capacity;
         int offset = window.key.offset();
-        Path path = window.key.content().path;
-        int remaining = window.key.content().descriptor.packedBytes() - offset;
+        Content content = window.key.content();
+        content.references++;
+        int remaining = content.descriptor.packedBytes() - offset;
         if (files.readAsync(() -> {
             boolean attempted = window.readClaimed.compareAndSet(false, true);
             List<byte[]> chunks = List.of();
             if (attempted) {
                 try {
-                    chunks = ShowcaseFiles.readWindow(path, offset, remaining, PULL_WINDOW);
+                    chunks = ShowcaseFiles.readWindow(content.path, offset, remaining, window.capacity);
                 } catch (IOException | RuntimeException ignored) {
                     // Report I/O failure to the still-active subscribers on the server thread.
                 }
@@ -371,12 +393,14 @@ final class ShowcaseTransfers {
             files.complete(() -> loaded(window, result, attempted, "io_error"));
         })) {
             peakBufferedWindows = Math.max(peakBufferedWindows, bufferedWindows);
+            peakBufferedChunks = Math.max(peakBufferedChunks, bufferedChunks);
         } else {
             loaded(window, List.of(), false, "busy");
         }
     }
 
     private void loaded(ReadWindow window, List<byte[]> chunks, boolean attempted, String error) {
+        readingWindows--;
         if (attempted) {
             physicalWindows++;
             readBytes += chunks.isEmpty() ? 0 : (long) (chunks.size() - 1) * CHUNK_BYTES + chunks.getLast().length;
@@ -391,9 +415,7 @@ final class ShowcaseTransfers {
             removeBufferedWindow(window);
         }
         for (Download download : window.waiters) {
-            if (!download.active) {
-                dispose(download);
-            } else if (usable) {
+            if (usable) {
                 ready.add(download);
             } else {
                 download.window = null;
@@ -401,11 +423,17 @@ final class ShowcaseTransfers {
             }
         }
         window.waiters.clear();
+        release(window.key.content());
     }
 
     private void removeBufferedWindow(ReadWindow window) {
         windows.remove(window.key, window);
+        freeBuffer(window);
+    }
+
+    private void freeBuffer(ReadWindow window) {
         bufferedWindows--;
+        bufferedChunks -= window.capacity;
     }
 
     private void releaseWindow(Download download, long now) {
@@ -446,7 +474,7 @@ final class ShowcaseTransfers {
 
     void cancelTarget(UUID target, String reason) {
         for (Download download : List.copyOf(downloads)) {
-            if (download.active && download.request.target().equals(target)) finish(download, reason);
+            if (download.request.target().equals(target)) finish(download, reason);
         }
     }
 
@@ -455,40 +483,44 @@ final class ShowcaseTransfers {
     }
 
     private void finish(Download download, String reason) {
-        download.active = false;
         download.viewer.downloads.remove(download.request.id(), download);
         ready.remove(download);
-        if (reason != null) send(download.viewer, new PullFailed(download.request.id(), reason));
+        if (!downloads.remove(download)) throw new IllegalStateException("Download already released");
+        download.viewer.activeDownloads--;
         ReadWindow window = download.window;
         if (window != null) {
-            releaseWindow(download, System.nanoTime());
+            releaseWindow(download, server.now());
             if (window.state == WindowState.READING) {
-                // Keep the transfer's slot and content reference until its worker completion.
-                // If the worker has already claimed the read, an authorized retry can still join it.
+                window.waiters.remove(download);
+                // A read already claimed by a worker can still be joined. A skipped
+                // read keeps its buffer charge until the worker acknowledges it.
                 if (window.users == 0 && window.readClaimed.compareAndSet(false, true)) {
                     windows.remove(window.key, window);
                 }
-                return;
-            }
-            if (window.state == WindowState.QUEUED) {
+            } else if (window.state == WindowState.QUEUED) {
                 window.waiters.remove(download);
                 if (window.users == 0) {
                     windows.remove(window.key, window);
-                    pendingWindows--;
+                    pendingReads.remove(window);
                     skippedWindows++;
                 }
             }
         }
-        dispose(download);
+        release(download.content);
+        if (reason != null) server.send(download.viewer, new PullFailed(download.request.id(), reason));
     }
 
-    private void dispose(Download download) {
-        downloads.remove(download);
-        download.viewer.activeDownloads--;
-        release(download.content);
+    void close() {
+        for (Upload upload : uploads) {
+            upload.cancelled = true;
+            upload.chunks.clear();
+        }
+        for (ReadWindow window : windows.values()) window.readClaimed.set(true);
+        files.close();
     }
 
     void release(Content content) {
+        if (content.references <= 0) throw new IllegalStateException("Content reference already released");
         if (--content.references == 0) {
             contents.remove(content.descriptor.sha256(), content);
             // Only idle read bodies can remain when the last publication/transfer reference ends.
@@ -496,7 +528,7 @@ final class ShowcaseTransfers {
                 ReadWindow window = it.next();
                 if (window.key.content() == content) {
                     it.remove();
-                    bufferedWindows--;
+                    freeBuffer(window);
                 }
             }
             files.releasePackage(content.path);
@@ -510,22 +542,24 @@ final class ShowcaseTransfers {
     /** Server-thread snapshot for controlled performance runs. */
     IoStats ioStats() {
         return new IoStats(physicalWindows, coalescedWindows, reusedWindows, readBytes, trackingChecks,
-                skippedWindows, bufferedWindows, peakBufferedWindows, pendingWindows,
-                directValidations, stagedValidations, bufferedUploadBytes, peakBufferedUploadBytes);
+                skippedWindows, bufferedWindows, peakBufferedWindows, pendingReads.size(), readingWindows,
+                bufferedChunks, peakBufferedChunks, directValidations, stagedValidations,
+                bufferedUploadBytes, peakBufferedUploadBytes);
     }
 
     record IoStats(long physicalWindows, long coalescedWindows, long reusedWindows, long readBytes,
                    long trackingChecks, long skippedWindows, int bufferedWindows, int peakBufferedWindows,
-                   int pendingWindows, long directValidations, long stagedValidations,
-                   int bufferedUploadBytes, int peakBufferedUploadBytes) {}
+                   int pendingWindows, int readingWindows, int bufferedChunks, int peakBufferedChunks,
+                   long directValidations, long stagedValidations, int bufferedUploadBytes, int peakBufferedUploadBytes) {}
 
     void tick(long now) {
         files.retryDeletes(now);
         if (!windows.isEmpty()) {
             for (var it = windows.values().iterator(); it.hasNext(); ) {
-                if (it.next().expired(now)) {
+                ReadWindow window = it.next();
+                if (window.expired(now)) {
                     it.remove();
-                    bufferedWindows--;
+                    freeBuffer(window);
                 }
             }
         }
@@ -536,16 +570,14 @@ final class ShowcaseTransfers {
         }
         if (downloads.isEmpty()) return;
         for (Download download : List.copyOf(downloads)) {
-            if (!download.active) continue;
             Peer owner = download.owner;
             if (!server.connected(download.viewer)) finish(download, null);
             else if (!server.connected(owner) || owner.revision != download.request.revision()
-                    || owner.content != download.content || ShowcaseServer.hasLegacyOverride(owner)) finish(download, "stale");
-            else if (download.viewer.player().level() != owner.player().level()) finish(download, "not_tracking");
-            else if (download.window != null && download.window.state == WindowState.QUEUED
-                    && now - download.lastProgress >= (download.sent == 0 ? INITIAL_WINDOW_WAIT : CONTINUATION_WINDOW_WAIT)) {
-                finish(download, "busy");
-            } else if (now - download.lastProgress >= TIMEOUT) finish(download, "timeout");
+                    || owner.content != download.content || server.hasLegacyOverride(owner)) finish(download, "stale");
+            else if (!server.sameLevel(download.viewer, owner)) finish(download, "not_tracking");
+            else if (now - download.lastProgress >= (download.awaitingAck ? TIMEOUT : SEND_TIMEOUT)) {
+                finish(download, download.awaitingAck ? "timeout" : "busy");
+            }
         }
         startReads();
         if (ready.isEmpty()) return;
@@ -564,7 +596,7 @@ final class ShowcaseTransfers {
                 }
                 download.lastTrackingCheck = now;
             }
-            if (!send(download.viewer, new PullPart(download.request.id(), download.sent, bytes))) {
+            if (!server.send(download.viewer, new PullPart(download.request.id(), download.sent, bytes))) {
                 finish(download, null);
                 continue;
             }
@@ -572,8 +604,10 @@ final class ShowcaseTransfers {
             download.sent += bytes.length;
             download.lastProgress = now;
             if (++download.chunkIndex == chunks.size()) {
-                download.awaitingAck = true;
+                int size = download.content.descriptor.packedBytes();
+                download.awaitingAck = download.sent == size || download.sent % (CHUNK_BYTES * PULL_WINDOW) == 0;
                 releaseWindow(download, now);
+                if (!download.awaitingAck) loadWindow(download, now);
             } else {
                 ready.add(download);
             }
@@ -581,8 +615,12 @@ final class ShowcaseTransfers {
         startReads();
     }
 
+    private long bytesPerSecond() {
+        return server.bandwidthMbps() * 131_072L;
+    }
+
     private void refillBandwidth(long now) {
-        double bytesPerSecond = ServerConfig.BANDWIDTH_LIMIT.get() * 131_072.0;
+        double bytesPerSecond = bytesPerSecond();
         double capacity = Math.max(CHUNK_BYTES, bytesPerSecond / 5);
         bandwidth = bandwidthAt == 0 ? capacity
                 : Math.min(capacity, bandwidth + (now - bandwidthAt) * (bytesPerSecond / 1e9));
@@ -640,6 +678,7 @@ final class ShowcaseTransfers {
 
     private static final class ReadWindow {
         final WindowKey key;
+        final int capacity;
         final List<Download> waiters = new ArrayList<>();
         // Either the worker starts I/O or the server cancels it before it opens the file.
         final AtomicBoolean readClaimed = new AtomicBoolean();
@@ -648,8 +687,9 @@ final class ShowcaseTransfers {
         int users;
         long idleSince;
 
-        ReadWindow(WindowKey key) {
+        ReadWindow(WindowKey key, int capacity) {
             this.key = key;
+            this.capacity = capacity;
         }
 
         boolean expired(long now) {
@@ -664,7 +704,6 @@ final class ShowcaseTransfers {
         final Content content;
         long lastProgress;
         long lastTrackingCheck;
-        boolean active = true;
         boolean awaitingAck;
         int sent;
         int chunkIndex;

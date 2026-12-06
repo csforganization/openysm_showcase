@@ -453,11 +453,13 @@ public class YSMClientMapper {
         }
 
         List<GeoBone> geoBones = new ArrayList<>();
-        List<GeoModel.BakedBone> bakedBones = new ArrayList<>();
+        List<GeoModel.BakedBone> bakedBones = new ArrayList<>(rawGeo.bones.size());
         Map<String, String> parentMap = new HashMap<>();
+        Map<String, Integer> boneIndices = new HashMap<>();
 
         for (RawYsmModel.RawBone rb : rawGeo.bones) {
             parentMap.put(rb.name, rb.parentName);
+            boneIndices.putIfAbsent(rb.name, bakedBones.size());
             geoBones.add(new GeoBone(rb.name, false, false, false, rb.pivot[0], rb.pivot[1], rb.pivot[2], rb.rotation[0], rb.rotation[1], rb.rotation[2]));
 
             GeoModel.BakedBone bb = new GeoModel.BakedBone();
@@ -550,19 +552,13 @@ public class YSMClientMapper {
 
         for (GeoModel.BakedBone b : bakedBones) {
             String parentName = parentMap.get(b.name);
-            if (parentName != null && !parentName.isEmpty()) {
-                for (int i = 0; i < bakedBones.size(); i++) {
-                    if (bakedBones.get(i).name.equals(parentName)) {
-                        b.parentIdx = i;
-                        break;
-                    }
-                }
-            }
-            if (b.name.equals("LeftArm")) b.partMask = 1;
-            else if (b.name.equals("RightArm")) b.partMask = 2;
-            else if (b.name.equals("Background")) b.partMask = 3;
-            else if (b.parentIdx != -1) b.partMask = bakedBones.get(b.parentIdx).partMask;
-            else b.partMask = 0;
+            if (parentName != null && !parentName.isEmpty()) b.parentIdx = boneIndices.getOrDefault(parentName, -1);
+            b.partMask = switch (b.name) {
+                case "LeftArm" -> 1;
+                case "RightArm" -> 2;
+                case "Background" -> 3;
+                default -> 0;
+            };
         }
 
         boolean[] translucencyArray = scanner != null ? scanner.getResults() : new boolean[Math.max(1, textureCount)];

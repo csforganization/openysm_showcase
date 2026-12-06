@@ -119,7 +119,9 @@ public class GeoModel {
                 order[count++] = bone;
             }
         }
-        for (BakedBone bone : bones) {
+        for (int index : order) {
+            BakedBone bone = bones.get(index);
+            if (bone.partMask == 0 && bone.parentIdx >= 0) bone.partMask = bones.get(bone.parentIdx).partMask;
             for (BakedCube cube : bone.cubes) {
                 if (!cube.quads.isEmpty()) surfaceKinds |= cube.cullable ? CULLABLE : TWO_SIDED;
             }

@@ -12,10 +12,12 @@ import org.openysm.showcase.client.gui.button.ModelButton;
 import org.openysm.showcase.client.gui.button.ModIconButton;
 import org.openysm.showcase.client.gui.button.PackIconButton;
 import org.openysm.showcase.client.gui.PlayerModelScreen;
+import org.openysm.showcase.config.ExtraPlayerRenderConfig;
 import org.openysm.showcase.publication.test.mixin.ModelMenuTooltipAccessor;
 import org.openysm.showcase.publication.LookProtocol;
 import org.openysm.showcase.publication.client.ShowcaseClient;
 import org.openysm.showcase.publication.client.ShowcaseModels;
+import java.util.List;
 import java.util.UUID;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -33,11 +35,15 @@ public final class ScenarioClient implements ClientModInitializer {
     private static final String MODEL_PATH = "showcase-fixture";
     private static final String MODEL = ClientModelCatalog.localKey(MODEL_PATH);
     private static final String IMPORTED_MODEL = ClientModelCatalog.localKey(MODEL_PATH + ".ysm");
+    private static final String SHARED_MODEL = ClientModelCatalog.localKey("showcase-shared");
+    private static final List<String> STRESS_PUBLISHERS = List.of("Publisher", "LoadA", "LoadB", "LoadC");
+    private static final List<UUID> STRESS_IDS = STRESS_PUBLISHERS.stream().map(UUIDUtil::createOfflinePlayerUUID).toList();
     private static final String TEXTURE = "surface";
     private static final UUID PUBLISHER = UUIDUtil.createOfflinePlayerUUID("Publisher");
     private static final UUID VIEWER_B = UUIDUtil.createOfflinePlayerUUID("ViewerB");
     private static final java.util.concurrent.atomic.AtomicLong ADMIN_REQUESTS = new java.util.concurrent.atomic.AtomicLong();
     private String role;
+    private boolean stress;
     private String lastAction = "";
     private String lastState = "";
     private long managerProbeId;
@@ -47,6 +53,7 @@ public final class ScenarioClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         role = System.getProperty("showcase.test.role");
+        stress = System.getProperty("showcase.test.roles", "").contains("LoadA");
         ClientTickEvents.START_CLIENT_TICK.register(client -> {
             if (forwardTicks > 0) client.options.keyUp.setDown(true);
         });
@@ -178,10 +185,26 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("viewerBAssembly=").append(ShowcaseClient.remoteAssembly(VIEWER_B) != null).append('\n');
         appendAppearance(state, "publisher", publisher);
         appendAppearance(state, "viewerB", viewerB);
+        if (stress) appendStress(state, client);
         String nextState = state.toString();
         if (!nextState.equals(lastState)) {
             lastState = nextState;
             Signals.write("state-" + role, nextState);
+        }
+    }
+
+    private static void appendStress(StringBuilder state, Minecraft client) {
+        state.append("sharedSource=").append(ClientModelManager.hasLocalShowcaseSource(SHARED_MODEL)).append('\n');
+        appendAppearance(state, "self", ShowcaseClient.appearance(client.player.getUUID()));
+        for (int i = 0; i < STRESS_IDS.size(); i++) {
+            UUID id = STRESS_IDS.get(i);
+            var appearance = ShowcaseClient.appearance(id);
+            var player = client.level.getPlayerByUUID(id);
+            var cap = player == null ? null : PlayerCapability.get(player).orElse(null);
+            boolean bound = appearance != null && cap != null && cap.hasTransientModel() && cap.isModelReady()
+                    && cap.getModelId().equals("showcase:" + appearance.sha256());
+            state.append("loaded-").append(STRESS_PUBLISHERS.get(i)).append('=')
+                    .append(bound ? appearance.sha256() : "").append('\n');
         }
     }
 
@@ -239,6 +262,9 @@ public final class ScenarioClient implements ClientModInitializer {
                 forwardTicks = 3;
             }
             case "select" -> ShowcaseClient.select(MODEL, input.length > 1 && "animated".equals(input[1]) ? "§aSurface" : TEXTURE);
+            case "select-shared" -> ShowcaseClient.select(SHARED_MODEL, TEXTURE);
+            case "stress-limits" -> ShowcaseClient.changeLimits(0,
+                    new LookProtocol.Limits(true, 8 << 20, 32 << 20, 4, 2, 2, 16));
             case "select-imported" -> {
                 var imported = ClientModelManager.getModelContext(IMPORTED_MODEL).orElseThrow();
                 var textures = imported.getAnimationBundle().getTextures();
@@ -262,6 +288,8 @@ public final class ScenarioClient implements ClientModInitializer {
                         form, option, form.getLabels().getValueAt(option));
             }
             case "model-menu" -> Minecraft.getInstance().gui.setScreen(new PlayerModelScreen());
+            case "hud-edit" -> HudFixture.edit(Minecraft.getInstance(), input[1].equals("save"));
+            case "hud-read" -> Signals.write("hud-" + role, ExtraPlayerRenderConfig.read().toString());
             case "pick-local", "pick-directory" -> {
                 var screen = (PlayerModelScreen) Minecraft.getInstance().gui.screen();
                 String key = "pick-local".equals(input[0]) ? MODEL : MODEL_PATH;

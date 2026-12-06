@@ -11,6 +11,7 @@ import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CharsetEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -59,6 +60,7 @@ final class LookPackagePayload {
     private final boolean validating;
     private final byte[] transferBuffer;
     private final TextReader textReader;
+    private final TextWriter textWriter;
     private final ByteBuffer faceScratch;
     private final Map<String, Integer> writtenBoneNames;
     private final List<String> readBoneNames;
@@ -75,6 +77,7 @@ final class LookPackagePayload {
         this.validating = in != null && !materialize;
         transferBuffer = validating ? new byte[8192] : null;
         textReader = in == null ? null : new TextReader();
+        textWriter = out == null ? null : new TextWriter();
         faceScratch = validating ? ByteBuffer.allocate(FACE_BYTES) : null;
         writtenBoneNames = out == null ? null : new HashMap<>();
         readBoneNames = in == null ? null : new ArrayList<>();
@@ -861,7 +864,7 @@ final class LookPackagePayload {
     private float[] vector(float[] values, int size) throws IOException {
         if (in != null) {
             requireBytes(4L * size);
-            values = new float[size];
+            if (values == null) values = new float[size];
         } else if (size != 0 && (values == null || values.length != size)) {
             throw invalid("invalid vector length");
         }
@@ -921,20 +924,30 @@ final class LookPackagePayload {
 
     private void writeText(String value, int max, boolean source, boolean boneLiteral) throws IOException {
         if (value == null || value.length() > max) throw invalid("invalid text length");
-        try {
-            ByteBuffer bytes = StandardCharsets.UTF_8.newEncoder().encode(CharBuffer.wrap(value));
-            int length = bytes.remaining();
-            if (boneLiteral) {
-                if (length > max) throw invalid("text bytes limit exceeded");
-                writeVarint(length << 1);
-                requireBytes(length);
-            } else {
-                count(length, max, 1, "text bytes");
-            }
-            if (source) sources.spend(length);
-            out.write(bytes.array(), bytes.arrayOffset() + bytes.position(), length);
-        } catch (CharacterCodingException e) {
-            throw invalid("invalid UTF-8");
+        int length = textWriter.encode(value, max);
+        if (boneLiteral) {
+            writeVarint(length << 1);
+            requireBytes(length);
+        } else {
+            count(length, max, 1, "text bytes");
+        }
+        if (source) sources.spend(length);
+        out.write(textWriter.bytes.array(), 0, length);
+    }
+
+    /** Strict UTF-8 encoding with reusable, frame-local scratch storage. */
+    private static final class TextWriter {
+        private ByteBuffer bytes = ByteBuffer.allocate(MAX_NAME_BYTES);
+        private final CharsetEncoder encoder = StandardCharsets.UTF_8.newEncoder();
+
+        int encode(String value, int max) throws IOException {
+            if (bytes.capacity() < max) bytes = ByteBuffer.allocate(max);
+            bytes.clear().limit(max);
+            encoder.reset();
+            var result = encoder.encode(CharBuffer.wrap(value), bytes, true);
+            if (result.isOverflow()) throw invalid("text bytes limit exceeded");
+            if (result.isError()) throw invalid("invalid UTF-8");
+            return bytes.position();
         }
     }
 

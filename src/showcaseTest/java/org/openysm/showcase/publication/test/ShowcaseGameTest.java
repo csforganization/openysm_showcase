@@ -21,7 +21,8 @@ import net.minecraft.world.level.Level;
 
 /** The official headless GameTest server does not bind by default. Bind it only in this fixture. */
 public final class ShowcaseGameTest {
-    private static final List<String> ROLES = List.of("Publisher", "ViewerA", "ViewerB");
+    private static final List<String> STRESS_PUBLISHERS = List.of("Publisher", "LoadA", "LoadB", "LoadC");
+    private static final List<String> ROLES = List.of(System.getProperty("showcase.test.roles", "Publisher,ViewerA,ViewerB").split(","));
     private static final Map<String, String> LOCATIONS = Map.of(
             "Publisher", "0 81 0 0 0", "ViewerA", "0 81 -4 0 0", "ViewerB", "3 81 -4 25 0");
     private String lastAction = "";
@@ -42,7 +43,7 @@ public final class ShowcaseGameTest {
             LockSupport.parkNanos(50_000_000L);
             if (!Signals.has("server-joined")) {
                 if (!ROLES.stream().allMatch(name -> server.getPlayerList().getPlayer(name) != null)) {
-                    helper.fail("waiting for three real clients");
+                    helper.fail("waiting for the real clients");
                 }
                 for (String role : ROLES) {
                     ServerPlayer player = server.getPlayerList().getPlayer(role);
@@ -54,7 +55,7 @@ public final class ShowcaseGameTest {
                         throw new IllegalStateException("Fixture client joined with OP permissions: " + role);
                     }
                 }
-                Signals.write("server-joined", "Three non-OP TCP loopback peers");
+                Signals.write("server-joined", ROLES.size() + " non-OP TCP loopback peers");
             }
             String current = String.join(" ", server.getPlayerList().getPlayers().stream()
                     .map(player -> player.getGameProfile().name()).sorted().toList());
@@ -69,7 +70,7 @@ public final class ShowcaseGameTest {
                 Signals.write("server-applied", action);
             }
             if (!Signals.has("done")) helper.fail("waiting for launcher assertions");
-            Signals.write("passed", "Three non-OP TCP loopback peers verified by dedicated Fabric GameTest");
+            Signals.write("passed", ROLES.size() + " TCP loopback peers verified by dedicated Fabric GameTest");
         });
     }
 
@@ -93,6 +94,25 @@ public final class ShowcaseGameTest {
             case "near" -> {
                 command(server, "execute in minecraft:overworld run tp ViewerA " + LOCATIONS.get("ViewerA"));
                 command(server, "execute in minecraft:overworld run tp ViewerB " + LOCATIONS.get("ViewerB"));
+                requireViewerDimensions(server, Level.OVERWORLD);
+            }
+            case "stress-stage" -> {
+                apply(server, "stage");
+                for (int i = 0; i < STRESS_PUBLISHERS.size(); i++) {
+                    String name = STRESS_PUBLISHERS.get(i);
+                    command(server, "gamemode creative " + name);
+                    command(server, "execute in minecraft:overworld run tp " + name + " " + (-3 + i * 2) + " 81 1 180 0");
+                }
+            }
+            case "stress-away" -> {
+                for (String name : List.of("ViewerA", "ViewerB")) {
+                    command(server, "execute in minecraft:the_nether run tp " + name + " 352 140 352 0 0");
+                }
+                requireViewerDimensions(server, Level.NETHER);
+            }
+            case "stress-near" -> {
+                command(server, "execute in minecraft:overworld run tp ViewerA -0.6 81 -6 0 0");
+                command(server, "execute in minecraft:overworld run tp ViewerB 0.6 81 -6 0 0");
                 requireViewerDimensions(server, Level.OVERWORLD);
             }
             case "io-stats" -> writeIoStats(server);

@@ -1,6 +1,6 @@
 # OpenYSM Showcase Fabric 26.2 multiplayer fixture
 
-Run from the repository root on Linux with JDK 25, Python 3.10+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.1+mc26.2.jar`.
+Run from the repository root on Linux with JDK 25, Python 3.10+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.2+mc26.2.jar`.
 
 ```sh
 # Verify dedicated Fabric GameTest, three real TCP clients, and fixture controls.
@@ -28,9 +28,15 @@ python3 -B scripts/showcase-multiplayer/run.py --staged-upload
 
 # Restart the same world normally and require the native library on all three clients.
 python3 -B scripts/showcase-multiplayer/run.py --restart-policy --native
+
+# Four simultaneous producers and two observing clients, with repeated cold and warm model loads.
+python3 -B scripts/showcase-multiplayer/run.py --stress-rounds 12 --wan --native
+
+# Deterministic limits using production codec, cache, disk workers and vertex generation.
+./gradlew showcasePressureTest
 ```
 
-Use `--gradle-home`, `--jdk`, `--xvfb` and `--timeout` to override local paths or wait time. The default cache and Xvfb paths recognize this workspace's existing `.upstream-probe` artifacts. The launcher invokes `javac` and the Fabric `KnotServer` and `KnotClient` entrypoints directly using cached artifacts. It prints the copied OpenYSM JAR's SHA-256 and the fresh temporary run path. Every JVM gets a separate game directory and `user.home`. The network namespace contains only loopback, and the Minecraft authentication endpoints are pointed at an unused loopback address. The official Fabric GameTest entrypoint bootstraps the dedicated test world. The test fixture binds loopback, permits the three named peers, and paces test ticks for real client logins. The client processes use OpenGL and default to the OpenYSM Java fallback. `--native` leaves the packaged renderer enabled and verifies the native library loaded on each client while the dedicated server keeps it unloaded.
+Use `--gradle-home`, `--jdk`, `--xvfb` and `--timeout` to override local paths or wait time. The default cache and Xvfb paths recognize this workspace's existing `.upstream-probe` artifacts. The launcher invokes `javac` and the Fabric `KnotServer` and `KnotClient` entrypoints directly using cached artifacts. It prints the copied OpenYSM JAR's SHA-256 and the fresh temporary run path. Every JVM gets a separate game directory and `user.home`. The network namespace contains only loopback, and the Minecraft authentication endpoints are pointed at an unused loopback address. The official Fabric GameTest entrypoint bootstraps the dedicated test world. The test fixture binds loopback, permits the three or six named peers, and paces test ticks for real client logins. The client processes use OpenGL and default to the OpenYSM Java fallback. `--native` leaves the packaged renderer enabled and verifies the native library loaded on each client while the dedicated server keeps it unloaded.
 
 The full run generates identical deterministic legacy model folders for Publisher and ViewerB. Fixture clients drive production mode, model selection and authorized management through the production client controller. The TCP packet tap counts LookProtocol offers, pulls and model body bytes at the Minecraft connection boundary. Unauthorized management, out-of-tracking pulls and cancellation probes send explicit protocol requests from real peers. Scenario assertions cover these stages:
 
@@ -44,9 +50,11 @@ The launcher stops the child JVMs and Xvfb and removes the isolated instance on 
 
 The historical-peer variant checks that ViewerA can join and track the publisher without receiving any model payload for either generation. The standalone ViewerB still fetches and binds the custom publication and the moderator's forced directory model. Generated historical model folders and config/world sentinels in the standalone instances are ignored and remain byte-identical. The co-installation variant boots Fabric's server launcher with both packaged JARs and requires Loader's incompatibility error before standalone configuration exists.
 
-The action variant checks Vanilla mode and reads the elapsed offset consumed by the production animation predicate. Two observers seek a running one-shot animation, clear it when the owner presses forward, and skip a second animation that ended while they were in another dimension. The generated model exercises a model function, MoLang assignments and loops, controller transitions and callbacks, a timeline, particles, a synchronized model callback, an authored radio option that assigns a scoped string, and a custom sound copied from the verified local Minecraft asset cache. The observers report evaluated variables, sound scheduling, model scales, and the bound render states of a minecart and an arrow through dismount, projectile owner changes, and withdrawal. The model menu exposes All Models and omits the Auth Models filter. Its root holds two same-named cards from different catalogs, and the real buttons exercise source-specific selection and favorite migration.
+The action variant checks Vanilla mode and reads the elapsed offset consumed by the production animation predicate. Two observers seek a running one-shot animation, clear it when the owner presses forward, and skip a second animation that ended while they were in another dimension. The generated model exercises a model function, MoLang assignments and loops, controller transitions and callbacks, a timeline, particles, a synchronized model callback, an authored radio option that assigns a scoped string, and a custom sound copied from the verified local Minecraft asset cache. The observers report evaluated variables, sound scheduling, model scales, and the bound render states of a minecart and an arrow through dismount, projectile owner changes, and withdrawal. The model menu exposes All Models and omits the Auth Models filter. Its root holds two same-named cards from different catalogs, and the real buttons exercise source-specific selection and favorite migration. The HUD scenario drives the editor widgets, checks edge clamping, and verifies save and cancel across a client restart.
 
 The opt-in model variant copies the single specified model under a generic filename inside the temporary publisher game directory. It uses the first texture reported by the installed client, requires both observers to fetch and bind the runtime appearance, and checks that both release it on withdrawal. The run directory contains the input copy and model diagnostics.
+
+The pressure scenario limits the real TCP fixture to six clients. Four explicit publishers alternate independent and shared packages. The two observers return from another dimension, render each expected model, and reuse committed cache entries after warm approach and a client restart. Each cycle withdraws every publication and checks server file retirement. `--wan` requires `tc` and its `netem` qdisc. It applies seeded delay and loss only to the fresh loopback namespace. The Gradle scheduler pressure test uses a controlled tick clock, production disk workers and simulated peers at the configured bandwidth minimum and pull caps.
 
 The restart variant changes all seven settings through a real OP client, verifies an active custom publication, and completes the Fabric GameTest to shut down normally. New JVMs reopen the same world and reconnect. They verify the persisted limits and stable world identity, an empty operator listing, and zero body bytes for the former publication. This variant saves reports from both boots.
 
@@ -64,11 +72,11 @@ sample numbers and measurements.
 
 ```sh
 python3 -B scripts/showcase-multiplayer/benchmark.py \
-  --baseline /absolute/path/openysm-showcase-fabric-1.1.0+mc26.2.jar \
-  --candidate build/libs/openysm-showcase-fabric-1.2.0-dev.1+mc26.2.jar \
+  --baseline /absolute/path/openysm-showcase-fabric-1.2.0-dev.1+mc26.2.jar \
+  --candidate build/libs/openysm-showcase-fabric-1.2.0-dev.2+mc26.2.jar \
   --cache /absolute/path/cache
 ```
 
-The baseline JAR must match the archived 1.0.0 or 1.1.0 SHA-256. See `--help` for `--dep`
+The baseline JAR must match the archived 1.0.0, 1.1.0 or 1.2.0-dev.1 SHA-256. See `--help` for `--dep`
 when the runtime libraries are in a different cache and `--output` for a custom
 result path.
