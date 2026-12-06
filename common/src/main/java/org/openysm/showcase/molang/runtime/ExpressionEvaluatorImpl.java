@@ -1,0 +1,611 @@
+package org.openysm.showcase.molang.runtime;
+
+import org.openysm.showcase.client.animation.molang.struct.RoamingStruct;
+import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
+import org.openysm.showcase.molang.parser.ast.*;
+import org.openysm.showcase.molang.runtime.binding.ValueConversions;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.Iterator;
+import java.util.List;
+import java.util.function.Supplier;
+
+public final class ExpressionEvaluatorImpl<TEntity> implements ExpressionEvaluator<TEntity>, ExpressionVisitor<Object> {
+
+    private static final Double DOUBLE_ZERO = 0.0d;
+    private static final Float FLOAT_ZERO = 0.0f;
+
+    private static final Evaluator[] BINARY_EVALUATORS = {
+            (evaluator, a, b) -> {
+                if (!ValueConversions.asBoolean(evaluator.visitBounded(a))) return Boolean.FALSE;
+                return ValueConversions.asBoolean(evaluator.visitBounded(b)) ? Boolean.TRUE : Boolean.FALSE;
+            },
+            (evaluator, a, b) -> {
+                if (ValueConversions.asBoolean(evaluator.visitBounded(a))) return Boolean.TRUE;
+                return ValueConversions.asBoolean(evaluator.visitBounded(b)) ? Boolean.TRUE : Boolean.FALSE;
+            },
+            (evaluator, a, b) -> {
+                float av = ValueConversions.asFloat(evaluator.visitBounded(a));
+                float bv = ValueConversions.asFloat(evaluator.visitBounded(b));
+                return av < bv ? Boolean.TRUE : Boolean.FALSE;
+            },
+            (evaluator, a, b) -> {
+                float av = ValueConversions.asFloat(evaluator.visitBounded(a));
+                float bv = ValueConversions.asFloat(evaluator.visitBounded(b));
+                return av <= bv ? Boolean.TRUE : Boolean.FALSE;
+            },
+            (evaluator, a, b) -> {
+                float av = ValueConversions.asFloat(evaluator.visitBounded(a));
+                float bv = ValueConversions.asFloat(evaluator.visitBounded(b));
+                return av > bv ? Boolean.TRUE : Boolean.FALSE;
+            },
+            (evaluator, a, b) -> {
+                float av = ValueConversions.asFloat(evaluator.visitBounded(a));
+                float bv = ValueConversions.asFloat(evaluator.visitBounded(b));
+                return av >= bv ? Boolean.TRUE : Boolean.FALSE;
+            },
+            (evaluator, a, b) -> {
+                final Object aVal = evaluator.visitBounded(a);
+                final Object bVal = evaluator.visitBounded(b);
+                return ValueConversions.asFloat(aVal) + ValueConversions.asFloat(bVal);
+            },
+            (evaluator, a, b) -> {
+                float av = ValueConversions.asFloat(evaluator.visitBounded(a));
+                float bv = ValueConversions.asFloat(evaluator.visitBounded(b));
+                return av - bv;
+            },
+            (evaluator, a, b) -> {
+                float av = ValueConversions.asFloat(evaluator.visitBounded(a));
+                float bv = ValueConversions.asFloat(evaluator.visitBounded(b));
+                return av * bv;
+            },
+            // molang 里除零结果为 0
+            (evaluator, a, b) -> {
+                float dividend = ValueConversions.asFloat(evaluator.visitBounded(a));
+                float divisor = ValueConversions.asFloat(evaluator.visitBounded(b));
+                if (divisor == 0.0f) return FLOAT_ZERO;
+                return dividend / divisor;
+            },
+            (evaluator, a, b) -> { // arrow
+                Object val = evaluator.visitBounded(a);
+                if (val == null) {
+                    return null;
+                }
+                ExpressionEvaluatorImpl child = evaluator.createChild(val);
+                Object res = child.visitBounded(b);
+                evaluator.returnValue = child.returnValue;
+                return res;
+            },
+            (evaluator, a, b) -> { // null coalesce
+                Object val = evaluator.visitBounded(a);
+                if (val == null) {
+                    return evaluator.visitBounded(b);
+                } else {
+                    return val;
+                }
+            },
+            (evaluator, a, b) -> { // assignation
+                Object val = evaluator.visitBounded(b);
+                if (a instanceof AssignableVariableExpression) {
+                    AssignableVariable var = ((AssignableVariableExpression) a).target();
+                    if (val instanceof Struct struct) {
+                        if (evaluator.restricted()) {
+                            if (struct instanceof HashMapStruct map) {
+                                evaluator.spend(map.size());
+                            } else if (struct instanceof Int2FloatOpenHashMapStruct numeric) {
+                                evaluator.spend(numeric.size());
+                            } else {
+                                evaluator.spend(64);
+                            }
+                        }
+                        val = struct.copy();
+                    }
+                    var.assign(evaluator, val);
+                } else if (a instanceof StructAccessExpression exp) {
+                    if (val instanceof Struct) {
+                        // 不允许结构体嵌套
+                        return val;
+                    }
+                    Object value = evaluator.visitBounded(exp.left());
+                    if (value instanceof Struct struct) {
+                        if (!evaluator.restricted()) {
+                            struct.putProperty(exp.path(), val);
+                        } else if (struct instanceof HashMapStruct map) {
+                            map.putPublishedProperty(exp.path(), val);
+                        } else if (struct instanceof Int2FloatOpenHashMapStruct numeric) {
+                            numeric.putPublishedProperty(exp.path(), val);
+                        } else if (!(struct instanceof RoamingStruct)) {
+                            struct.putProperty(exp.path(), val);
+                        }
+                    } else if (exp.left() instanceof AssignableVariableExpression) {
+                        AssignableVariable variable = ((AssignableVariableExpression) exp.left()).target();
+                        Struct struct = new HashMapStruct();
+                        struct.putProperty(exp.path(), val);
+                        variable.assign(evaluator, struct);
+                    }
+                }
+                // TODO: (else case) This isn't fail-fast, we can only assign to access expressions
+                return val;
+            },
+            (evaluator, a, b) -> { // conditional
+                Object condition = evaluator.visitBounded(a);
+                if (ValueConversions.asBoolean(condition)) {
+                    return evaluator.visitBounded(b);
+                }
+                return null;
+            }, (evaluator, a, b) -> {
+                Object left = evaluator.visitBounded(a);
+                Object right = evaluator.visitBounded(b);
+                if (left == right)
+                    return true;
+                if (left instanceof Number || right instanceof Number)
+                    return ValueConversions.asFloat(right) == ValueConversions.asFloat(left);
+                if (left == null || right == null)
+                    return false;
+                if (left instanceof StringExpression)
+                    return left.equals(right);
+                if (right instanceof StringExpression)
+                    return right.equals(left);
+                return false;
+            }, //eq
+            (evaluator, a, b) -> {
+                Object left = evaluator.visitBounded(a);
+                Object right = evaluator.visitBounded(b);
+                if (left == right)
+                    return false;
+                if (left instanceof Number || right instanceof Number)
+                    return ValueConversions.asFloat(right) != ValueConversions.asFloat(left);
+                if (left == null || right == null)
+                    return true;
+                if (left instanceof StringExpression)
+                    return !left.equals(right);
+                if (right instanceof StringExpression)
+                    return !right.equals(left);
+                return false;
+            }
+    };
+
+    private final TEntity entity;
+    private PublishedExecution published;
+
+    private @Nullable Object returnValue;
+
+    @Nullable
+    private StatementExpression.Op op;
+
+    private int cnt = 0;
+
+    private int working = 0;
+
+    public ExpressionEvaluatorImpl(@Nullable TEntity tentity) {
+        this.entity = tentity;
+    }
+
+    /** Establishes trust provenance at the parsed-value boundary, including deferred entry points. */
+    public <T> T evaluatePublished(Supplier<T> evaluation, T fallback) {
+        if (this.published != null) {
+            this.published.spend(1);
+            return evaluation.get();
+        }
+        this.published = new PublishedExecution(this.entity);
+        boolean alreadyPublished = PublishedExecution.active();
+        if (!alreadyPublished) PublishedExecution.enterPublished();
+        try (var ignored = StringPool.limitPublished()) {
+            this.published.spend(1);
+            return evaluation.get();
+        } catch (RuntimeException failure) {
+            return fallback;
+        } finally {
+            this.published = null;
+            if (!alreadyPublished) PublishedExecution.exitPublished();
+        }
+    }
+
+    @Override
+    public boolean restricted() {
+        return this.published != null;
+    }
+
+    @Override
+    public boolean isPublishedRoot() {
+        return this.published != null && this.published.isRoot(this.entity);
+    }
+
+    @Override
+    public void spend(int operations) {
+        if (this.published != null) this.published.spend(operations);
+    }
+
+    @Override
+    public int claimEffect(PublishedExecution.Effect effect, int requested) {
+        return this.published == null ? requested : this.published.claim(effect, requested);
+    }
+
+    private Object visitBounded(Expression expression) {
+        if (this.published == null) return expression.visit(this);
+        this.published.enter();
+        try {
+            return expression.visit(this);
+        } finally {
+            this.published.exit();
+        }
+    }
+
+    @Override
+    public TEntity entity() {
+        return this.entity;
+    }
+
+    @Override
+    @Nullable
+    public Object eval(@NotNull Expression expression) {
+        try {
+            return visitBounded(expression);
+        } finally {
+            this.returnValue = null;
+            this.op = null;
+        }
+    }
+
+    @Override
+    public float evalAsFloat(@NotNull Expression expression) {
+        try {
+            return evalFloat(expression);
+        } finally {
+            this.returnValue = null;
+            this.op = null;
+        }
+    }
+
+    @Override
+    public boolean evalAsBoolean(@NotNull Expression expression) {
+        try {
+            return evalBool(expression);
+        } finally {
+            this.returnValue = null;
+            this.op = null;
+        }
+    }
+
+    // 算术子树原生递归，跳过中间 Float 装箱；遇到不能在 primitive 域处理的节点回退到 visit
+    private float evalFloat(@NotNull Expression expr) {
+        if (this.published == null) return evalFloatNode(expr);
+        this.published.enter();
+        try {
+            return evalFloatNode(expr);
+        } finally {
+            this.published.exit();
+        }
+    }
+
+    private float evalFloatNode(Expression expr) {
+        if (expr instanceof FloatExpression fe) {
+            return fe.value();
+        }
+        if (expr instanceof BinaryExpression be) {
+            switch (be.op()) {
+                case ADD: return evalFloat(be.left()) + evalFloat(be.right());
+                case SUB: return evalFloat(be.left()) - evalFloat(be.right());
+                case MUL: return evalFloat(be.left()) * evalFloat(be.right());
+                case DIV: {
+                    float d = evalFloat(be.right());
+                    if (d == 0.0f) return 0.0f;
+                    return evalFloat(be.left()) / d;
+                }
+                case LT:  return evalFloat(be.left()) <  evalFloat(be.right()) ? 1.0f : 0.0f;
+                case LTE: return evalFloat(be.left()) <= evalFloat(be.right()) ? 1.0f : 0.0f;
+                case GT:  return evalFloat(be.left()) >  evalFloat(be.right()) ? 1.0f : 0.0f;
+                case GTE: return evalFloat(be.left()) >= evalFloat(be.right()) ? 1.0f : 0.0f;
+                case AND: return (evalBool(be.left()) && evalBool(be.right())) ? 1.0f : 0.0f;
+                case OR:  return (evalBool(be.left()) || evalBool(be.right())) ? 1.0f : 0.0f;
+                default: break;
+            }
+        }
+        if (expr instanceof UnaryExpression ue) {
+            switch (ue.op()) {
+                case ARITHMETICAL_NEGATION: return -evalFloat(ue.expression());
+                case PLUS: return evalFloat(ue.expression());
+                case LOGICAL_NEGATION: return evalBool(ue.expression()) ? 0.0f : 1.0f;
+                case RETURN: return evalFloat(ue.expression());
+                default: break;
+            }
+        }
+        if (expr instanceof TernaryConditionalExpression te) {
+            return evalBool(te.condition())
+                    ? evalFloat(te.trueExpression())
+                    : evalFloat(te.falseExpression());
+        }
+        return ValueConversions.asFloat(visitBounded(expr));
+    }
+
+    private boolean evalBool(@NotNull Expression expr) {
+        if (this.published == null) return evalBoolNode(expr);
+        this.published.enter();
+        try {
+            return evalBoolNode(expr);
+        } finally {
+            this.published.exit();
+        }
+    }
+
+    private boolean evalBoolNode(Expression expr) {
+        if (expr instanceof FloatExpression fe) {
+            return fe.value() != 0.0f;
+        }
+        if (expr instanceof BinaryExpression be) {
+            switch (be.op()) {
+                case AND: return evalBool(be.left()) && evalBool(be.right());
+                case OR:  return evalBool(be.left()) || evalBool(be.right());
+                case LT:  return evalFloat(be.left()) <  evalFloat(be.right());
+                case LTE: return evalFloat(be.left()) <= evalFloat(be.right());
+                case GT:  return evalFloat(be.left()) >  evalFloat(be.right());
+                case GTE: return evalFloat(be.left()) >= evalFloat(be.right());
+                case ADD: return (evalFloat(be.left()) + evalFloat(be.right())) != 0.0f;
+                case SUB: return (evalFloat(be.left()) - evalFloat(be.right())) != 0.0f;
+                case MUL: {
+                    float l = evalFloat(be.left());
+                    if (l == 0.0f) return false;
+                    return evalFloat(be.right()) != 0.0f;
+                }
+                case DIV: {
+                    float r = evalFloat(be.right());
+                    if (r == 0.0f) return false;
+                    return (evalFloat(be.left()) / r) != 0.0f;
+                }
+                default: break;
+            }
+        }
+        if (expr instanceof UnaryExpression ue) {
+            switch (ue.op()) {
+                case LOGICAL_NEGATION: return !evalBool(ue.expression());
+                case ARITHMETICAL_NEGATION: return evalBool(ue.expression());
+                case PLUS: return evalBool(ue.expression());
+                case RETURN: return evalBool(ue.expression());
+                default: break;
+            }
+        }
+        if (expr instanceof TernaryConditionalExpression te) {
+            return evalBool(te.condition())
+                    ? evalBool(te.trueExpression())
+                    : evalBool(te.falseExpression());
+        }
+        return ValueConversions.asBoolean(visitBounded(expr));
+    }
+
+    @Override
+    @Nullable
+    public Object evalAll(@NotNull Iterable<Expression> iterable, boolean z) {
+        if (z) {
+            this.working++;
+        }
+        Object objValueOf = DOUBLE_ZERO;
+        try {
+            if (iterable instanceof List<Expression> list) {
+                final int size = list.size();
+                for (int i = 0; i < size; i++) {
+                    objValueOf = visitBounded(list.get(i));
+                    Object obj = popReturnValue();
+                    if (obj != null) {
+                        objValueOf = obj;
+                        break;
+                    }
+                }
+            } else {
+                for (Expression expression : iterable) {
+                    objValueOf = visitBounded(expression);
+                    Object obj = popReturnValue();
+                    if (obj != null) {
+                        objValueOf = obj;
+                        break;
+                    }
+                }
+            }
+            return objValueOf;
+        } finally {
+            this.returnValue = null;
+            this.op = null;
+            if (z) {
+                this.working--;
+            }
+        }
+    }
+
+    @NotNull
+    public <TNewEntity> ExpressionEvaluatorImpl<TNewEntity> createChild(@Nullable TNewEntity tnewentity) {
+        ExpressionEvaluatorImpl<TNewEntity> child = new ExpressionEvaluatorImpl<>(tnewentity);
+        child.published = this.published;
+        return child;
+    }
+
+    @Nullable
+    private Object popReturnValue() {
+        Object obj = this.returnValue;
+        if (this.working == 0) {
+            this.returnValue = null;
+        }
+        return obj;
+    }
+
+    @Override
+    @Nullable
+    public Object visitCall(@NotNull CallExpression expression) {
+        return expression.function().evaluate(this, expression.arguments());
+    }
+
+    @Override
+    public Object visitFloat(@NotNull FloatExpression floatExpression) {
+        return floatExpression.boxed();
+    }
+
+    @Override
+    public Object visitExecutionScope(@NotNull ExecutionScopeExpression executionScope) {
+        Object objMo2074xaffeef43 = null;
+        final List<Expression> expressions = executionScope.expressions();
+        final int size = expressions.size();
+        for (int i = 0; i < size; i++) {
+            objMo2074xaffeef43 = visitBounded(expressions.get(i));
+            Object obj = popReturnValue();
+            if (obj != null) {
+                return obj;
+            }
+            if (this.cnt > 0 && this.op != null) {
+                return null;
+            }
+        }
+        return objMo2074xaffeef43;
+    }
+
+    private boolean buildExecutionScope(@NotNull ExecutionScopeExpression executionScope) {
+        // Count every round even when the scope is empty.
+        spend(1);
+        this.cnt++;
+        try {
+            final List<Expression> expressions = executionScope.expressions();
+            final int size = expressions.size();
+            for (int i = 0; i < size; i++) {
+                visitBounded(expressions.get(i));
+                if (popReturnValue() != null) {
+                    return true;
+                }
+                StatementExpression.Op op = this.op;
+                this.op = null;
+                if (op == StatementExpression.Op.CONTINUE) {
+                    break;
+                }
+                if (op == StatementExpression.Op.BREAK) {
+                    if (!restricted()) this.cnt--;
+                    return true;
+                }
+            }
+            if (!restricted()) this.cnt--;
+            return false;
+        } finally {
+            this.cnt--;
+        }
+    }
+
+    public void loopFunciton(@NotNull ExecutionScopeExpression executionScope, int n) {
+        for (int i = 0; i < n && !buildExecutionScope(executionScope); i++) {
+        }
+    }
+
+    public void forEachFunction(@NotNull ExecutionScopeExpression executionScope, AssignableVariable variableAccess, Iterable<?> iterable) {
+        Iterator<?> it = iterable.iterator();
+        while (it.hasNext()) {
+            variableAccess.assign(this, it.next());
+            if (buildExecutionScope(executionScope)) {
+                return;
+            }
+        }
+    }
+
+    @Override
+    public Object visitIdentifier(@NotNull IdentifierExpression identifierExpression) {
+        throw new RuntimeException("Unknown identifier type");
+    }
+
+    @Override
+    public Object visitVariable(@NotNull VariableExpression expression) {
+        return expression.target().evaluate(this);
+    }
+
+    @Override
+    public Object visitAssignableVariable(@NotNull AssignableVariableExpression expression) {
+        return expression.target().evaluate(this);
+    }
+
+    @Override
+    public Object visitStruct(@NotNull StructAccessExpression expression) {
+        Object value = visitBounded(expression.left());
+        if (value instanceof Struct) {
+            return ((Struct) value).getProperty(expression.path());
+        } else {
+            return null;
+        }
+    }
+
+    @Override
+    public Object visitBinary(@NotNull BinaryExpression expression) {
+        return BINARY_EVALUATORS[expression.op().index()].eval(
+                this,
+                expression.left(),
+                expression.right()
+        );
+    }
+
+    @Override
+    public Object visitBinaryOperation(BinaryOperationExpression expression) {
+        Object objMo2074xaffeef43 = visitBounded(expression.getLeft());
+        Object objMo2074xaffeef432 = visitBounded(expression.getRight());
+        if (objMo2074xaffeef432 instanceof Number) {
+            int iIntValue = ((Number) objMo2074xaffeef432).intValue();
+            if (iIntValue < 0) {
+                iIntValue = 0;
+            }
+            if (objMo2074xaffeef43 instanceof List list) {
+                if (list.size() > iIntValue) {
+                    return list.get(iIntValue);
+                }
+                return null;
+            }
+            return null;
+        }
+        return null;
+    }
+
+    @Override
+    public Object visitUnary(@NotNull UnaryExpression expression) {
+        Object value = visitBounded(expression.expression());
+        switch (expression.op()) {
+            case LOGICAL_NEGATION:
+                return ValueConversions.asBoolean(value) ? Boolean.FALSE : Boolean.TRUE;
+            case ARITHMETICAL_NEGATION:
+                return -ValueConversions.asFloat(value);
+            case RETURN: {
+                this.returnValue = value;
+                return DOUBLE_ZERO;
+            }
+            default:
+                throw new IllegalStateException("Unknown operation");
+        }
+    }
+
+    @Override
+    public Object visitStatement(@NotNull StatementExpression expression) {
+        switch (expression.op()) {
+            case BREAK: {
+                this.op = StatementExpression.Op.BREAK;
+                break;
+            }
+            case CONTINUE: {
+                this.op = StatementExpression.Op.CONTINUE;
+                break;
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public Object visitString(@NotNull StringExpression expression) {
+        return expression;
+    }
+
+    @Override
+    public Object visitTernaryConditional(@NotNull TernaryConditionalExpression expression) {
+        Object obj = visitBounded(expression.condition());
+        obj = ValueConversions.asBoolean(obj)
+                ? visitBounded(expression.trueExpression())
+                : visitBounded(expression.falseExpression());
+        return obj;
+    }
+
+    @Override
+    public Object visit(@NotNull Expression expression) {
+        throw new UnsupportedOperationException("Unsupported expression type: " + expression);
+    }
+
+    private interface Evaluator<TEntity> {
+        Object eval(ExpressionEvaluatorImpl<TEntity> evaluator, Expression a, Expression b);
+    }
+}

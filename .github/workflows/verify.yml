@@ -1,0 +1,64 @@
+name: Cross-platform OpenYSM build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Install pinned Zig
+        shell: bash
+        run: |
+          curl -fLsS --retry 3 -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz
+          printf '02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239  %s\n' "$RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/zig-x86_64-linux-0.15.2" >> "$GITHUB_PATH"
+      - name: Compile and verify the universal jar
+        run: |
+          bash scripts/build-native.sh all
+          ./gradlew build verifyNativeJar nativeSmokeTest --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openysm-showcase-fabric-26.2
+          path: build/libs/openysm-showcase-fabric-*.jar
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-resources
+          path: build/native-resources/
+          if-no-files-found: error
+
+  native-smoke:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04-arm, macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-resources
+          path: build/native-resources/
+      - name: Load the packaged native library and verify vertices on this host
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cmd.exe /c gradlew.bat nativeSmokeTest fallbackSmokeTest --no-daemon
+          else
+            ./gradlew nativeSmokeTest fallbackSmokeTest --no-daemon
+          fi

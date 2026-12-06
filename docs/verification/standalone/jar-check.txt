@@ -1,0 +1,9 @@
+SHA-256 733027033420af1e5a02edc01ceb00a9f0dcb36c621b0b068c10bef9d72437c8
+ZIP integrity verified.
+1253 top-level classes; no overlap with the historical JAR.
+Retired raw model upload classes absent.
+natives/openysm_showcase/linux-arm64/libopenysm-showcase-core.so
+natives/openysm_showcase/linux-x64/libopenysm-showcase-core.so
+natives/openysm_showcase/macos-arm64/libopenysm-showcase-core.dylib
+natives/openysm_showcase/macos-x64/libopenysm-showcase-core.dylib
+natives/openysm_showcase/windows-x64/openysm-showcase-core.dll

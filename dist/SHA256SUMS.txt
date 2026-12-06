@@ -1,0 +1,8 @@
+5b515304459060c436ae23fc3ea4da0a9999cdd83f9d7117a6ffbb2caceb7e09  dist/openysm-fabric-2.6.6.6+mc26.2.showcase.1.jar
+a14db6a73771731e635af123fb630741e45a5968c46a81bb306065446e2e33f9  dist/openysm-fabric-2.6.6.6+mc26.2.showcase.1-source.zip
+1c88016cf4293f64715e0415ed2deca4cc48559a56996bad55347353c4e19005  dist/openysm-fabric-2.6.6.6+mc26.2.showcase.2.jar
+eb1a6bbd73597c4b567ec46195688430b3c5191d32a56c8d538392bcea32b3e5  dist/openysm-fabric-2.6.6.6+mc26.2.showcase.2-source.zip
+733027033420af1e5a02edc01ceb00a9f0dcb36c621b0b068c10bef9d72437c8  dist/openysm-showcase-fabric-1.0.0+mc26.2.jar
+0062f1efc1a8edb3dbb50d2303aad438d74502d6420a1dcac46f8727502c9eef  dist/openysm-showcase-fabric-1.0.0+mc26.2-source.zip
+1d1f2d475bcfdf3d8263dab59853690bb020098d21a96fa506c3821f5838c8b7  dist/openysm-showcase-fabric-1.1.0+mc26.2.jar
+129853911f06c091032bd44ff0ef15ee3dd4113c153202f106393be00fd57cc4  dist/openysm-showcase-fabric-1.1.0+mc26.2-source.zip

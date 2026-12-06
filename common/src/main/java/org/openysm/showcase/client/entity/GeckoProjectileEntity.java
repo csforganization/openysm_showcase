@@ -1,0 +1,104 @@
+package org.openysm.showcase.client.entity;
+
+import org.openysm.showcase.client.upload.UploadManager;
+import org.openysm.showcase.geckolib3.geo.render.built.GeoModel;
+import org.openysm.showcase.geckolib3.core.builder.AnimationController;
+import org.openysm.showcase.geckolib3.core.builder.Animation;
+import org.openysm.showcase.client.upload.IResourceLocatable;
+import org.openysm.showcase.client.model.ModelAssembly;
+import org.openysm.showcase.client.model.ProjectileModelBundle;
+import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.projectile.Projectile;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+public class GeckoProjectileEntity extends AttachedGeoEntity<Projectile> {
+
+    private ProjectileModelBundle projectileModelContext;
+
+    public GeckoProjectileEntity(Projectile projectile) {
+        super(projectile);
+    }
+
+    @Override
+    public void registerAnimationControllers() {
+        if (this.projectileModelContext != null) {
+            this.projectileModelContext.getControllerInitializer().accept(this);
+        }
+    }
+
+    @Override
+    @Nullable
+    public GeoEntity.ModelWrapper buildRenderShape(ModelAssembly modelAssembly, boolean isDefault) {
+        ProjectileModelBundle modelBundle;
+        if (!isDefault && (modelBundle = modelAssembly.getProjectileModels().get(this.entity.getType().builtInRegistryHolder().key().identifier())) != null) {
+            return new ProjectileModelWrapper(modelAssembly, false, modelBundle);
+        }
+        return null;
+    }
+
+    @Override
+    public void onModelLoaded(ModelAssembly modelAssembly) {
+        super.onModelLoaded(modelAssembly);
+        this.projectileModelContext = modelAssembly.getProjectileModels().get(this.entity.getType().builtInRegistryHolder().key().identifier());
+    }
+
+    @Override
+    public void clearModel() {
+        super.clearModel();
+        this.projectileModelContext = null;
+    }
+
+    @Override
+    public GeoModel getAnimationProcessor() {
+        return this.projectileModelContext.getModel();
+    }
+
+    @Override
+    @NotNull
+    public Identifier getTextureLocation() {
+        return ((ProjectileModelWrapper) getRenderShape()).textureLocatable.getResourceLocation().orElseGet(MissingTextureAtlasSprite::getLocation);
+    }
+
+    @Override
+    public Animation getAnimation(String str) {
+        return this.projectileModelContext.getAnimations().get(str);
+    }
+
+    @Override
+    @Nullable
+    public AnimationController getAnimationEntries(String str) {
+        return this.projectileModelContext.getAnimationControllers().get(str);
+    }
+
+    @Override
+    public boolean isModelReady() {
+        return super.isModelReady() && this.projectileModelContext != null && getRenderShape().isValid();
+    }
+
+    @Override
+    public float getHeightScale() {
+        return 0.7f;
+    }
+
+    @Override
+    public float getWidthScale() {
+        return 0.7f;
+    }
+
+    private static class ProjectileModelWrapper extends ModelWrapper {
+
+        private final IResourceLocatable textureLocatable;
+
+        public ProjectileModelWrapper(ModelAssembly modelAssembly, boolean isDefault, ProjectileModelBundle modelBundle) {
+            super(modelAssembly, isDefault);
+            this.textureLocatable = UploadManager.getOrCreateLocatable(modelBundle.getTexture(), true);
+        }
+
+        @Override
+        public boolean isValid() {
+            return this.textureLocatable.getResourceLocation().isPresent();
+        }
+    }
+}

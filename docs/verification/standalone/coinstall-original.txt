@@ -1,0 +1,4 @@
+[01:08:32] [main/INFO]: Immediate reason: [NEG_HARD_DEP openysm_showcase 1.0.0+mc26.2 {breaks yes_steve_model @ [*]}, ROOT_FORCELOAD_SINGLE openysm_showcase 1.0.0+mc26.2, ROOT_FORCELOAD_SINGLE yes_steve_model 2.6.6.6+mc26.2]
+[01:08:32] [main/INFO]: Reason: [NEG_HARD_DEP openysm_showcase 1.0.0+mc26.2 {breaks yes_steve_model @ [*]}]
+[01:08:32] [main/ERROR]: Incompatible mods found!
+net.fabricmc.loader.impl.FormattedException: Some of your mods are incompatible with the game or each other!

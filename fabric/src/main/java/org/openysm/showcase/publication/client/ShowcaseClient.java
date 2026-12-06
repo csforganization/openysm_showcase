@@ -1,0 +1,797 @@
+package org.openysm.showcase.publication.client;
+
+import org.openysm.showcase.client.ClientModelCatalog;
+import org.openysm.showcase.client.ClientModelManager;
+import org.openysm.showcase.client.model.ModelAssembly;
+import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.publication.LookProtocol.*;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.fabricmc.fabric.api.networking.v1.PacketSender;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.client.multiplayer.resolver.ServerAddress;
+import net.minecraft.world.entity.player.Player;
+
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.openysm.showcase.publication.LookProtocol.*;
+
+/** Main-thread state for one play connection. Workers never read this state or send packets. */
+public final class ShowcaseClient {
+    private static final int MAX_REFERENCES = 1024;
+    private static final int INITIAL_VIEW_TICKS = 2;
+    private static final int VIEW_GRACE = 40;
+    private static final int ASSEMBLY_GRACE = 100;
+    private static final int SELECT_RETRY_TICKS = 30;
+    private static final int SELECT_ATTEMPTS = 5;
+    private static final ShowcaseClientTransfers TRANSFERS = new ShowcaseClientTransfers();
+    private static Session current;
+    private static long clock;
+
+    private ShowcaseClient() {}
+
+    public static void register() {
+        ClientPlayNetworking.registerGlobalReceiver(ToClient.TYPE, (packet, context) -> {
+            Session session = current;
+            if (session != null && session.sender == context.responseSender() && session.live()) {
+                session.receive(packet.message());
+            }
+        });
+        ClientPlayConnectionEvents.JOIN.register((listener, sender, client) -> client.execute(() -> {
+            if (listener != client.getConnection()) return;
+            close();
+            current = new Session(listener, sender, client);
+            if (current.remote) {
+                current.hello();
+                ShowcaseModels.loadLocalCatalog();
+            }
+        }));
+        ClientPlayConnectionEvents.DISCONNECT.register((listener, client) -> client.execute(() -> {
+            if (current != null && current.listener == listener) close();
+        }));
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            clock++;
+            if (current != null && !current.live()) close();
+            TRANSFERS.reap();
+            if (current != null) current.tick();
+            TRANSFERS.pruneCache(clock);
+        });
+    }
+
+    private static void close() {
+        Session previous = current;
+        current = null;
+        if (previous != null) {
+            previous.clearRemote();
+            TRANSFERS.reset();
+        }
+    }
+
+    public static boolean negotiatedChannel() {
+        Minecraft client = Minecraft.getInstance();
+        return !client.isLocalServer() && client.getConnection() != null && ClientPlayNetworking.canSend(ToServer.TYPE);
+    }
+
+    public static Mode mode() { return current == null ? Mode.LOCAL : current.mode; }
+    public static boolean available() { return policy() != null; }
+    public static boolean isLocalVanilla() {
+        if (current == null) return false;
+        if (current.forced()) return current.own.kind() == Kind.FORCED_VANILLA;
+        return current.mode == Mode.VANILLA;
+    }
+    public static boolean isServerForced() { return current != null && current.forced(); }
+    public static boolean isLocalOverride() {
+        return current != null && current.remote && (current.policy != null || current.localOverride || isLocalVanilla());
+    }
+    /** Called after the local catalog restores the remembered local source. */
+    public static void markLocalOverride() {
+        if (current != null && current.remote && current.mode == Mode.LOCAL && !current.forced()) current.localOverride = true;
+    }
+    public static Policy policy() { return current == null ? null : current.policy; }
+    public static ManagerPage manager() { return current == null ? null : current.manager; }
+    public static String status() {
+        if (current == null) return "unavailable";
+        String selection = selectionStatus(current);
+        if (!selection.isEmpty()) return selection;
+        return current.policy == null ? "unavailable" : current.pullStatus;
+    }
+
+    /** The model picker reports only the owner's selection, never another player's download. */
+    public static String publicationStatus() {
+        return current == null || current.mode != Mode.PUBLIC ? "" : selectionStatus(current);
+    }
+
+    private static String selectionStatus(Session session) {
+        if (!session.status.isEmpty()) return session.status;
+        return session.pendingSelect != null ? "waiting" : "";
+    }
+
+    public static void setMode(Mode next) {
+        if (current != null && next != null) current.setMode(next);
+    }
+
+    public static boolean select(String modelId, String texture) {
+        return current != null && current.select(modelId, texture);
+    }
+
+    public static boolean texture(String modelId, String value) {
+        return current != null && current.texture(modelId, value);
+    }
+
+    public static long manage(int page) {
+        Session session = current;
+        if (session == null || session.policy == null || page < 0) return 0;
+        long requestId = session.beginManagerRequest();
+        return session.sendManagerRequest(requestId, new Manager(requestId, page));
+    }
+
+    public static long changeLimits(int page, Limits limits) {
+        Session session = current;
+        if (session == null || session.policy == null || page < 0 || limits == null || !limits.valid()) return 0;
+        long requestId = session.beginManagerRequest();
+        return session.sendManagerRequest(requestId, new ChangeLimits(requestId, page, limits));
+    }
+
+    public static long revoke(int page, UUID owner, long revision) {
+        Session session = current;
+        if (session == null || session.policy == null || page < 0 || owner == null || revision < 0) return 0;
+        long requestId = session.beginManagerRequest();
+        return session.sendManagerRequest(requestId, new Revoke(requestId, page, owner, revision));
+    }
+
+    /** Stop accepting a response for a UI request that has already timed out. */
+    public static void abandonManagerRequest(long requestId) {
+        if (requestId > 0 && current != null && current.outstandingManagerRequestId == requestId) {
+            current.outstandingManagerRequestId = 0;
+        }
+    }
+
+    public static Appearance appearance(UUID owner) {
+        Session session = current;
+        if (session == null || !session.live() || session.level != session.client.level) return null;
+        if (owner.equals(session.self)) {
+            Appearance own = session.own;
+            if (session.forced()) return own;
+            return session.mode != Mode.PUBLIC || session.preview || own == null || own.intent() != session.intent ? null : own;
+        }
+        Ref ref = session.references.get(owner);
+        return ref == null ? null : ref.appearance;
+    }
+
+    /** Called only by the main world render path when a player would actually be drawn. */
+    public static void observe(Player player) {
+        Session session = current;
+        if (session == null || !session.live() || session.level != session.client.level || player.level() != session.level) return;
+        Ref ref = session.references.get(player.getUUID());
+        if (ref == null || player.isRemoved() || !canSee(session.client, player)) return;
+        if (ref.entity != null && ref.entity != player) return;
+        ref.entity = player;
+        ref.seen = clock;
+        ref.distance = session.client.player == null ? 0 : session.client.player.distanceToSqr(player);
+    }
+
+    private static boolean canSee(Minecraft client, Player player) {
+        return client.player != null && (!player.isInvisibleTo(client.player) || client.shouldEntityAppearGlowing(player));
+    }
+
+    public static ModelAssembly remoteAssembly(UUID owner) {
+        Appearance appearance = appearance(owner);
+        if (appearance == null || appearance.sha256().isEmpty()) return null;
+        if (owner.equals(current.self) && current.selfUsesSource) return null;
+        Ref ref = current.references.get(owner);
+        if (!owner.equals(current.self) && (ref == null || ref.seen < 0 || ref.entity == null || ref.entity.isRemoved())) return null;
+        ModelAssembly assembly = TRANSFERS.assembly(appearance);
+        if (ref != null && assembly != null) ref.bound = true;
+        return assembly;
+    }
+
+    /** Returns the local source only for the acknowledged publication that still owns it. */
+    static String localPublicationSource(Appearance look) {
+        Session session = current;
+        if (session == null || !session.selfUsesSource || appearance(session.self) != look) return null;
+        return session.previewModel;
+    }
+
+    public static boolean sendAction(String name, int ticks) {
+        Session session = current;
+        if (session == null || !session.remote) return false;
+        if (session.mode == Mode.VANILLA || session.forced()) return true;
+        if (session.canCosmetics() && validText(name) && (name.isEmpty() ? ticks == 0 : ticks >= 0 && ticks <= MAX_ACTION_TICKS)) {
+            return session.send(new Cosmetics(session.intent, session.own.revision(), session.own.texture(), true, name, ticks, Map.of()));
+        }
+        if (isLocalOverride()) {
+            if (validText(name)) ShowcaseModels.applyLocalAction(name, 0);
+            return true;
+        }
+        return false;
+    }
+
+    public static boolean sendAnimationEvent(float[] arguments) {
+        Session session = current;
+        return session != null && session.canCosmetics() && validArguments(arguments)
+                && session.send(new RunModelEvent(session.intent, session.own.revision(), arguments));
+    }
+
+    static void sendFormAction(FormInput form) {
+        Session session = current;
+        if (session != null && session.canCosmetics()) {
+            session.send(new RunFormAction(session.intent, session.own.revision(), form));
+        }
+    }
+
+    public static boolean sendValues(Map<String, Float> values) {
+        Session session = current;
+        if (session == null || !session.remote) return false;
+        if (session.forced()) return true;
+        if ((session.canCosmetics() || session.preview) && validValues(values)) session.queueValues(values);
+        return isLocalOverride();
+    }
+
+    private static boolean validText(String value) { return value != null && value.length() <= 128; }
+
+    private static boolean validValues(Map<String, Float> values) {
+        if (values == null || values.size() > MAX_VALUES) return false;
+        return values.entrySet().stream().allMatch(e -> e.getKey() != null && e.getKey().length() <= 48
+                && e.getValue() != null && Float.isFinite(e.getValue()));
+    }
+
+    private static String configuredAddress(Minecraft client) {
+        var data = client.getCurrentServer();
+        if (data == null || data.ip == null || data.ip.isBlank()) return null;
+        String address = data.ip.trim();
+        if (!ServerAddress.isValidAddress(address)) return null;
+        ServerAddress parsed = ServerAddress.parseString(address);
+        return parsed.getHost().toLowerCase(Locale.ROOT).replaceFirst("\\.$", "") + ":" + parsed.getPort();
+    }
+
+    private static final class Ref {
+        private Appearance appearance;
+        private final long received = clock;
+        private Player entity;
+        private long seen = -1;
+        private double distance;
+        private boolean bound;
+
+        Ref(Appearance appearance) { this.appearance = appearance; }
+    }
+
+    private static final class Session implements ShowcaseClientTransfers.Connection {
+        private final ClientPacketListener listener;
+        private final PacketSender sender;
+        private final Minecraft client;
+        private final boolean remote;
+        private final String address;
+        private final UUID self;
+        private final Map<UUID, Ref> references = new HashMap<>();
+        private final Map<String, ShowcaseClientTransfers.Wanted> wanted = new HashMap<>();
+        private final Map<String, Float> pendingValues = new HashMap<>();
+        private ClientLevel level;
+        private Mode mode = Mode.LOCAL;
+        private Policy policy;
+        private ManagerPage manager;
+        private Appearance own;
+        private long intent;
+        private Select pendingSelect;
+        private long nextSelect;
+        private int selectAttempts;
+        private long pendingRevision = -1;
+        private int helloAttempts;
+        private long nextHello;
+        private boolean preview;
+        private boolean selfUsesSource;
+        private boolean localOverride;
+        private String retainedLocalModel = "";
+        private String retainedLocalTexture = "";
+        private String previewModel = "";
+        private String previewSourceHash;
+        private String previewTexture = "";
+        private String status = "";
+        private String pullStatus = "";
+        private long nextManagerRequestId;
+        private long outstandingManagerRequestId;
+
+        Session(ClientPacketListener listener, PacketSender sender, Minecraft client) {
+            this.listener = listener;
+            this.sender = sender;
+            this.client = client;
+            remote = !client.isLocalServer();
+            address = configuredAddress(client);
+            self = listener.getLocalGameProfile().id();
+            level = client.level;
+        }
+
+        @Override public boolean live() {
+            return current == this && client.getConnection() == listener && listener.getConnection().isConnected();
+        }
+        @Override public boolean send(Request request) {
+            if (!remote || !live() || !ClientPlayNetworking.canSend(ToServer.TYPE)) return false;
+            sender.sendPacket(new ToServer(request));
+            return true;
+        }
+        @Override public long tickNow() { return clock; }
+        @Override public String scope() { return policy == null || address == null ? null : policy.serverScope() + "|" + address; }
+        @Override public Limits limits() { return policy.limits(); }
+        @Override public boolean valid(ShowcaseClientTransfers.Wanted wanted) {
+            if (!live() || level == null || level != client.level) return false;
+            if (wanted.owner().equals(self)) return matches(wanted, ShowcaseClient.appearance(self)) && !selfUsesSource;
+            Ref ref = references.get(wanted.owner());
+            return ref != null && ref.entity != null && !ref.entity.isRemoved() && matches(wanted, ref.appearance);
+        }
+        @Override public boolean canStart(ShowcaseClientTransfers.Wanted wanted) {
+            if (!valid(wanted)) return false;
+            if (wanted.owner().equals(self)) return true;
+            return canRequest(references.get(wanted.owner()));
+        }
+
+        private boolean canRequest(Ref ref) {
+            // A newly paired entity can render before Minecraft applies its newest metadata.
+            return ref.seen >= ref.received + INITIAL_VIEW_TICKS && clock - ref.seen <= VIEW_GRACE
+                    && canSee(client, ref.entity);
+        }
+        private static boolean matches(ShowcaseClientTransfers.Wanted wanted, Appearance look) {
+            return look != null && wanted.revision() == look.revision() && wanted.hash().equals(look.sha256())
+                    && wanted.packed() == look.packedBytes() && wanted.unpacked() == look.unpackedBytes();
+        }
+        @Override public void detachHash(String hash) {
+            if (own != null && own.sha256().equals(hash)) ShowcaseModels.clearRemote(self);
+            references.forEach((owner, ref) -> {
+                if (ref.bound && ref.appearance.sha256().equals(hash)) detach(ref);
+            });
+        }
+        @Override public void uploadStatus(String value) { status = value; }
+        @Override public void pullStatus(String value) { pullStatus = value; }
+
+        private long beginManagerRequest() {
+            if (nextManagerRequestId == Long.MAX_VALUE) return 0;
+            return ++nextManagerRequestId;
+        }
+
+        private long sendManagerRequest(long requestId, Request request) {
+            if (requestId == 0 || !send(request)) return 0;
+            outstandingManagerRequestId = requestId;
+            manager = null;
+            return requestId;
+        }
+
+        private void hello() {
+            if (remote && policy == null && helloAttempts < 4 && clock >= nextHello && send(new Hello())) {
+                helloAttempts++;
+                nextHello = clock + 40;
+            }
+        }
+
+        private void setMode(Mode next) {
+            if (mode == next || remote && next == Mode.PUBLIC && policy == null) return;
+            mode = next;
+            if (!remote) return;
+            changeIntent();
+            if (!forced()) {
+                if (next == Mode.PUBLIC) applyDefault();
+                else if (next == Mode.LOCAL) restoreLocal();
+            }
+            if (policy != null) requestSelection("", "");
+        }
+
+        private void changeIntent() {
+            intent++;
+            pendingRevision = -1;
+            pendingSelect = null;
+            if (!forced()) own = null;
+            clearPreview();
+            if (!forced()) status = "";
+            ShowcaseModels.clearRemote(self);
+            refreshWanted(false);
+        }
+
+        private void requestSelection(String directory, String texture) {
+            pendingSelect = new Select(intent, mode, directory, texture);
+            selectAttempts = 0;
+            nextSelect = clock;
+            tickSelection();
+        }
+
+        private void tickSelection() {
+            if (pendingSelect == null || clock < nextSelect) return;
+            if (selectAttempts >= SELECT_ATTEMPTS) {
+                pendingSelect = null;
+                TRANSFERS.cancelUpload();
+                status = "select_timeout";
+                return;
+            }
+            selectAttempts++;
+            nextSelect = clock + SELECT_RETRY_TICKS;
+            send(pendingSelect);
+        }
+
+        private void rememberLocal(String model, String texture) {
+            retainedLocalModel = model;
+            retainedLocalTexture = texture;
+            localOverride = true;
+            ShowcaseModels.applyLocal(model, texture, true);
+        }
+
+        private void restoreLocal() {
+            if (!retainedLocalModel.isEmpty()) {
+                ShowcaseModels.applyLocal(retainedLocalModel, retainedLocalTexture, false);
+            } else {
+                if (policy != null) applyDefault();
+                ShowcaseModels.loadLocalCatalog();
+            }
+        }
+
+        private void clearPreview() {
+            selfUsesSource = false;
+            preview = false;
+            previewModel = "";
+            previewSourceHash = null;
+            previewTexture = "";
+            pendingValues.clear();
+            TRANSFERS.cancelUpload();
+        }
+
+        private boolean forced() { return own != null && isForced(own.kind()); }
+
+        private static boolean isForced(Kind kind) {
+            return kind == Kind.FORCED_DIRECTORY || kind == Kind.FORCED_VANILLA;
+        }
+
+        private void applyDefault() {
+            ShowcaseModels.applyLocal(policy == null ? "default" : policy.defaultModel(), policy == null ? "" : policy.defaultTexture(), false);
+        }
+
+        private boolean select(String model, String texture) {
+            if (!remote) return false;
+            if (forced() || model == null || !validText(ClientModelCatalog.displayPath(model))
+                    || !validText(texture)) return true;
+            boolean trusted = ShowcaseModels.hasLocalSource(model);
+            if (!trusted && !ClientModelCatalog.isDirectoryKey(model)) return true;
+            if (mode == Mode.VANILLA) {
+                if (trusted) rememberLocal(model, texture);
+                return true;
+            }
+            if (mode != Mode.PUBLIC) {
+                if (!trusted && policy == null && NetworkHandler.isClientConnected()) {
+                    localOverride = false;
+                    retainedLocalModel = retainedLocalTexture = "";
+                    return false;
+                }
+                rememberLocal(model, texture);
+                return true;
+            }
+            if (policy == null) return true;
+            String sourceHash = trusted ? ClientModelManager.localShowcaseSourceHash(model) : null;
+            if (sourceHash != null && sourceHash.equals(previewSourceHash) && previewModel.equals(model)
+                    && (preview ? TRANSFERS.isUploading(this, intent) : selfUsesSource && canCosmetics())) {
+                // A model tile carries its default preview texture. Only the texture picker changes the current choice.
+                return true;
+            }
+            changeIntent();
+            if (!trusted) {
+                applyDefault();
+                requestSelection(model, texture);
+                return true;
+            }
+            preview = true;
+            previewModel = model;
+            previewSourceHash = sourceHash;
+            previewTexture = texture;
+            ShowcaseModels.applyLocal(model, texture, false);
+            requestSelection("", "");
+            if (policy.limits().uploads()) {
+                String label = ClientModelManager.localShowcaseLabel(model);
+                if (label != null) TRANSFERS.upload(this, intent, model, label, texture);
+                else status = "pack_failed";
+            } else status = "uploads_disabled";
+            return true;
+        }
+
+        private boolean texture(String model, String texture) {
+            if (!remote) return false;
+            if (forced() || model == null || !validText(ClientModelCatalog.displayPath(model)) || !validText(texture)) return true;
+            if (mode == Mode.VANILLA) {
+                if (ShowcaseModels.hasLocalSource(model)) rememberLocal(model, texture);
+                return true;
+            }
+            if (mode != Mode.PUBLIC) {
+                if (!ShowcaseModels.hasLocalSource(model) && policy == null && NetworkHandler.isClientConnected() && !localOverride) return false;
+                rememberLocal(model, texture);
+                return true;
+            }
+            if (preview) {
+                if (previewModel.equals(model) && !previewTexture.equals(texture)) {
+                    previewTexture = texture;
+                    ShowcaseModels.applyLocal(model, texture, false);
+                    TRANSFERS.uploadTexture(intent, texture);
+                }
+                return true;
+            }
+            if (canCosmetics() && (own.kind() == Kind.DIRECTORY
+                    ? own.model().equals(model) : selfUsesSource && previewModel.equals(model))) {
+                send(new Cosmetics(intent, own.revision(), texture, false, "", 0, Map.of()));
+            }
+            return true;
+        }
+
+        private boolean canCosmetics() {
+            return mode == Mode.PUBLIC && !preview && own != null && own.intent() == intent
+                    && (own.kind() == Kind.CUSTOM || own.kind() == Kind.DIRECTORY);
+        }
+
+        private void queueValues(Map<String, Float> values) {
+            values.forEach((key, value) -> {
+                if (pendingValues.size() < MAX_VALUES || pendingValues.containsKey(key)) pendingValues.put(key, value);
+            });
+        }
+
+        private void flushValues() {
+            if (!pendingValues.isEmpty() && canCosmetics() && send(new Cosmetics(intent, own.revision(), own.texture(),
+                    false, "", 0, Map.copyOf(pendingValues)))) pendingValues.clear();
+        }
+
+        private void receive(Reply reply) {
+            syncLevel();
+            switch (reply) {
+                case Policy incoming -> acceptPolicy(incoming);
+                case Appearance look -> acceptAppearance(look);
+                case AppearanceState patch -> acceptState(patch);
+                case ModelEvent event -> acceptModelEvent(event);
+                case FormAction action -> acceptFormAction(action);
+                case Gone gone -> {
+                    Ref ref = references.get(gone.player());
+                    if (ref != null && ref.appearance.revision() <= gone.revision()) {
+                        detach(ref);
+                        references.remove(gone.player());
+                        refreshWanted(false);
+                    }
+                }
+                case UploadPermit permit -> TRANSFERS.permit(this, permit);
+                case UploadResult result -> {
+                    if (result.intent() == intent && !result.ok() && result.status().equals("revoked")) {
+                        clearPreview();
+                        status = result.status();
+                        if (own != null && !forced()) ShowcaseModels.applyLocal(own.model(), own.texture(), false);
+                        refreshWanted(false);
+                    } else if (result.intent() == intent) {
+                        if (result.status().equals("directory_denied") || result.status().equals("switch_denied")
+                                || result.status().equals("rate_limited")) {
+                            status = result.status();
+                        }
+                        TRANSFERS.uploadResult(this, result);
+                    }
+                }
+                case PullPart part -> TRANSFERS.part(this, part);
+                case PullFailed failed -> TRANSFERS.pullFailed(this, failed);
+                case ManagerPage page -> {
+                    if (policy != null && page.requestId() > 0 && page.requestId() == outstandingManagerRequestId
+                            && (policy.operator() || "denied".equals(page.status()))) {
+                        outstandingManagerRequestId = 0;
+                        manager = page;
+                    }
+                }
+            }
+        }
+
+        private void acceptPolicy(Policy incoming) {
+            if (!remote || helloAttempts == 0 || !incoming.limits().valid()
+                    || !ClientModelCatalog.isDirectoryKey(incoming.defaultModel())) return;
+            if (policy != null && !policy.serverScope().equals(incoming.serverScope())) return;
+            boolean first = policy == null;
+            policy = incoming;
+            if (!incoming.operator()) manager = null;
+            if (!incoming.limits().uploads()) TRANSFERS.disableUpload(this);
+            if (first && mode == Mode.VANILLA) {
+                changeIntent();
+                requestSelection("", "");
+            }
+        }
+
+        private void acceptAppearance(Appearance incoming) {
+            if (policy == null || incoming.revision() < 0 || !validPackage(incoming)) return;
+            UUID owner = incoming.player();
+            if (owner.equals(self)) {
+                acceptOwn(incoming);
+                return;
+            }
+            Ref old = references.get(owner);
+            if (old != null && incoming.revision() <= old.appearance.revision()) return;
+            if (old == null && references.size() >= MAX_REFERENCES) return;
+            Ref ref = new Ref(incoming);
+            if (old != null) detach(old);
+            if (level != null) ref.entity = level.getPlayerByUUID(owner);
+            if (old != null && ref.entity == old.entity && incoming.sha256().equals(old.appearance.sha256())) {
+                ref.seen = old.seen;
+                ref.distance = old.distance;
+            }
+            references.put(owner, ref);
+            refreshWanted(false);
+        }
+
+        private void acceptOwn(Appearance incoming) {
+            if (incoming.intent() == intent && incoming.mode() == mode) {
+                pendingSelect = null;
+                if (status.equals("select_timeout")) status = "";
+            }
+            if (own != null && incoming.revision() <= own.revision()) return;
+            boolean wasForced = forced();
+            boolean willForce = isForced(incoming.kind());
+            // Commands can cross an in-flight mode request. Their newer effective revision still applies.
+            if (!wasForced && !willForce && (incoming.intent() < intent || mode != incoming.mode())) return;
+            if (incoming.intent() > intent) {
+                intent = incoming.intent();
+                pendingSelect = null;
+                // Moderator revocation invalidates the pending local preview as well as its upload.
+                clearPreview();
+                status = "revoked";
+            }
+            ShowcaseModels.clearRemote(self);
+            own = incoming;
+            if (willForce) {
+                clearPreview();
+                status = "switch_denied";
+                if (incoming.kind() == Kind.FORCED_DIRECTORY) ShowcaseModels.applyLocal(incoming.model(), incoming.texture(), false);
+            } else if (wasForced) {
+                status = "";
+                restoreRequestedMode();
+            } else if (mode == Mode.PUBLIC) {
+                if (preview && incoming.kind() == Kind.CUSTOM) {
+                    preview = false;
+                    selfUsesSource = true;
+                    if (!incoming.texture().equals(previewTexture)) {
+                        send(new Cosmetics(intent, incoming.revision(), previewTexture, false, "", 0, Map.of()));
+                    }
+                } else if (preview && pendingRevision < 0) {
+                    pendingRevision = incoming.revision();
+                    TRANSFERS.acknowledge(this, intent);
+                } else if (!preview) {
+                    selfUsesSource = false;
+                    ShowcaseModels.applyLocal(incoming.kind() == Kind.CUSTOM ? "default" : incoming.model(), incoming.texture(), false);
+                }
+            }
+            refreshWanted(false);
+        }
+
+        private void restoreRequestedMode() {
+            if (mode == Mode.PUBLIC) applyDefault();
+            else if (mode == Mode.LOCAL) restoreLocal();
+        }
+
+        private void acceptModelEvent(ModelEvent event) {
+            boolean ownEvent = self.equals(event.owner());
+            Appearance look;
+            Player player;
+            if (ownEvent) {
+                if (!canCosmetics()) return;
+                look = own;
+                player = client.player;
+            } else {
+                Ref ref = references.get(event.owner());
+                if (ref == null || level == null) return;
+                look = ref.appearance;
+                player = level.getPlayerByUUID(event.owner());
+            }
+            if (player != null && look.revision() == event.revision()) {
+                ShowcaseModels.applyModelEvent(player, look, event.arguments());
+            }
+        }
+
+        private void acceptFormAction(FormAction action) {
+            if (self.equals(action.owner()) || level == null) return;
+            Ref ref = references.get(action.owner());
+            if (ref == null || ref.appearance.revision() != action.revision()) return;
+            Player player = level.getPlayerByUUID(action.owner());
+            if (player != null) ShowcaseModels.applyFormAction(player, ref.appearance, action.form());
+        }
+
+        private void acceptState(AppearanceState state) {
+            if (state.player().equals(self)) {
+                if (own == null || state.revision() != own.revision() || own.intent() != intent) return;
+                boolean textureChanged = !own.texture().equals(state.texture());
+                own = merge(own, state);
+                if (canCosmetics() && textureChanged) {
+                    if (selfUsesSource) previewTexture = state.texture();
+                    ShowcaseModels.applyLocal(selfUsesSource ? previewModel : own.model(), state.texture(), false);
+                }
+            } else {
+                Ref ref = references.get(state.player());
+                if (ref != null && state.revision() == ref.appearance.revision()) ref.appearance = merge(ref.appearance, state);
+            }
+        }
+
+        private static Appearance merge(Appearance look, AppearanceState patch) {
+            Map<String, Float> values = look.values();
+            if (!patch.values().isEmpty()) {
+                var changed = new HashMap<>(values);
+                changed.putAll(patch.values());
+                if (changed.size() <= MAX_VALUES) values = Map.copyOf(changed);
+            }
+            return new Appearance(look.player(), look.revision(), look.intent(), look.mode(), look.kind(), look.model(),
+                    patch.texture(), look.sha256(), look.packedBytes(), look.unpackedBytes(),
+                    patch.setAction() ? patch.action() : look.action(), patch.setAction() ? patch.actionStart() : look.actionStart(),
+                    patch.setAction() ? patch.actionEnd() : look.actionEnd(), values);
+        }
+
+        private static boolean validPackage(Appearance look) {
+            if (look.kind() != Kind.CUSTOM) {
+                return look.sha256().isEmpty() && look.packedBytes() == 0 && look.unpackedBytes() == 0
+                        && (look.kind() == Kind.VANILLA || look.kind() == Kind.FORCED_VANILLA
+                        || ClientModelCatalog.isDirectoryKey(look.model()));
+            }
+            return look.sha256().matches("[0-9a-f]{64}")
+                    && look.packedBytes() > 0 && look.packedBytes() <= MAX_PACKED
+                    && look.unpackedBytes() > 0 && look.unpackedBytes() <= MAX_UNPACKED;
+        }
+
+        private void syncLevel() {
+            if (level == client.level) return;
+            clearRemote();
+            level = client.level;
+            if (forced() && own.kind() == Kind.FORCED_DIRECTORY) ShowcaseModels.applyLocal(own.model(), own.texture(), false);
+        }
+
+        private void clearRemote() {
+            ShowcaseModels.clearRemote(self);
+            references.values().forEach(Session::detach);
+            references.clear();
+            wanted.clear();
+            TRANSFERS.clearPulls(this);
+        }
+
+        private static void detach(Ref ref) {
+            if (ref.entity != null) ShowcaseModels.clearRemote(ref.entity);
+            ref.bound = false;
+        }
+
+        private void tick() {
+            hello();
+            syncLevel();
+            if (policy == null || level == null) return;
+            tickSelection();
+            for (Iterator<Map.Entry<UUID, Ref>> it = references.entrySet().iterator(); it.hasNext();) {
+                var entry = it.next();
+                Ref ref = entry.getValue();
+                if (ref.entity == null) ref.entity = level.getPlayerByUUID(entry.getKey());
+                if (ref.entity == null ? clock - ref.received > VIEW_GRACE : ref.entity.isRemoved()) {
+                    detach(ref);
+                    it.remove();
+                } else if (ref.bound && clock - ref.seen > ASSEMBLY_GRACE) {
+                    detach(ref);
+                }
+            }
+            refreshWanted(true);
+            TRANSFERS.tickUpload(this);
+            flushValues();
+        }
+
+        private void refreshWanted(boolean start) {
+            wanted.clear();
+            if (policy != null && level != null) {
+                Appearance visibleSelf = ShowcaseClient.appearance(self);
+                if (visibleSelf != null && !selfUsesSource) want(visibleSelf, -1, true);
+                for (var entry : references.entrySet()) {
+                    Ref ref = entry.getValue();
+                    if (ref.seen < 0 || ref.entity == null || ref.entity.isRemoved()) continue;
+                    long loadedAt = TRANSFERS.assemblyLoadedAt(ref.appearance);
+                    boolean recentlySeen = canRequest(ref);
+                    boolean keepAssembly = loadedAt >= 0 && clock - Math.max(loadedAt, ref.seen) <= ASSEMBLY_GRACE;
+                    if (recentlySeen || keepAssembly) want(ref.appearance, ref.distance, recentlySeen);
+                }
+            }
+            TRANSFERS.updatePulls(this, wanted, start);
+        }
+
+        private void want(Appearance look, double distance, boolean canStart) {
+            if (look.sha256().isEmpty()) return;
+            var next = new ShowcaseClientTransfers.Wanted(look.player(), look.revision(), look.sha256(),
+                    look.packedBytes(), look.unpackedBytes(), distance, canStart);
+            var old = wanted.get(next.hash());
+            if (old == null || next.canStart() && (!old.canStart() || distance < old.distance())) wanted.put(next.hash(), next);
+        }
+    }
+}

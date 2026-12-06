@@ -1,0 +1,15 @@
+LOCAL selection sent zero offers and zero upload bytes.
+Entering PUBLIC selected the server's OpenYSM default and sent no model body.
+Uploads disabled by policy kept a regular player's explicit selection off the wire.
+Validated upload used 262562 body bytes. Both Nether viewers received zero bytes before tracking.
+Normal peers could not read/reconfigure management, and removal of OP blocked revocation and configuration on the same connection.
+Tracked publisher sent zero body bytes while invisible or behind both cameras. Server rejected 0 initial requests during entity pairing; the settled observers sent no further requests before approaching.
+Both viewers assembled the cold model in 1.21s from approach (262562 bytes each, 398 ms of overlapping body receipt). ViewerA committed a ciphertext record.
+A new ViewerA process rebuilt the current view from disk in 22.22s including startup, with zero pulls and zero body bytes.
+Two players published the same SHA-256 and shared one server body file (0ee18322b1550e82054f88b267c1097624e2cf923335ffbcc45e899432ac1ba8).
+In-flight transfer stopped after eight parts. Late acknowledgement produced no additional part.
+The operator client ignored an abandoned reply and accepted the matching request with its corrected page number.
+OP revoked the targeted revision, observers released it, and the unchanged same-hash publisher retained the body file.
+A normal viewer's explicit request for a valid publication across dimensions was denied with zero body bytes.
+Two rapid public selections followed by LOCAL withdrew the live reference with zero additional upload bytes.
+Disabling uploads withdrew the last reference, restored the default, and removed the server body file.

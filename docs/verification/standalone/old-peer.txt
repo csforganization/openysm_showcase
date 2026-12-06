@@ -1,0 +1,2 @@
+Historical .2 client joined and tracked the publisher with zero model payloads and no model negotiation or publication. The standalone observer rendered the publication and the forced directory model. The standalone server exposes only its own command and ignores the old model directory.
+All 11 historical data sentinels survived unchanged.

@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "id": "openysm_showcase",
+  "version": "${version}",
+  "name": "OpenYSM Showcase",
+  "description": "Standalone model rendering and multiplayer showcase for Minecraft 26.2, with optional openysm.cpp SIMD acceleration.",
+  "authors": ["OpenYSM contributors"],
+  "contact": {
+    "sources": "https://github.com/OpenYSM/OpenYSM"
+  },
+  "license": "MIT",
+  "icon": "openysm-showcase.png",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "org.openysm.showcase.fabric.OpenYsmShowcaseFabric"
+    ],
+    "client": [
+      "org.openysm.showcase.fabric.client.OpenYsmShowcaseFabricClient"
+    ],
+    "cardinal-components-entity": [
+      "org.openysm.showcase.fabric.YsmComponents"
+    ]
+  },
+  "mixins": [
+    "openysm_showcase.mixins.json",
+    "openysm_showcase_fabric.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.19.5",
+    "minecraft": "~26.2",
+    "java": ">=25",
+    "fabric-api": ">=0.161.1",
+    "architectury": ">=21.2.14 <22",
+    "forgeconfigapiport": ">=26.2.1 <26.3",
+    "cardinal-components-base": ">=8.0.1",
+    "cardinal-components-entity": ">=8.0.1"
+  },
+  "breaks": {
+    "yes_steve_model": "*"
+  },
+  "custom": {
+    "cardinal-components": [
+      "openysm_showcase:star_models",
+      "openysm_showcase:auth_models",
+      "openysm_showcase:model_info",
+      "openysm_showcase:projectile_model",
+      "openysm_showcase:vehicle_model"
+    ]
+  }
+}

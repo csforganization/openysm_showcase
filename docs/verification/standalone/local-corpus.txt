@@ -1,0 +1,16 @@
+builtin 1: accepted as 39649 packed / 188550 raw bytes
+custom 2: accepted as 4719375 packed / 24963864 raw bytes
+custom 3: accepted as 169650 packed / 4728407 raw bytes
+custom 4: accepted as 3846448 packed / 5433414 raw bytes
+custom 5: accepted as 1316972 packed / 7287068 raw bytes
+custom 6: accepted as 326476 packed / 1963059 raw bytes
+custom 7: accepted as 1654068 packed / 10246567 raw bytes
+builtin 8: accepted as 36727 packed / 188538 raw bytes
+builtin 9: accepted as 410900 packed / 1754705 raw bytes
+custom 10: accepted as 1123288 packed / 7129502 raw bytes
+custom 11: accepted as 620558 packed / 3442107 raw bytes
+custom 12: accepted as 833277 packed / 5211915 raw bytes
+builtin 13: accepted as 85562 packed / 609798 raw bytes
+builtin 14: accepted as 59077 packed / 364440 raw bytes
+custom 15: accepted as 751023 packed / 5515236 raw bytes
+Local, read-only test: 15 accepted; 0 rejected

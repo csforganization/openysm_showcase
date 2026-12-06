@@ -1,0 +1,4 @@
+physicalWindows=2
+coalescedWindows=0
+reusedWindows=2
+readBytes=262561

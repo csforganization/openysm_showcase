@@ -1,0 +1,59 @@
+package org.openysm.showcase.molang;
+
+import org.openysm.showcase.geckolib3.core.molang.value.MolangValue;
+import org.openysm.showcase.molang.parser.MolangParser;
+import org.openysm.showcase.molang.parser.ParseException;
+import org.openysm.showcase.molang.parser.ast.Expression;
+import org.openysm.showcase.molang.runtime.ExpressionEvaluatorImpl;
+import org.openysm.showcase.molang.runtime.Function;
+import org.openysm.showcase.molang.runtime.binding.ObjectBinding;
+import org.openysm.showcase.molang.runtime.binding.StandardBindings;
+
+public final class PublishedMolangSmoke {
+    public static void main(String[] args) throws Exception {
+        Function tick = (ctx, values) -> {
+            if (!ctx.restricted() || !ctx.isPublishedRoot()) throw new AssertionError("Lost published script provenance");
+            return 5;
+        };
+        Function child = (ctx, values) -> {
+            var evaluator = ((ExpressionEvaluatorImpl<?>) ctx).createChild(new Object());
+            if (!evaluator.restricted() || evaluator.isPublishedRoot()) throw new AssertionError("Lost arrow provenance");
+            return evaluator.eval(values.getExpression(0));
+        };
+        ObjectBinding bindings = key -> switch (key) {
+            case "loop" -> StandardBindings.LOOP_FUNC;
+            case "tick" -> tick;
+            case "child" -> child;
+            default -> null;
+        };
+        var evaluator = new ExpressionEvaluatorImpl<>(new Object());
+        require(published("return 'literal//comment/*text*/';", bindings).evalSafe(evaluator).toString()
+                .equals("literal//comment/*text*/"), "literal characters");
+        require(published("loop(3, { tick(); }); return tick() + 2;", bindings).evalAsFloat(evaluator) == 7, "normal loop");
+        expectParseLimit("(".repeat(90) + "1" + ")".repeat(90), bindings);
+        expectParseLimit("1 + ".repeat(90) + "1", bindings);
+        expectParseLimit("1;".repeat(2_200), bindings);
+        expectParseLimit(" ".repeat(MolangParser.MAX_PUBLISHED_CHARS + 1), bindings);
+        require(published("loop(1024, { child(loop(1024, {})); }); return 7;", bindings).evalAsFloat(evaluator) == 0,
+                "nested loop and child share execution budget");
+        require(!evaluator.restricted() && !evaluator.isPublishedRoot(), "budget cleared after failure");
+        require(published("return 9;", bindings).evalAsFloat(evaluator) == 9, "next published evaluation works");
+    }
+
+    private static MolangValue published(String source, ObjectBinding bindings) throws Exception {
+        return new MolangValue(MolangParser.parsePublishedExpressions(source, bindings), true, true);
+    }
+
+    private static void expectParseLimit(String source, ObjectBinding bindings) throws Exception {
+        try {
+            MolangParser.parsePublishedExpressions(source, bindings);
+        } catch (ParseException expected) {
+            return;
+        }
+        throw new AssertionError("Expected published MoLang parse limit");
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+}

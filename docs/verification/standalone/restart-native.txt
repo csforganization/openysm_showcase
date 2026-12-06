@@ -1,0 +1,2 @@
+OP changed all showcase limits and the publisher was rendered with an active custom model before shutdown.
+After normal restart of the same world, all seven limits persisted, the management listing was empty, and the prior publication had no body file or viewer download.

@@ -1,0 +1,13 @@
+{
+  "custom": {
+    "category": "neutral",
+    "subtitle": "subtitle.openysm_showcase.custom",
+    "sounds": [
+      {
+        "name": "openysm_showcase:empty",
+        "preload": false,
+        "stream": true
+      }
+    ]
+  }
+}

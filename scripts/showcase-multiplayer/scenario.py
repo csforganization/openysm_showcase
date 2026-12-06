@@ -1,0 +1,755 @@
+"""LookProtocol acceptance scenario for the isolated Fabric fixture."""
+
+import hashlib
+import math
+import json
+import random
+import struct
+import time
+import zlib
+
+
+PUBLISHER = "Publisher"
+VIEWERS = ("ViewerA", "ViewerB")
+CANCEL_PULL_ID = 1_000_001
+
+
+def make_model(instance, name="showcase-fixture", with_action=False, storage="openysm_showcase", sound=None):
+    """Generate a legacy folder model with a small multi-window runtime texture."""
+    model = instance / "config" / storage / "custom" / name
+    model.mkdir(parents=True)
+    size = 256
+    geometry = {
+        "format_version": "1.12.0",
+        "minecraft:geometry": [{
+            "description": {"identifier": "geometry.showcase_fixture", "texture_width": size,
+                            "texture_height": size, "visible_bounds_width": 2, "visible_bounds_height": 2,
+                            "visible_bounds_offset": [0, 1, 0]},
+            "bones": [{"name": "head", "pivot": [0, 24, 0],
+                       "cubes": [{"origin": [-4, 24, -4], "size": [8, 8, 8], "uv": [0, 0]}]}],
+        }],
+    }
+    for name in ("main.json", "arm.json"):
+        (model / name).write_text(json.dumps(geometry), encoding="utf-8")
+    rng = random.Random(1206)
+    pixels = b"".join(b"\0" + rng.randbytes(size * 4) for _ in range(size))
+
+    def png_chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    png = (b"\x89PNG\r\n\x1a\n"
+           + png_chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+           + png_chunk(b"IDAT", zlib.compress(pixels))
+           + png_chunk(b"IEND", b""))
+    texture_name = "§aSurface" if sound is not None else "surface"
+    (model / f"{texture_name}.png").write_bytes(png)
+    if sound is not None:
+        add_parity_assets(model, sound, geometry, png_chunk, texture_name)
+    if with_action:
+        animations = {key: {"loop": False, "animation_length": seconds,
+                            "bones": {"head": {"rotation": {"0.0": [0, 0, 0],
+                                        str(seconds): [0, 90, 0]}}}}
+                      for key, seconds in (("extra0", 30.0), ("extra1", 2.0))}
+        if sound is not None:
+            animations["parity_loop"] = {
+                "loop": True, "animation_length": 1.0,
+                "timeline": {"0.2": ["v.fixture_timeline = fn.fixture_math(7);"],
+                             "0.6": ["v.fixture_particle = ysm.particle('minecraft:happy_villager');"]},
+                "sound_effects": {"0.4": {"effect": "fixture_pop"}},
+                "bones": {"head": {"position": ["math.random(2, 3)", 0, 0]}},
+            }
+        (model / "extra.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": animations}))
+        (model / "info.json").write_text(json.dumps({"extra_animation_names": ["Long turn", "Short turn"]}))
+
+
+def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
+    sub_geometry = json.loads(json.dumps(geometry))
+    description = sub_geometry["minecraft:geometry"][0]["description"]
+    description["texture_width"] = description["texture_height"] = 32
+    (model / "attached.json").write_text(json.dumps(sub_geometry), encoding="utf-8")
+    attached_png = (b"\x89PNG\r\n\x1a\n"
+                    + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 32, 32, 8, 6, 0, 0, 0))
+                    + png_chunk(b"IDAT", zlib.compress((b"\x00" + b"\xfb\x30\x81\xff" * 32) * 32))
+                    + png_chunk(b"IEND", b""))
+    (model / "attached.png").write_bytes(attached_png)
+    attached = {"model": "attached.json", "texture": "attached.png"}
+    (model / "ysm.json").write_text(json.dumps({
+        "metadata": {"name": "Generated parity fixture"},
+        "properties": {"default_texture": texture_name, "width_scale": 0.625, "height_scale": 0.75,
+                       "extra_animation": {"extra0": "Long turn", "extra1": "Short turn"},
+                       "extra_animation_buttons": [{"id": "fixture_palette", "name": "Fixture palette",
+                           "config_forms": [{"type": "radio", "title": "Palette",
+                               "value": "v.fixture_radio == 'cobalt' ? 1 : 0",
+                               "labels": {"Ochre": "v.fixture_radio = 'ochre';",
+                                          "Cobalt": "v.fixture_radio = 'cobalt';"}}]}]},
+        "files": {"player": {"model": {"main": "main.json", "arm": "arm.json"}, "texture": f"{texture_name}.png",
+                             "animation": {"extra": "extra.animation.json"},
+                             "animation_controllers": ["parity.controller.json"]},
+                  "vehicles": {"minecraft:minecart": attached}, "projectiles": {"minecraft:arrow": attached}},
+    }), encoding="utf-8")
+    (model / "parity.controller.json").write_text(json.dumps({
+        "format_version": "1.10.0",
+        "animation_controllers": {"player.pre_main": {"initial_state": "start", "states": {
+            "start": {"on_entry": ["v.fixture_entry = 29;"], "transitions": [{"running": "v.fixture_entry == 29"}],
+                      "on_exit": ["v.fixture_exit = 31;"]},
+            "running": {"animations": ["parity_loop"], "on_entry": ["v.fixture_running = 37;"]},
+        }}},
+    }), encoding="utf-8")
+    (model / "functions").mkdir()
+    (model / "functions/fixture_math.molang").write_text(
+        "t.total = 0; loop(3, { t.total = t.total + 2; }); "
+        "return t.total == 6 ? math.random(16, 17) + t.total : 0;", encoding="utf-8")
+    (model / "functions/fixture_send.molang").write_text("ysm.sync(41);", encoding="utf-8")
+    (model / "functions/fixture_receive@sync.molang").write_text("v.fixture_sync = args[0];", encoding="utf-8")
+    (model / "sounds").mkdir()
+    (model / "sounds/fixture_pop.ogg").write_bytes(sound)
+
+
+def require(condition, detail):
+    if not condition:
+        raise RuntimeError(detail)
+
+
+def run_scenario(args, work, signals, watch, restart, marker, wait_for):
+    steps = []
+
+    def note(message):
+        steps.append(message)
+        (work / "scenario.txt").write_text("\n".join(steps) + "\n", encoding="utf-8")
+        print(message, flush=True)
+
+    def await_state(description, predicate):
+        wait_for(description, predicate, watch, args.timeout)
+
+    def state(role):
+        report = signals / f"state-{role}"
+        return dict(line.split("=", 1) for line in report.read_text().splitlines()) if report.is_file() else {}
+
+    def get(role, field):
+        return state(role).get(field, "")
+
+    def number(role, field):
+        return int(get(role, field) or "0")
+
+    def applied(signal, acknowledgement, action):
+        marker(signals, signal, action)
+        report = signals / acknowledgement
+        await_state(f"{signal} {action}", lambda: report.is_file() and report.read_text() == action)
+
+    def client(role, action):
+        applied(f"action-{role}", f"applied-{role}", action)
+
+    def server(action):
+        applied("server-action", "server-applied", action)
+
+    def custom(role, owner="publisher"):
+        return get(role, owner + "Kind") == "CUSTOM"
+
+    def displayed(role):
+        report = state(role)
+        return (report.get("publisherKind") == "CUSTOM" and report.get("publisherAssembly") == "true"
+                and report.get("publisherRendered") == "true")
+
+    def body_files(size, digest):
+        candidates = (work / "server").glob("**/openysm_showcase/session-*/pack-*.part")
+        matches = []
+        for file in candidates:
+            try:
+                if file.stat().st_size == size and hashlib.sha256(file.read_bytes()).hexdigest() == digest:
+                    matches.append(file)
+            except FileNotFoundError:
+                # The server can retire a redundant staging file while it is being sampled.
+                continue
+        return matches
+
+    def quiescent(duration=1.0):
+        # A negative wire assertion must span transport and multiple client/server ticks.
+        deadline = time.monotonic() + duration
+        wait_for("wire observation interval", lambda: time.monotonic() >= deadline, watch, duration + 1)
+
+    await_state("LookProtocol negotiation", lambda: all(get(role, "ready") == "1" for role in (PUBLISHER, *VIEWERS)))
+    await_state("generated fixture catalog entries", lambda: all(get(role, "localSource") == "true"
+                                                                  for role in (PUBLISHER, "ViewerB")))
+    require(all(get(role, "operator") == "false" for role in (PUBLISHER, *VIEWERS)), "Expected non-OP policies")
+    require(get(PUBLISHER, "uploads") == "false", "Uploads must start disabled in a fresh fixture")
+    require(get(PUBLISHER, "publisherKind") == "NONE" or get(PUBLISHER, "publisherMode") == "LOCAL",
+            "A fresh authenticated play session is already published")
+
+    server("stage")
+    await_state("both viewers in the Nether", lambda: all(get(role, "dimension") == "minecraft:the_nether"
+                                                            and get(role, "inLevel") == "false" for role in VIEWERS))
+    client(PUBLISHER, "local")
+    client(PUBLISHER, "select local")
+    quiescent()
+    require(number(PUBLISHER, "offers") == number(PUBLISHER, "up") == 0, "Local selection transferred a model")
+    note("LOCAL selection sent zero offers and zero upload bytes.")
+
+    client(PUBLISHER, "public")
+    await_state("server's public default", lambda: get(PUBLISHER, "publisherKind") == "DEFAULT"
+                and get(PUBLISHER, "publisherModel") == get(PUBLISHER, "defaultModel")
+                and get(PUBLISHER, "publisherTexture") == get(PUBLISHER, "defaultTexture"))
+    quiescent()
+    require(number(PUBLISHER, "offers") == number(PUBLISHER, "up") == 0, "Public mode uploaded the prior local selection")
+    note("Entering PUBLIC selected the server's OpenYSM default and sent no model body.")
+
+    client(PUBLISHER, "select disabled")
+    quiescent()
+    require(number(PUBLISHER, "offers") == number(PUBLISHER, "up") == 0 and not custom(PUBLISHER),
+            "Disabled uploads allowed a regular player's public selection to send a package")
+    note("Uploads disabled by policy kept a regular player's explicit selection off the wire.")
+
+    normal = "ViewerA"
+    client(normal, "manage normal")
+    client(normal, "enable normal")
+    quiescent()
+    require(number(normal, "rows") == 0 and get(PUBLISHER, "uploads") == "false",
+            "Ordinary peer obtained management rows or enabled uploads")
+    server("op")
+    client("ViewerB", "enable operator")
+    await_state("operator enables uploads", lambda: all(get(role, "uploads") == "true" for role in (PUBLISHER, *VIEWERS)))
+    client(PUBLISHER, "select public")
+    await_state("server-validated publisher appearance", lambda: custom(PUBLISHER))
+    size = number(PUBLISHER, "publisherBytes")
+    revision = number(PUBLISHER, "publisherRevision")
+    digest = get(PUBLISHER, "publisherSha")
+    require(size > 8 * 24 * 1024 and len(digest) == 64, f"Expected a multi-window runtime package, got {size} bytes")
+    require(number(PUBLISHER, "offers") == 1 and number(PUBLISHER, "up") == size,
+            "Explicit selection did not upload exactly one validated model body")
+    quiescent()
+    require(all(number(role, "pulls") == number(role, "down") == 0 and not custom(role) for role in VIEWERS),
+            "Distant viewers got a custom reference or body before tracking")
+    note(f"Validated upload used {size} body bytes. Both Nether viewers received zero bytes before tracking.")
+    require(get(PUBLISHER, "publisherModel") == "showcase-fixture", "Published label leaked its internal local identity")
+    client(PUBLISHER, "select same active model")
+    quiescent()
+    require(number(PUBLISHER, "publisherRevision") == revision and number(PUBLISHER, "offers") == 1
+            and number(PUBLISHER, "up") == size, "Reselecting the same model replaced its publication or uploaded again")
+    note("Reselecting the same active local model retained the revision and sent zero additional upload bytes.")
+
+    client("ViewerB", "manage operator")
+    await_state("operator management across dimensions", lambda: number("ViewerB", "managerCustomRevision") == revision)
+    server("deop")
+    previous_pages = number("ViewerB", "pages")
+    client("ViewerB", "manage after-deop")
+    client("ViewerB", "disable after-deop")
+    client("ViewerB", f"revoke {revision} after-deop")
+    quiescent()
+    require(custom(PUBLISHER) and get(PUBLISHER, "uploads") == "true",
+            "De-opped viewer revoked the active appearance or changed limits")
+    require(number("ViewerB", "pages") == previous_pages or number("ViewerB", "rows") == 0,
+            "De-opped viewer received another management listing")
+    note("Normal peers could not read/reconfigure management, and removal of OP blocked revocation and configuration on the same connection.")
+
+    server("hide")
+    server("near invisible")
+    await_state("viewers track a fully invisible publisher", lambda: all(
+        custom(role) and get(role, "publisherInvisible") == "true" for role in VIEWERS))
+    # A pairing packet can carry the pre-effect visibility flag. Any request in that
+    # window must be denied before the server opens the body, and must not repeat.
+    quiescent()
+    hidden_pulls = {role: number(role, "pulls") for role in VIEWERS}
+    for role, count in hidden_pulls.items():
+        require(number(role, "down") == 0 and count <= 1
+                and (count == 0 or get(role, "failedStatus") == "not_visible"),
+                "A fully invisible tracked player received bytes or retried a pull")
+    hidden_until = {role: number(role, "clock") + 45 for role in VIEWERS}
+    await_state("invisible peers remain stable beyond the previous render grace period", lambda: all(
+        number(role, "clock") >= hidden_until[role] for role in VIEWERS))
+    require(all(number(role, "pulls") == hidden_pulls[role] and number(role, "down") == 0 for role in VIEWERS),
+            "A settled invisible tracked player started a new cold pull")
+    server("away")
+    server("reveal")
+    await_state("tracked publisher is visible but behind both cameras", lambda: all(
+        custom(role) and get(role, "publisherInvisible") == "false" for role in VIEWERS))
+    quiescent()
+    require(all(number(role, "pulls") == hidden_pulls[role] and number(role, "down") == 0 for role in VIEWERS),
+            "A tracked player behind both cameras started a cold pull")
+    note("Tracked publisher sent zero body bytes while invisible or behind both cameras. "
+         f"Server rejected {sum(hidden_pulls.values())} initial requests during entity pairing; "
+         "the settled observers sent no further requests before approaching.")
+
+    cold_started = time.monotonic()
+    server("near cold")
+    await_state("cold models assembled and rendered for both viewers", lambda: all(map(displayed, VIEWERS)))
+    cold_elapsed = time.monotonic() - cold_started
+    for role in VIEWERS:
+        require(number(role, "down") == size and number(role, "pulls") == hidden_pulls[role] + 1,
+                f"{role} did not fetch exactly one cold runtime body")
+    cache_files = list((work / "ViewerA").rglob("elc-*.bin"))
+    require(len(cache_files) == 1 and cache_files[0].stat().st_size > size,
+            "Expected one committed disk cache file for ViewerA")
+    with cache_files[0].open("rb") as cache_file:
+        magic, declared_size = struct.unpack(">4sI", cache_file.read(8))
+    require(magic == b"ELC\x01" and declared_size == size, "Viewer cache does not contain the expected encrypted record")
+    earliest_finish = min(number(role, "lastBody") for role in VIEWERS)
+    latest_start = max(number(role, "firstBody") for role in VIEWERS)
+    overlap = max(0, earliest_finish - latest_start)
+    note(f"Both viewers assembled the cold model in {cold_elapsed:.2f}s from approach ({size} bytes each, "
+         f"{overlap} ms of overlapping body receipt). ViewerA committed a ciphertext record.")
+
+    server("io-stats cold")
+    delivery = dict(line.split("=", 1) for line in (signals / "server-io-stats").read_text().splitlines())
+    logical_windows = 2 * math.ceil(size / (8 * 24 * 1024))
+    physical_windows = int(delivery["physicalWindows"])
+    reused_windows = int(delivery["reusedWindows"]) + int(delivery["coalescedWindows"])
+    read_bytes = int(delivery["readBytes"])
+    require(0 < physical_windows < logical_windows and reused_windows > 0 and size <= read_bytes < 2 * size,
+            f"Identical download windows were not shared: {delivery}")
+    note(f"The dedicated server opened {physical_windows} physical windows for {logical_windows} viewer windows, "
+         f"reading {read_bytes} bytes for {2 * size} bytes delivered.")
+
+    warm_started = time.monotonic()
+    restart("ViewerA")
+    server("near warm")
+    await_state("warm viewer rendering with current publication", lambda: displayed("ViewerA"))
+    require(number("ViewerA", "pulls") == number("ViewerA", "down") == 0,
+            "A warm process reused the view but sent a pull or downloaded body bytes")
+    note(f"A new ViewerA process rebuilt the current view from disk in {time.monotonic() - warm_started:.2f}s including startup, with zero pulls and zero body bytes.")
+
+    # ViewerB publishes the same generated model. ViewerA already caches that content from the Publisher.
+    client("ViewerB", "public")
+    await_state("ViewerB's public default", lambda: get("ViewerB", "viewerBKind") == "DEFAULT")
+    client("ViewerB", "select duplicate")
+    await_state("second same-hash publication", lambda: custom("ViewerB", "viewerB") and custom("ViewerA", "viewerB"))
+    require(get("ViewerB", "viewerBSha") == digest, "Independently packed identical fixture content changed hash")
+    await_state("same-hash duplicate staging file retires", lambda: len(body_files(size, digest)) == 1)
+    blob, = body_files(size, digest)
+    note(f"Two players published the same SHA-256 and shared one server body file ({digest}).")
+
+    client("ViewerA", f"pull {CANCEL_PULL_ID} {revision}")
+    await_state("first window of a cancellable real transfer", lambda: number("ViewerA", "cancelParts") == 8)
+    client("ViewerA", "cancel")
+    await_state("server acknowledges cancelling the in-flight transfer", lambda: number("ViewerA", "failedId") == CANCEL_PULL_ID
+                and get("ViewerA", "failedStatus") == "cancelled")
+    client("ViewerA", f"ack {8 * 24 * 1024}")
+    quiescent()
+    require(number("ViewerA", "cancelParts") == 8, "Late acknowledgement reactivated a cancelled transfer")
+    note("In-flight transfer stopped after eight parts. Late acknowledgement produced no additional part.")
+
+    server("op again")
+    client("ViewerB", "abandon-page")
+    await_state("abandoned management request receives a wire reply", lambda: number("ViewerB", "managerProbeId") > 0
+                and number("ViewerB", "managerWireId") == number("ViewerB", "managerProbeId"))
+    quiescent()
+    require(number("ViewerB", "managerAcceptedId") == 0, "Abandoned page response replaced the client result")
+    abandoned = number("ViewerB", "managerProbeId")
+    client("ViewerB", "clamped-page")
+    await_state("current management request accepts the clamped page", lambda: number("ViewerB", "managerAcceptedId") > abandoned
+                and number("ViewerB", "managerAcceptedId") == number("ViewerB", "managerProbeId")
+                and get("ViewerB", "managerAcceptedPage") == "0")
+    note("The operator client ignored an abandoned reply and accepted the matching request with its corrected page number.")
+    client("ViewerB", f"revoke {max(0, revision - 1)} operator")
+    quiescent()
+    require(custom(PUBLISHER) and number(PUBLISHER, "publisherRevision") == revision,
+            "An operator's stale revision removed the current publication")
+    client("ViewerB", f"revoke {revision} operator")
+    await_state("operator revocation and viewer release", lambda: get(PUBLISHER, "publisherKind") == "DEFAULT"
+                and get("ViewerA", "publisherKind") == "DEFAULT" and get("ViewerA", "publisherAssembly") == "false")
+    require(custom("ViewerB", "viewerB") and blob.is_file(), "Revocation destroyed another player's same-hash reference")
+    client("ViewerA", f"pull 1000003 {revision}")
+    await_state("revoked revision cannot be pulled", lambda: number("ViewerA", "failedId") == 1_000_003)
+    require(get("ViewerA", "publisherAssembly") == "false", "The old cached appearance was resurrected")
+    note("OP revoked the targeted revision, observers released it, and the unchanged same-hash publisher retained the body file.")
+
+    other_revision = number("ViewerB", "viewerBRevision")
+    previous_bytes = number("ViewerA", "down")
+    server("far")
+    await_state("ViewerA leaves tracking", lambda: get("ViewerA", "dimension") == "minecraft:the_nether"
+                and get("ViewerA", "viewerBKind") == "NONE")
+    client("ViewerA", f"pullB 1000004 {other_revision}")
+    await_state("server rejects a valid revision across dimensions", lambda: number("ViewerA", "failedId") == 1_000_004)
+    require(get("ViewerA", "failedStatus") == "not_tracking" and number("ViewerA", "down") == previous_bytes,
+            "Untracked player received model body or unexpected terminal status")
+    note("A normal viewer's explicit request for a valid publication across dimensions was denied with zero body bytes.")
+
+    server("near withdrawal")
+    await_state("normal viewer tracks the surviving publisher", lambda: custom("ViewerA", "viewerB"))
+    up_before_local = number("ViewerB", "up")
+    client("ViewerB", "rapid-local")
+    await_state("the final local mode withdraws the active public appearance", lambda: get("ViewerB", "clientMode") == "LOCAL"
+                and get("ViewerA", "viewerBMode") == "LOCAL" and not blob.exists())
+    quiescent()
+    require(get("ViewerA", "viewerBMode") == "LOCAL" and not body_files(size, digest)
+            and number("ViewerB", "up") == up_before_local, "An earlier selection survived the final LOCAL transition")
+    note("Two rapid public selections followed by LOCAL withdrew the live reference with zero additional upload bytes.")
+    client("ViewerB", "public again")
+    await_state("returning publisher's default", lambda: get("ViewerB", "viewerBKind") == "DEFAULT")
+    client("ViewerB", "select again")
+    await_state("returning publisher's new custom reference", lambda: custom("ViewerB", "viewerB"))
+
+    require(len(body_files(size, digest)) == 1, "Expected one new file before the shutdown test")
+    client("ViewerB", "disable operator")
+    await_state("operator disables uploads and withdraws the second publication", lambda: get("ViewerB", "uploads") == "false"
+                and get("ViewerB", "viewerBKind") == "DEFAULT" and not body_files(size, digest))
+    note("Disabling uploads withdrew the last reference, restored the default, and removed the server body file.")
+
+
+def run_old_peer_scenario(args, work, signals, watch, marker, wait_for):
+    def await_state(description, predicate):
+        wait_for(description, predicate, watch, args.timeout)
+
+    def report(name):
+        path = signals / name
+        return dict(line.split("=", 1) for line in path.read_text().splitlines()) if path.is_file() else {}
+
+    def apply(signal, acknowledgement, action):
+        marker(signals, signal, action)
+        path = signals / acknowledgement
+        await_state(f"{signal} {action}", lambda: path.is_file() and path.read_text() == action)
+
+    def send(role, action):
+        apply(f"action-{role}", f"applied-{role}", action)
+
+    def operate(action):
+        apply("server-action", "server-applied", action)
+
+    def assert_old_peer_isolated():
+        old = report("old-ViewerA")
+        require(old.get("tracked") == "true" and old.get("negotiated") == "false"
+                and old.get("publication") == "false" and old.get("remoteAssembly") == "false"
+                and old.get("listed") == "false" and old.get("modelPayloads") == "0"
+                and old.get("renderModel") not in ("showcase-directory", "local/showcase-fixture"),
+                f"Historical client received standalone model state or wire payloads: {old}")
+
+    await_state("both standalone peers and historical peer ready", lambda: all(
+        report(name).get("ready") == "1" for name in ("state-Publisher", "state-ViewerB", "old-ViewerA")))
+    operate("commands")
+    operate("stage")
+    operate("op")
+    send("ViewerB", "enable operator")
+    await_state("uploads enabled on standalone publisher", lambda: report("state-Publisher").get("uploads") == "true")
+    send("Publisher", "public")
+    await_state("standalone publisher's public default", lambda: report("state-Publisher").get("publisherKind") == "DEFAULT")
+    send("Publisher", "select public")
+    await_state("standalone publisher's custom model", lambda: report("state-Publisher").get("publisherKind") == "CUSTOM")
+    operate("near")
+    await_state("standalone observer renders publication beside historical observer", lambda:
+                report("state-ViewerB").get("publisherRendered") == "true"
+                and int(report("state-ViewerB").get("down", "0")) > 0
+                and report("old-ViewerA").get("tracked") == "true")
+    assert_old_peer_isolated()
+    operate("directory")
+    await_state("standalone observer renders the forced directory model", lambda:
+                report("state-ViewerB").get("publisherKind") == "FORCED_DIRECTORY"
+                and report("state-ViewerB").get("publisherBoundModel") == "showcase-directory"
+                and report("state-ViewerB").get("publisherModelReady") == "true")
+    deadline = time.monotonic() + 1
+    await_state("historical peer wire observation interval", lambda: time.monotonic() >= deadline)
+    assert_old_peer_isolated()
+    require(report("state-ViewerB").get("oldDataModel") == "false", "Client indexed synthetic historical model")
+    message = ("Historical .2 client joined and tracked the publisher with zero model payloads and no model "
+               "negotiation or publication. The standalone observer rendered the publication and the forced directory "
+               "model. The standalone server exposes only its own command and ignores the old model directory.")
+    (work / "scenario.txt").write_text(message + "\n", encoding="utf-8")
+    print(message, flush=True)
+
+
+def run_actions_scenario(args, work, signals, watch, marker, wait_for):
+    def await_state(description, predicate):
+        wait_for(description, predicate, watch, args.timeout)
+
+    def state(role):
+        path = signals / f"state-{role}"
+        return dict(line.split("=", 1) for line in path.read_text().splitlines()) if path.is_file() else {}
+
+    def send(role, action):
+        marker(signals, f"action-{role}", action)
+        path = signals / f"applied-{role}"
+        await_state(f"{role} {action}", lambda: path.is_file() and path.read_text() == action)
+
+    def server(action):
+        marker(signals, "server-action", action)
+        path = signals / "server-applied"
+        await_state(f"server {action}", lambda: path.is_file() and path.read_text() == action)
+
+    def near():
+        return all(state(role).get("inLevel") == "true" and state(role).get("publisherRendered") == "true"
+                   for role in VIEWERS)
+
+    def action_announced(name):
+        report = state(PUBLISHER)
+        return (report.get("publisherAction") == name
+                and int(report.get("publisherActionEnd", "0")) > int(report.get("publisherActionStart", "0")))
+
+    def seek(role):
+        return int(state(role).get("actionSeek", "-1"))
+
+    def note(message):
+        with (work / "scenario.txt").open("a", encoding="utf-8") as evidence:
+            evidence.write(message + "\n")
+        print(message, flush=True)
+
+    await_state("three upgraded clients ready", lambda: all(state(role).get("ready") == "1" for role in (PUBLISHER, *VIEWERS)))
+    server("stage")
+    server("near vanilla")
+    send(PUBLISHER, "vanilla")
+    await_state("local effective Vanilla mode and observer Vanilla reference", lambda: state(PUBLISHER).get("selfVanilla") == "true"
+                and all(state(role).get("publisherKind") == "VANILLA" and state(role).get("publisherMode") == "VANILLA"
+                        for role in VIEWERS))
+    require(state(PUBLISHER).get("up") == "0" and all(state(role).get("down") == "0" for role in VIEWERS),
+            "Vanilla mode transferred a model body")
+    note("Vanilla mode became effective on the publisher, was observed by both clients, and transferred zero model bytes.")
+
+    server("stage late")
+    await_state("both observers outside the publisher dimension", lambda: all(state(role).get("dimension") == "minecraft:the_nether"
+                    and state(role).get("inLevel") == "false" for role in VIEWERS))
+    server("op")
+    send("ViewerB", "enable operator")
+    await_state("publisher upload enabled", lambda: state(PUBLISHER).get("uploads") == "true")
+    send(PUBLISHER, "public")
+    await_state("publisher default", lambda: state(PUBLISHER).get("publisherKind") == "DEFAULT")
+    send(PUBLISHER, "select animated")
+    await_state("validated animated fixture and local animation readiness",
+                lambda: state(PUBLISHER).get("publisherKind") == "CUSTOM"
+                and state(PUBLISHER).get("publisherTexture") == "§aSurface"
+                and state(PUBLISHER).get("actionReady") == "true")
+    note("The public appearance retained the texture key with a Minecraft formatting marker.")
+    send(PUBLISHER, "play extra0")
+    await_state("bounded long action announced", lambda: action_announced("extra0"))
+    server("near late")
+    await_state("late observers consume elapsed animation offsets", lambda: near() and all(seek(role) > 0 for role in VIEWERS))
+    note(f"The real render predicates sought an already-running action {seek('ViewerA')} and {seek('ViewerB')} ticks after start.")
+
+    action_roles = (PUBLISHER, *VIEWERS)
+    await_state("the long action is playing on the owner and both observers", lambda: all(
+        state(role).get("publisherAction") == "extra0" and state(role).get("publisherSwitching") == "true"
+        and state(role).get("publisherSelectedAction") == "extra0" for role in action_roles))
+    original_end = int(state(PUBLISHER)["publisherActionEnd"])
+    send(PUBLISHER, "walk")
+    await_state("stock client consumes the forward key and stops its own action", lambda:
+                state(PUBLISHER).get("forwardConsumed") == "true" and state(PUBLISHER).get("publisherSwitching") == "false")
+    stop_deadline = time.monotonic() + 5
+    await_state("look action stops on all clients before expiration", lambda: time.monotonic() >= stop_deadline or all(
+        state(role).get("publisherAction") == "" and state(role).get("publisherSwitching") == "false"
+        for role in action_roles))
+    stopped = {role: state(role) for role in action_roles}
+    require(all(report.get("publisherAction") == "" and report.get("publisherSwitching") == "false"
+                for report in stopped.values()), "Movement stopped the owner's animation, but action remained on: "
+                + ", ".join(f"{role}={report.get('publisherAction')!r}/{report.get('publisherSwitching')}"
+                            for role, report in stopped.items()))
+    remaining = min(original_end - int(report["clock"]) for report in stopped.values())
+    require(remaining >= 60 and near(), "Action stop was not observed on the rendered model well before expiry")
+    note(f"Forward input stopped the owner's emote and both observers cleared it with {remaining} ticks left before natural expiry.")
+
+    server("stage expired")
+    await_state("both observers detached before the short action", lambda: all(state(role).get("dimension") == "minecraft:the_nether"
+                    and state(role).get("publisherKind") == "NONE" for role in VIEWERS))
+    send(PUBLISHER, "play extra1")
+    await_state("bounded short action announced", lambda: action_announced("extra1"))
+    end = int(state(PUBLISHER)["publisherActionEnd"])
+    await_state("the short action ends before the observers return", lambda: int(state(PUBLISHER).get("clock", "0")) >= end + 5)
+    server("near expired")
+    await_state("the model renders again after the short action deadline", near)
+    settle_until = time.monotonic() + 1
+    await_state("check rendered clients after animation deadline", lambda: time.monotonic() >= settle_until)
+    require(all(state(role).get("expiredSeeks") == "0" for role in VIEWERS), "A late client played an already-expired action")
+    note("Both late observers rendered the model after a second action's expiration without seeking that expired action.")
+
+    def executed_parity(role):
+        report = state(role)
+        timeline = float(report.get("parityTimeline", "nan"))
+        return (report.get("publisherRendered") == "true" and report.get("parityEntry") == "29.0"
+                and report.get("parityExit") == "31.0" and report.get("parityRunning") == "37.0"
+                and 22 <= timeline <= 23 and int(report.get("paritySounds", "0")) > 0
+                and report.get("parityVehicle") == "true" and report.get("parityProjectile") == "true"
+                and report.get("parityWidth") == "0.625" and report.get("parityHeight") == "0.75")
+
+    await_state("observer controller state, function/timeline result, queued sound, attachments and model scales", lambda:
+                all(executed_parity(role) for role in VIEWERS))
+    note("Both observers executed the controller's on-entry, transition and on-exit callbacks, ran the timeline's "
+         "model function with a loop and random math, queued a custom model sound, and assembled both attachment "
+         "types and model scales from the publication.")
+
+    await_state("observers accepted a particle spawned by the timeline script", lambda:
+                all(state(role).get("parityParticle") == "true" for role in VIEWERS))
+    note("The published timeline's ysm.particle call succeeded on both observers.")
+
+    send(PUBLISHER, "sync-model-event")
+    await_state("observers execute their model's @sync handler with the relayed argument", lambda:
+                all(state(role).get("paritySync") == "41.0" for role in VIEWERS))
+    note("The publisher's imported function called ysm.sync and both observers evaluated their @sync script with 41.")
+
+    send(PUBLISHER, "authored-radio")
+    await_state("both observers evaluate the authored radio's string assignment", lambda:
+                all(state(role).get("parityRadio") == "cobalt" for role in VIEWERS))
+    note("The published model's authored radio option set the scoped string to cobalt on both observers.")
+
+    def attachments_are(cart, arrow):
+        return all((report.get("cartState"), report.get("arrowState")) == (cart, arrow)
+                   for report in (state(role) for role in VIEWERS))
+
+    server("attachments")
+    await_state("both observers bind the published model to stock minecart and arrow entities", lambda:
+                attachments_are("remote", "remote"))
+    server("dismount")
+    await_state("dismounted minecart returns to vanilla while the arrow retains the model", lambda:
+                attachments_are("vanilla", "remote"))
+    server("ownerless")
+    await_state("already-tracked arrow returns to vanilla without an owner", lambda:
+                attachments_are("vanilla", "vanilla"))
+    server("restore-owner")
+    await_state("already-tracked arrow binds when the publisher becomes its owner", lambda:
+                attachments_are("vanilla", "remote"))
+    server("swap-owner")
+    await_state("already-tracked arrow returns to vanilla for a different owner", lambda:
+                attachments_are("vanilla", "vanilla"))
+    server("restore-owner before withdrawal")
+    await_state("already-tracked arrow binds once more for the publisher", lambda:
+                attachments_are("vanilla", "remote"))
+    send(PUBLISHER, "local withdraw attachments")
+    await_state("publication withdrawal clears the arrow renderer", lambda: attachments_are("vanilla", "vanilla"))
+    note("Both observers bound the remote model to a stock minecart and arrow. The cart released on dismount. "
+         "The arrow followed owner changes on the same tracked entity and released on publication withdrawal.")
+
+    send(PUBLISHER, "model-menu")
+    await_state("the model menu initializes its model filter controls", lambda:
+                state(PUBLISHER).get("modelMenu") in ("without-auth", "with-auth"))
+    require(state(PUBLISHER).get("modelMenu") == "without-auth", "The model menu showed an empty authorization filter")
+    await_state("both same-named source widgets are at the root of the actual picker", lambda:
+                state(PUBLISHER).get("modelRootCards") == "2" and state(PUBLISHER).get("modelCollisionSafe") == "true"
+                and state(PUBLISHER).get("syntheticLocalFolder") == "false")
+    note("The model menu showed both same-named models at its root, with the local source distinguished from the server directory.")
+    send(PUBLISHER, "pick-local prepare")
+    send(PUBLISHER, "pick-local install")
+    await_state("the local model card selects its exact source", lambda: state(PUBLISHER).get("selfAtLocalCard") == "true")
+    send(PUBLISHER, "legacy-local-favorite")
+    await_state("legacy local favorite resolves to the local card alone", lambda:
+                state(PUBLISHER).get("favoriteLocalCard") == "true" and state(PUBLISHER).get("favoriteDirectoryCard") == "false")
+    send(PUBLISHER, "toggle-favorite clear")
+    await_state("the actual star button removes the old favorite", lambda: state(PUBLISHER).get("favoriteLocalCard") == "false")
+    send(PUBLISHER, "toggle-favorite add")
+    await_state("the actual star button saves only the local card", lambda:
+                state(PUBLISHER).get("favoriteLocalCard") == "true" and state(PUBLISHER).get("favoriteDirectoryCard") == "false")
+    before = int(state(PUBLISHER)["up"])
+    send(PUBLISHER, "public choose directory")
+    await_state("the public default is ready before choosing a server model", lambda: state(PUBLISHER).get("publisherKind") == "DEFAULT")
+    # The first click on a deferred directory entry starts its loader. Retry the normal button once ready.
+    send(PUBLISHER, "pick-directory prepare")
+    await_state("the selected directory texture and model are ready in the picker", lambda:
+                state(PUBLISHER).get("directoryCardReady") == "true")
+    send(PUBLISHER, "pick-directory apply")
+    await_state("the same-named server card publishes its directory reference", lambda:
+                state(PUBLISHER).get("publisherKind") == "DIRECTORY" and state(PUBLISHER).get("publisherModel") == "showcase-fixture")
+    require(int(state(PUBLISHER)["up"]) == before, "Selecting a server directory card uploaded the local model")
+    note("The two cards selected their own sources. The legacy favorite and the star button marked only the local card, and choosing the server card uploaded zero model bytes.")
+
+
+def run_local_model(args, work, signals, watch, marker, wait_for):
+    def report(role):
+        path = signals / f"state-{role}"
+        return dict(line.split("=", 1) for line in path.read_text().splitlines()) if path.is_file() else {}
+
+    def await_state(description, predicate):
+        wait_for(description, predicate, watch, args.timeout)
+
+    def apply(signal, acknowledgement, action):
+        marker(signals, signal, action)
+        path = signals / acknowledgement
+        await_state(f"{signal} {action}", lambda: path.is_file() and path.read_text() == action)
+
+    def client(role, action):
+        apply(f"action-{role}", f"applied-{role}", action)
+
+    def server(action):
+        apply("server-action", "server-applied", action)
+
+    def both_viewers(predicate):
+        return all(predicate(report(role)) for role in VIEWERS)
+
+    await_state("imported model ready in isolated publisher", lambda: report(PUBLISHER).get("importedModelReady") == "true"
+                and both_viewers(lambda state: state.get("ready") == "1"))
+    server("stage")
+    server("op")
+    client("ViewerB", "enable operator")
+    await_state("publisher uploads enabled", lambda: report(PUBLISHER).get("uploads") == "true")
+    client(PUBLISHER, "public")
+    await_state("publisher starts from public default", lambda: report(PUBLISHER).get("publisherKind") == "DEFAULT")
+    client(PUBLISHER, "select-imported")
+
+    def uploaded_or_rejected():
+        state = report(PUBLISHER)
+        upload_status = state.get("uploadStatus", "")
+        if state.get("clientStatus", "").startswith("pack_") or upload_status not in ("", "published"):
+            raise RuntimeError(f"Imported .ysm rejected: {upload_status or state['clientStatus']}")
+        return state.get("publisherKind") == "CUSTOM"
+
+    await_state("server validates imported .ysm publication", uploaded_or_rejected)
+    server("near")
+    await_state("both observers assemble and bind imported runtime model", lambda: both_viewers(lambda state:
+                state.get("publisherAssembly") == "true" and state.get("publisherRendered") == "true"
+                and int(state.get("down", "0")) > 0))
+    client(PUBLISHER, "local withdraw")
+    await_state("both observers release imported runtime model", lambda: both_viewers(lambda state:
+                state.get("publisherMode") == "LOCAL" and state.get("publisherAssembly") == "false"
+                and state.get("publisherRendered") == "false"))
+    size = int(report(PUBLISHER)["up"])
+    message = f"Imported .ysm validated ({size} runtime bytes), rendered on both observers, and released on withdrawal."
+    (work / "scenario.txt").write_text(message + "\n", encoding="utf-8")
+    print(message, flush=True)
+
+
+def run_restart_policy(args, work, signals, watch, reboot, marker, wait_for):
+    roles = (PUBLISHER, *VIEWERS)
+    expected = {"uploads": "true", "maxPacked": "786432", "maxUnpacked": "1572864", "uploadsGlobal": "3",
+                "uploadWindow": "2", "pullsPerClient": "1", "pullsGlobal": "5"}
+
+    def state(role):
+        path = signals / f"state-{role}"
+        return dict(line.split("=", 1) for line in path.read_text().splitlines()) if path.is_file() else {}
+
+    def await_state(description, predicate):
+        wait_for(description, predicate, watch, args.timeout)
+
+    def action(command, role=None):
+        signal, ack = (f"action-{role}", f"applied-{role}") if role else ("server-action", "server-applied")
+        marker(signals, signal, command)
+        path = signals / ack
+        await_state(command, lambda: path.is_file() and path.read_text() == command)
+
+    def policy_matches(role):
+        report = state(role)
+        return all(report.get(field) == value for field, value in expected.items())
+
+    def server_bodies():
+        return list((work / "server").glob("**/openysm_showcase/session-*/pack-*.part"))
+
+    def note(message):
+        with (work / "scenario.txt").open("a", encoding="utf-8") as evidence:
+            evidence.write(message + "\n")
+        print(message, flush=True)
+
+    await_state("initial LookProtocol policy", lambda: all(state(role).get("ready") == "1" for role in roles))
+    require(state(PUBLISHER).get("uploads") == "false" and state(PUBLISHER).get("maxPacked") != expected["maxPacked"],
+            "Fresh server already has the restart scenario limits")
+    scope = state(PUBLISHER)["serverScope"]
+    action("stage")
+    action("op")
+    action("restart-limits", "ViewerB")
+    await_state("custom operator limits on all three clients", lambda: all(map(policy_matches, roles)))
+    action("public", PUBLISHER)
+    await_state("publisher's default before explicit selection", lambda: state(PUBLISHER).get("publisherKind") == "DEFAULT")
+    action("select pre-restart", PUBLISHER)
+    await_state("custom publication exists before shutdown", lambda: state(PUBLISHER).get("publisherKind") == "CUSTOM"
+                and len(server_bodies()) == 1)
+    action("near pre-restart")
+    await_state("tracked custom model was actually rendered before shutdown", lambda: state("ViewerA").get("publisherRendered") == "true")
+    note("OP changed all showcase limits and the publisher was rendered with an active custom model before shutdown.")
+
+    action("deop")
+    await_state("OP change was revoked before rejoin", lambda: state("ViewerB").get("operator") == "false")
+    (world_dir,) = (work / "server").glob("*/openysm_showcase/server-scope")
+    require(world_dir.read_text() == scope, "Server scope does not match its existing world file")
+    signals, watch = reboot()
+    await_state("persisted policy is negotiated on all restarted connections", lambda: all(map(policy_matches, roles)))
+    require(all(state(role).get("serverScope") == scope for role in roles) and world_dir.read_text() == scope,
+            "Restart did not reopen the same dedicated world identity")
+    action("near post-restart")
+    await_state("normal observers track the unpublished player after restart", lambda: state("ViewerA").get("publisherMode") == "LOCAL"
+                and state("ViewerA").get("publisherKind") == "VANILLA")
+    action("op")
+    action("manage operator", "ViewerB")
+    await_state("operator receives the post-restart listing", lambda: state("ViewerB").get("managerStatus") == "ok")
+    require(state("ViewerB").get("rows") == "0" and not server_bodies(), "Restart restored a temporary publication")
+    require(state("ViewerA").get("down") == "0" and state("ViewerA").get("publisherRendered") == "false",
+            "Viewer displayed or pulled the former publication after restart")
+    note("After normal restart of the same world, all seven limits persisted, the management listing was empty, and the prior publication had no body file or viewer download.")

@@ -1,0 +1,263 @@
+package org.openysm.showcase.publication.server;
+
+import org.openysm.showcase.OpenYsmShowcase;
+import org.openysm.showcase.publication.LookPackage;
+import org.openysm.showcase.publication.LookProtocol.Offer;
+
+import java.io.EOFException;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+
+import static org.openysm.showcase.publication.LookProtocol.CHUNK_BYTES;
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardOpenOption.CREATE_NEW;
+import static java.nio.file.StandardOpenOption.READ;
+import static java.nio.file.StandardOpenOption.WRITE;
+
+/** Owns the isolated, compressed, disposable server copies and the bounded disk queues. */
+final class ShowcaseFiles {
+    private static final Pattern RUN_NAME = Pattern.compile("session-[0-9]+");
+    private static final Pattern PACK_NAME = Pattern.compile("pack-[0-9a-f-]{36}\\.part");
+    private static final Set<Path> LIVE_DIRECTORIES = ConcurrentHashMap.newKeySet();
+    private static final String SCOPE_NAME = "server-scope";
+    private static final long STORAGE_LIMIT = 256L * 1024 * 1024;
+    private static final int FILE_LIMIT = 1024;
+    private static final long DELETE_RETRY_NANOS = TimeUnit.SECONDS.toNanos(5);
+
+    final UUID scope;
+    private final Path directory;
+    private final ThreadPoolExecutor writers = workers("upload", 2, 64);
+    private final ThreadPoolExecutor readers = workers("pull", 2, 64);
+    private final ConcurrentLinkedQueue<Runnable> completions = new ConcurrentLinkedQueue<>();
+    // Server-thread owned. A reservation survives transition from staging to publication and deletion.
+    private final Map<Path, Integer> reservations = new HashMap<>();
+    private final Map<Path, PendingDelete> deletions = new LinkedHashMap<>();
+    private long reservedBytes;
+
+    private ShowcaseFiles(UUID scope, Path directory) {
+        this.scope = scope;
+        this.directory = directory;
+    }
+
+    static ShowcaseFiles open(Path worldRoot) throws IOException {
+        Path root = worldRoot.toRealPath().resolve(OpenYsmShowcase.MOD_ID);
+        if (Files.notExists(root, NOFOLLOW_LINKS)) Files.createDirectory(root);
+        if (!Files.isDirectory(root, NOFOLLOW_LINKS)) throw new IOException("Invalid showcase cache directory");
+        Path identity = root.resolve(SCOPE_NAME);
+        UUID scope;
+        if (Files.notExists(identity, NOFOLLOW_LINKS)) {
+            scope = UUID.randomUUID();
+            Files.writeString(identity, scope.toString(), CREATE_NEW, WRITE, NOFOLLOW_LINKS);
+        } else {
+            if (!Files.isRegularFile(identity, NOFOLLOW_LINKS) || Files.size(identity) != 36) {
+                throw new IOException("Invalid showcase server scope file");
+            }
+            try {
+                String text = Files.readString(identity);
+                scope = UUID.fromString(text);
+                if (!scope.toString().equals(text)) throw new IllegalArgumentException();
+            } catch (IllegalArgumentException e) {
+                throw new IOException("Invalid showcase server scope UUID", e);
+            }
+        }
+        try (var directories = Files.newDirectoryStream(root)) {
+            for (Path oldRun : directories) {
+                if (!RUN_NAME.matcher(oldRun.getFileName().toString()).matches()) continue;
+                if (LIVE_DIRECTORIES.contains(oldRun) || !sweep(oldRun)) {
+                    throw new IOException("Previous showcase session could not be cleaned: " + oldRun);
+                }
+            }
+        }
+        Path directory = Files.createTempDirectory(root, "session-");
+        LIVE_DIRECTORIES.add(directory);
+        return new ShowcaseFiles(scope, directory);
+    }
+
+    Path reservePackage(int expectedBytes) {
+        if (expectedBytes <= 0 || expectedBytes > STORAGE_LIMIT - reservedBytes || reservations.size() >= FILE_LIMIT) return null;
+        Path path = directory.resolve("pack-" + UUID.randomUUID() + ".part");
+        reservations.put(path, expectedBytes);
+        reservedBytes += expectedBytes;
+        return path;
+    }
+
+    boolean writeAsync(Runnable task) {
+        return submit(writers, task);
+    }
+
+    boolean readAsync(Runnable task) {
+        return submit(readers, task);
+    }
+
+    void complete(Runnable callback) {
+        completions.add(callback);
+    }
+
+    void drainCompletions() {
+        for (Runnable done; (done = completions.poll()) != null; ) done.run();
+    }
+
+    void releasePackage(Path path) {
+        if (!reservations.containsKey(path)) throw new IllegalArgumentException("Not a reserved showcase package");
+        deletions.computeIfAbsent(path, ignored -> new PendingDelete());
+    }
+
+    void retryDeletes(long now) {
+        int scheduled = 0;
+        for (var entry : deletions.entrySet()) {
+            Path path = entry.getKey();
+            PendingDelete deletion = entry.getValue();
+            if (deletion.working || deletion.failed && now - deletion.failedAt < DELETE_RETRY_NANOS) continue;
+            if (!writeAsync(() -> {
+                IOException failure = null;
+                try {
+                    if (!Files.isDirectory(directory, NOFOLLOW_LINKS)) throw new IOException("Showcase session directory missing");
+                    Files.deleteIfExists(path);
+                } catch (IOException e) {
+                    failure = e;
+                }
+                IOException result = failure;
+                complete(() -> finishDelete(path, deletion, result));
+            })) break;
+            deletion.working = true;
+            if (++scheduled == 8) break;
+        }
+    }
+
+    private void finishDelete(Path path, PendingDelete deletion, IOException failure) {
+        deletion.working = false;
+        if (failure == null) {
+            deletions.remove(path);
+            reservedBytes -= reservations.remove(path);
+        } else {
+            if (!deletion.failed) OpenYsmShowcase.LOGGER.warn("[Showcase] Will retry temporary package deletion {}", path, failure);
+            deletion.failed = true;
+            deletion.failedAt = System.nanoTime();
+        }
+    }
+
+    private static final class PendingDelete {
+        boolean working;
+        boolean failed;
+        long failedAt;
+    }
+
+    static void writeWindow(Path path, int offset, List<byte[]> chunks) throws IOException {
+        try (FileChannel channel = offset == 0
+                ? FileChannel.open(path, CREATE_NEW, WRITE, NOFOLLOW_LINKS)
+                : FileChannel.open(path, WRITE, NOFOLLOW_LINKS)) {
+            if (channel.size() != offset) throw new IOException("Unexpected showcase staging size");
+            channel.position(offset);
+            ByteBuffer[] buffers = new ByteBuffer[chunks.size()];
+            long remaining = 0;
+            for (int i = 0; i < buffers.length; i++) {
+                byte[] bytes = chunks.get(i);
+                buffers[i] = ByteBuffer.wrap(bytes);
+                remaining += bytes.length;
+            }
+            while (remaining > 0) remaining -= channel.write(buffers);
+        }
+    }
+
+    static Validation validate(Path path, Offer offer) {
+        try {
+            // The validator hashes the actual compressed stream as it checks its schema and sizes.
+            LookPackage.Descriptor descriptor = LookPackage.validate(path, offer.packedBytes(), offer.unpackedBytes());
+            if (descriptor.packedBytes() != offer.packedBytes() || descriptor.unpackedBytes() != offer.unpackedBytes()) {
+                return new Validation(null, "invalid_package");
+            }
+            if (!descriptor.sha256().equals(offer.sha256())) return new Validation(null, "hash_mismatch");
+            return new Validation(descriptor, "published");
+        } catch (IOException | RuntimeException e) {
+            return new Validation(null, "invalid_package");
+        }
+    }
+
+    record Validation(LookPackage.Descriptor descriptor, String status) {}
+
+    static List<byte[]> readWindow(Path path, int offset, int remaining, int window) throws IOException {
+        List<byte[]> chunks = new ArrayList<>(window);
+        try (FileChannel channel = FileChannel.open(path, READ, NOFOLLOW_LINKS)) {
+            channel.position(offset);
+            while (remaining > 0 && chunks.size() < window) {
+                byte[] bytes = new byte[Math.min(remaining, CHUNK_BYTES)];
+                ByteBuffer buffer = ByteBuffer.wrap(bytes);
+                while (buffer.hasRemaining()) {
+                    if (channel.read(buffer) < 0) throw new EOFException("Truncated showcase package");
+                }
+                remaining -= bytes.length;
+                chunks.add(bytes);
+            }
+        }
+        // Owned by the shared read body. Transport encoders may read but never mutate these arrays.
+        return List.copyOf(chunks);
+    }
+
+    void close() {
+        writers.shutdown();
+        readers.shutdown();
+        Thread.ofPlatform().daemon(true).name("ysm-showcase-cleanup").start(() -> {
+            try {
+                writers.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
+                readers.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
+                sweep(directory);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                LIVE_DIRECTORIES.remove(directory);
+            }
+        });
+    }
+
+    private static ThreadPoolExecutor workers(String kind, int threads, int capacity) {
+        return new ThreadPoolExecutor(threads, threads, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(capacity),
+                Thread.ofPlatform().daemon(true).name("ysm-showcase-" + kind + "-", 0).factory());
+    }
+
+    private static boolean submit(ThreadPoolExecutor executor, Runnable task) {
+        try {
+            executor.execute(task);
+            return true;
+        } catch (RejectedExecutionException e) {
+            return false;
+        }
+    }
+
+    private static boolean sweep(Path run) {
+        if (!Files.isDirectory(run, NOFOLLOW_LINKS)) return Files.notExists(run, NOFOLLOW_LINKS);
+        try (var paths = Files.newDirectoryStream(run)) {
+            for (Path path : paths) {
+                if (PACK_NAME.matcher(path.getFileName().toString()).matches() && Files.isRegularFile(path, NOFOLLOW_LINKS)) {
+                    Files.deleteIfExists(path);
+                }
+            }
+        } catch (IOException e) {
+            OpenYsmShowcase.LOGGER.warn("[Showcase] Could not clean temporary packages in {}", run, e);
+            return false;
+        }
+        try {
+            Files.deleteIfExists(run);
+            return true;
+        } catch (IOException e) {
+            OpenYsmShowcase.LOGGER.warn("[Showcase] Could not remove temporary path {}", run, e);
+            return false;
+        }
+    }
+}

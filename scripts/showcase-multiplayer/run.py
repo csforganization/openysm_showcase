@@ -1,0 +1,516 @@
+#!/usr/bin/env python3
+"""Run supplied OpenYSM jar on cached Fabric 26.2 with isolated TCP clients."""
+
+import argparse
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCES = ROOT / "src/showcaseTest"
+MC = "26.2"
+LOADER = "0.19.5"
+API = "0.161.1+26.2"
+GAMETEST = "4.0.23+4a7fa0819e"
+ROLES = ("Publisher", "ViewerA", "ViewerB")
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.1.0+mc26.2.jar"
+
+
+def artifact(cache, coordinate, filename=None):
+    group, name, version, *classifier = coordinate.split(":")
+    suffix = "-" + classifier[0] if classifier else ""
+    filename = filename or f"{name}-{version}{suffix}.jar"
+    choices = sorted((cache / group / name / version).glob(f"*/{filename}"))
+    if not choices:
+        raise RuntimeError(f"Missing cached artifact {coordinate} ({filename}) in {cache}")
+    return choices[0]
+
+
+def linux_library(library):
+    if "rules" not in library:
+        return True
+    machine = platform.machine()
+    arch = {"x86_64": "x86_64", "aarch64": "arm64"}.get(machine, machine)
+    allowed = False
+    for rule in library["rules"]:
+        system = rule.get("os", {})
+        if rule.get("features") or system.get("name", "linux") != "linux":
+            continue
+        if "arch" in system and system["arch"] not in (arch, machine):
+            continue
+        if "version" in system:
+            raise RuntimeError(f"Unsupported launcher OS rule {rule}")
+        allowed = rule["action"] == "allow"
+    return allowed
+
+
+def write_if_matches(archive, entry, target, sha256):
+    data = archive.read(entry)
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise RuntimeError(f"Invalid server bundle entry {entry}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+
+
+def launch_inputs(home, work):
+    loom = home / "caches/fabric-loom"
+    cache = home / "caches/modules-2/files-2.1"
+    minecraft = loom / MC
+    version = json.loads((minecraft / "mojang_minecraft_info.json").read_text())
+    loader = artifact(cache, f"net.fabricmc:fabric-loader:{LOADER}")
+    api = artifact(cache, f"net.fabricmc.fabric-api:fabric-api:{API}")
+    gametest = artifact(cache, f"net.fabricmc.fabric-api:fabric-gametest-api-v1:{GAMETEST}")
+    with zipfile.ZipFile(loader) as archive:
+        fabric = json.loads(archive.read("fabric-installer.json"))
+    libraries = fabric["libraries"]
+    common = [loader, *(artifact(cache, lib["name"]) for lib in libraries["common"])]
+    client = [minecraft / "minecraft-client.jar", *common]
+    for lib in version["libraries"]:
+        if linux_library(lib):
+            filename = Path(lib["downloads"]["artifact"]["path"]).name
+            client.append(artifact(cache, lib["name"], filename))
+    server = list(common)
+    with zipfile.ZipFile(minecraft / "minecraft-server.jar") as archive:
+        for folder in ("versions", "libraries"):
+            for row in archive.read(f"META-INF/{folder}.list").decode().splitlines():
+                digest, _, name = row.split("\t")
+                target = work / "server-runtime" / folder / name
+                write_if_matches(archive, f"META-INF/{folder}/{name}", target, digest)
+                server.append(target)
+    client_natives = work / "client-natives"
+    client_natives.mkdir()
+    for jar in client:
+        if "-natives-linux" in jar.name:
+            with zipfile.ZipFile(jar) as archive:
+                for entry in archive.namelist():
+                    name = Path(entry).name
+                    if name.endswith(".so"):
+                        (client_natives / name).write_bytes(archive.read(entry))
+    asset_index = f'{MC}-{version["assetIndex"]["id"]}'
+    assets = loom / "assets"
+    if not (assets / "indexes" / f"{asset_index}.json").is_file():
+        raise RuntimeError(f"Missing cached assets index {asset_index} in {assets}")
+    return client, server, api, gametest, client_natives, assets, asset_index, fabric["mainClass"]
+
+
+def classpath(paths):
+    return os.pathsep.join(str(path) for path in paths)
+
+
+def build_fixture(javac, work, client, mod, api, gametest, mode):
+    api_jars = []
+    with zipfile.ZipFile(api) as archive:
+        for entry in archive.namelist():
+            if entry.startswith("META-INF/jars/") and entry.endswith(".jar"):
+                target = work / "compile-api" / Path(entry).name
+                target.parent.mkdir(exist_ok=True)
+                target.write_bytes(archive.read(entry))
+                api_jars.append(target)
+    classes = work / f"fixture-classes-{mode}"
+    source = SOURCES / "oldPeer" if mode == "old-peer" else SOURCES
+    files = sorted((source / "java").rglob("*.java"))
+    if mode == "old-peer":
+        files.append(next((SOURCES / "java").rglob("Signals.java")))
+    elif mode == "smoke":
+        names = {"ShowcaseGameTest.java", "FixtureClient.java", "Signals.java", "GameTestServerMixin.java"}
+        files = [file for file in files if file.name in names]
+    result = subprocess.run([javac, "-proc:none", "--release", "25", "-encoding", "UTF-8",
+                             "-classpath", classpath([*client, mod, gametest, *api_jars]),
+                             "-d", str(classes), *(str(path) for path in files)], cwd=work)
+    if result.returncode:
+        raise RuntimeError(f"Fixture javac exited with code {result.returncode}")
+    fixture = work / f"showcase-test-{mode}.jar"
+    metadata = json.loads((source / "resources/fabric.mod.json").read_text())
+    mixin_name, = metadata["mixins"]
+    mixins = json.loads((source / "resources" / mixin_name).read_text())
+    if mode == "smoke":
+        del mixins["client"]
+        metadata["entrypoints"]["client"].pop()
+    if mode == "actions":
+        mixins["client"].extend(("ActionSeekMixin", "ModelMenuTooltipAccessor",
+                                 "AnimationObservationMixin", "AudioObservationMixin"))
+    with zipfile.ZipFile(fixture, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("fabric.mod.json", json.dumps(metadata))
+        archive.writestr(mixin_name, json.dumps(mixins))
+        for path in sorted(classes.rglob("*.class")):
+            archive.write(path, path.relative_to(classes))
+    return fixture
+
+
+def available_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def sanitized_env():
+    env = os.environ.copy()
+    for name in ("JDK_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH",
+                 "XAUTHORITY", "OPENYSM_SHOWCASE_CORE_LIB", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME",
+                 "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "DBUS_SESSION_BUS_ADDRESS"):
+        env.pop(name, None)
+    env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+    env["ALSOFT_DRIVERS"] = "null"
+    return env
+
+
+def terminate(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def start(stack, command, directory, log, env, **kwargs):
+    output = stack.enter_context(log.open("wb"))
+    process = subprocess.Popen(command, cwd=directory, stdout=output, stderr=subprocess.STDOUT,
+                               stdin=subprocess.DEVNULL, env=env, **kwargs)
+    stack.callback(terminate, process)
+    return process
+
+
+def wait_for(description, condition, watch, timeout):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        for name, process in watch:
+            if process.poll() is not None:
+                raise RuntimeError(f"{name} exited with code {process.returncode} while waiting for {description}")
+        if condition():
+            return
+        time.sleep(0.15)
+    raise RuntimeError(f"Timed out waiting for {description}")
+
+
+def marker(directory, name, value=""):
+    temporary = directory / f"{name}.tmp"
+    temporary.write_text(value)
+    temporary.replace(directory / name)
+
+
+def start_display(stack, executable, work, env):
+    for attempt in range(3):
+        number = 200 + secrets.randbelow(8000)
+        address = f"/tmp/.X11-unix/X{number}"
+        # The network namespace isolates abstract sockets, but Xvfb's lock files are shared.
+        if os.path.lexists(address) or os.path.lexists(f"/tmp/.X{number}-lock"):
+            continue
+        name = f":{number}"
+        display = start(stack, [executable, name, "-screen", "0", "800x600x24", "-nolisten", "tcp", "-noreset"],
+                        work, work / f"xvfb-{attempt}.log", env)
+
+        def ready():
+            for endpoint in ("\0" + address, address):
+                with socket.socket(socket.AF_UNIX) as session:
+                    try:
+                        session.settimeout(0.15)
+                        session.connect(endpoint)
+                        return True
+                    except OSError:
+                        pass
+            return False
+
+        try:
+            wait_for("the isolated Xvfb socket", ready, [("Xvfb", display)], 10)
+            return name
+        except RuntimeError:
+            terminate(display)
+    raise RuntimeError("Could not start an isolated Xvfb display")
+
+
+def setup_instance(directory, mods):
+    directory.mkdir()
+    (directory / "home").mkdir()
+    target = directory / "mods"
+    target.mkdir()
+    for mod in mods:
+        (target / mod.name).symlink_to(mod)
+
+
+def copy_historical_jar(source, work):
+    source = source.resolve(strict=True)
+    old = work / ("old-input-" + source.name)
+    shutil.copyfile(source, old)
+    with zipfile.ZipFile(old) as archive:
+        metadata = json.loads(archive.read("fabric.mod.json"))
+    if metadata.get("id") != "yes_steve_model":
+        raise RuntimeError("Historical JAR must have Fabric mod ID yes_steve_model")
+    print(f"Historical OpenYSM SHA-256: {hashlib.sha256(old.read_bytes()).hexdigest()}", flush=True)
+    return old
+
+
+def run_coinstall(args, work, java_options, env, server, server_main, api, mod):
+    old = copy_historical_jar(args.coinstall, work)
+    instance = work / "coinstall"
+    setup_instance(instance, [mod, old, api])
+    log = work / "coinstall.log"
+    with log.open("wb") as output:
+        result = subprocess.run([*java_options, f"-Duser.home={instance / 'home'}",
+                                 f"-Djava.io.tmpdir={instance}", "-cp", classpath(server), server_main, "nogui"],
+                                cwd=instance, env=env, stdin=subprocess.DEVNULL, stdout=output,
+                                stderr=subprocess.STDOUT, timeout=args.timeout)
+    report = log.read_text(errors="replace").lower()
+    if (result.returncode == 0 or "incompatible mods found" not in report
+            or "openysm_showcase" not in report or "yes_steve_model" not in report
+            or "incompatible with" not in report or (instance / "config/openysm_showcase").exists()):
+        raise RuntimeError(f"Expected Fabric to reject co-installation due to the declared mod conflict; see {log}")
+    print(f"Fabric Loader rejected co-installation before standalone initialization. Log: {log}", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    probe = ROOT / ".upstream-probe"
+    default_home = probe / "gradle-home"
+    if not default_home.is_dir():
+        default_home = Path(os.environ.get("GRADLE_USER_HOME", Path.home() / ".gradle"))
+    parser.add_argument("--gradle-home", type=Path, default=default_home)
+    parser.add_argument("--mod", type=Path, default=DEFAULT_MOD)
+    parser.add_argument("--server-mod", type=Path, help="Use a different packaged OpenYSM jar on the dedicated server.")
+    parser.add_argument("--jdk", type=Path, help="JDK 25 home. Defaults to JAVA_HOME or the Java on PATH.")
+    parser.add_argument("--xvfb", default=shutil.which("Xvfb") or str(probe / "test-display/root/usr/bin/Xvfb"))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--bind-smoke", action="store_true", help="Only verify three real client joins and TCP isolation.")
+    mode.add_argument("--old-peer", type=Path, help="Run ViewerA with the historical .2 JAR and verify isolation.")
+    mode.add_argument("--coinstall", type=Path, help="Require Fabric Loader to reject the supplied old JAR beside the standalone JAR.")
+    mode.add_argument("--actions", action="store_true", help="Verify real action playback and full model behavior.")
+    mode.add_argument("--local-model", type=Path, help="Test one explicitly supplied .ysm in isolated clients.")
+    mode.add_argument("--restart-policy", action="store_true", help="Verify persisted limits and temporary publication cleanup across a server restart.")
+    parser.add_argument("--native", action="store_true", help="Use the packaged OpenYSM native renderer and require it to load on all clients.")
+    parser.add_argument("--timeout", type=int, default=240, help="Seconds allowed per stage.")
+    args = parser.parse_args()
+    if sys.platform != "linux":
+        parser.error("This harness requires Linux with unprivileged user and network namespaces.")
+    if os.environ.get("OPENYSM_SHOWCASE_PARENT_NET_NS") is None:
+        env = sanitized_env()
+        env["OPENYSM_SHOWCASE_PARENT_NET_NS"] = os.readlink("/proc/self/ns/net")
+        os.execvpe("unshare", ["unshare", "--user", "--map-root-user", "--net", "--",
+                              sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]], env)
+    if os.readlink("/proc/self/ns/net") == os.environ["OPENYSM_SHOWCASE_PARENT_NET_NS"]:
+        raise RuntimeError("Refusing to start the game outside its new network namespace")
+    if {name for _, name in socket.if_nameindex()} != {"lo"}:
+        raise RuntimeError("Refusing to start the game with any non-loopback network interface")
+    subprocess.run(["ip", "link", "set", "dev", "lo", "up"], check=True)
+    work = Path(tempfile.mkdtemp(prefix="openysm-showcase-"))
+    print(f"Showcase run directory: {work}", flush=True)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    signal.signal(signal.SIGHUP, signal.default_int_handler)
+    run(args, work)
+
+
+def run(args, work):
+    source_mod = args.mod.resolve(strict=True)
+    mod = work / ("fixture-input-" + source_mod.name)
+    shutil.copyfile(source_mod, mod)
+    print(f"OpenYSM SHA-256: {hashlib.sha256(mod.read_bytes()).hexdigest()}", flush=True)
+    server_mod = mod
+    if args.server_mod:
+        server_source = args.server_mod.resolve(strict=True)
+        server_mod = work / ("server-input-" + server_source.name)
+        shutil.copyfile(server_source, server_mod)
+        print(f"Dedicated server OpenYSM SHA-256: {hashlib.sha256(server_mod.read_bytes()).hexdigest()}", flush=True)
+    java_home = args.jdk or os.environ.get("JAVA_HOME")
+    java = str(Path(java_home).resolve() / "bin/java") if java_home else "java"
+    javac = str(Path(java_home).resolve() / "bin/javac") if java_home else "javac"
+    client, server, api, gametest, natives, assets, asset_index, main_class = launch_inputs(args.gradle_home.resolve(), work)
+    mode = "smoke" if args.bind_smoke else "actions" if args.actions else "current"
+    env = sanitized_env()
+    java_options = [java, "--enable-native-access=ALL-UNNAMED", "-XX:ActiveProcessorCount=4",
+                    "-Dfile.encoding=UTF-8",
+                    *[f"-Dminecraft.api.{name}.host=http://127.0.0.1:1"
+                      for name in ("session", "services", "profiles")]]
+    if not args.native:
+        java_options.append("-Dopenysm.showcase.disableNative=true")
+    if args.coinstall:
+        run_coinstall(args, work, java_options, env, server, main_class["server"], api, mod)
+        return
+    fixture = build_fixture(javac, work, client, mod, api, gametest, mode)
+    old_fixture = old_mod = None
+    if args.old_peer:
+        old_mod = copy_historical_jar(args.old_peer, work)
+        with zipfile.ZipFile(old_mod) as archive:
+            metadata = json.loads(archive.read("fabric.mod.json"))
+        if metadata.get("version") != "2.6.6.6+mc26.2.showcase.2":
+            raise RuntimeError("--old-peer requires the historical showcase .2 JAR")
+        old_fixture = build_fixture(javac, work, client, old_mod, api, gametest, "old-peer")
+    serv_dir = work / "server"
+    setup_instance(serv_dir, [server_mod, api, gametest, fixture])
+    client_dirs = {role: work / role for role in ROLES}
+    for role, directory in client_dirs.items():
+        if role == "ViewerA" and args.old_peer:
+            setup_instance(directory, [old_mod, api, old_fixture])
+        else:
+            setup_instance(directory, [mod, api, fixture])
+        (directory / "options.txt").write_text("renderDistance:3\nsimulationDistance:5\n"
+                                                "pauseOnLostFocus:false\nenableVsync:false\nmaxFps:30\n"
+                                                "soundCategory_master:0.0\n")
+
+    # The fixture import should leave the checked-out test sources untouched.
+    sys.dont_write_bytecode = True
+    if not args.bind_smoke:
+        from scenario import make_model, run_scenario, run_old_peer_scenario, run_actions_scenario, run_local_model
+        sound = None
+        if args.actions:
+            asset = "minecraft/sounds/random/pop.ogg"
+            index = json.loads((assets / "indexes" / f"{asset_index}.json").read_text())
+            digest = index["objects"][asset]["hash"]
+            sound = (assets / "objects" / digest[:2] / digest).read_bytes()
+            if hashlib.sha1(sound).hexdigest() != digest:
+                raise RuntimeError(f"Invalid cached audio asset {asset}")
+        if args.local_model:
+            source = args.local_model.resolve(strict=True)
+            if not source.is_file() or args.local_model.suffix.lower() != ".ysm":
+                raise RuntimeError("--local-model requires one regular .ysm file")
+            target = client_dirs["Publisher"] / "config/openysm_showcase/custom/showcase-fixture.ysm"
+            target.parent.mkdir(parents=True)
+            shutil.copyfile(source, target)
+        else:
+            for role in ("Publisher", "ViewerB"):
+                make_model(client_dirs[role], with_action=args.actions, sound=sound if role == "Publisher" else None)
+        if args.actions:
+            make_model(serv_dir)
+        if args.old_peer:
+            make_model(serv_dir, name="showcase-directory")
+            make_model(serv_dir, name="old-data-model", storage="yes_steve_model")
+            make_model(client_dirs["ViewerB"], name="old-data-model", storage="yes_steve_model")
+
+    sentinels = {}
+    if args.old_peer:
+        # Only synthetic files in this run directory; compare entire old trees after shutdown.
+        for directory in (serv_dir, client_dirs["ViewerB"]):
+            config = directory / "config"
+            for name in ("yes_steve_model-client.toml", "yes_steve_model-common.toml"):
+                sentinel = config / name
+                sentinel.write_text("# independently installed OpenYSM sentinel\n")
+                sentinels[sentinel] = sentinel.read_bytes()
+            for file in (config / "yes_steve_model").rglob("*"):
+                if file.is_file():
+                    sentinels[file] = file.read_bytes()
+        sentinel = serv_dir / "world/yes_steve_model/session-old/pack-old.part"
+        sentinel.parent.mkdir(parents=True)
+        sentinel.write_bytes(b"historical publication directory sentinel\x00")
+        sentinels[sentinel] = sentinel.read_bytes()
+
+    def java_for(directory, signals, port):
+        return [*java_options, f"-Duser.home={directory / 'home'}", f"-Djava.io.tmpdir={directory}",
+                f"-Dshowcase.test.signals={signals}", f"-Dshowcase.test.port={port}"]
+
+    with ExitStack() as stack:
+        def boot_server(signals, port, suffix=""):
+            signals.mkdir()
+            return start(stack, [*java_for(serv_dir, signals, port), "-Xms256m", "-Xmx2g",
+                                 "-Dfabric-api.gametest", "-Dfabric-api.gametest.disableControl=true",
+                                 f"-Dfabric-api.gametest.report-file={work / f'gametest{suffix}.xml'}",
+                                 "-cp", classpath(server), main_class["server"], "nogui"],
+                         serv_dir, work / f"server{suffix}.log", env)
+
+        def finish_server(server_process, signals):
+            marker(signals, "done")
+            if server_process.wait(timeout=30) != 0 or not (signals / "passed").is_file():
+                raise RuntimeError("Fabric GameTest did not pass")
+
+        def join_clients(signals, watch):
+            wait_for("three loopback clients in play", lambda: all((signals / f"joined-{role}").is_file() for role in ROLES)
+                     and (signals / "server-joined").is_file(), watch, args.timeout)
+            print("Three Fabric clients joined via real TCP loopback.", flush=True)
+            if args.native:
+                for role in ROLES:
+                    if (signals / f"renderer-{role}").read_text() != "native":
+                        raise RuntimeError(f"{role} did not load the packaged OpenYSM native library")
+                print("All three clients loaded the packaged OpenYSM native library.", flush=True)
+
+        signals = work / "signals"
+        port = available_port()
+        server_process = boot_server(signals, port)
+        watch = [("Server", server_process)]
+        wait_for("loopback listener", (signals / "server-ready").is_file, watch, args.timeout)
+        env = {**env, "DISPLAY": start_display(stack, args.xvfb, work, env)}
+
+        def boot_client(role, suffix=""):
+            directory = client_dirs[role]
+            return start(stack, [*java_for(directory, signals, port), "-Xms256m", "-Xmx1536m",
+                                 f"-Dorg.lwjgl.librarypath={natives}",
+                                 f"-Dshowcase.test.role={role}", "-cp", classpath(client),
+                                 main_class["client"], "--assetIndex", asset_index, "--assetsDir", str(assets),
+                                 "--username", role, "--graphicsBackend", "opengl", "--width", "640",
+                                 "--height", "480", "--quickPlayMultiplayer", f"127.0.0.1:{port}"],
+                         directory, work / f"{role}{suffix}.log", env)
+
+        for role in ROLES:
+            watch.append((role, boot_client(role)))
+
+        def restart(role):
+            index = next(i for i, (name, _) in enumerate(watch) if name == role)
+            _, process = watch.pop(index)
+            terminate(process)
+            wait_for(f"{role} disconnect", lambda: role not in (signals / "server-presence").read_text().split(),
+                     watch, args.timeout)
+            for name in (f"action-{role}", f"joined-{role}", f"state-{role}"):
+                (signals / name).unlink(missing_ok=True)
+            watch.insert(index, (role, boot_client(role, "-reconnect")))
+            wait_for(f"{role} reconnect", (signals / f"joined-{role}").is_file, watch, args.timeout)
+        join_clients(signals, watch)
+        if args.bind_smoke:
+            for action in ("stage", "op", "near", "deop"):
+                marker(signals, "server-action", action)
+                acknowledgement = signals / "server-applied"
+                wait_for(f"test-world setup {action}",
+                         lambda: acknowledgement.is_file() and acknowledgement.read_text() == action,
+                         watch, args.timeout)
+        elif args.old_peer:
+            run_old_peer_scenario(args, work, signals, watch, marker, wait_for)
+        elif args.actions:
+            run_actions_scenario(args, work, signals, watch, marker, wait_for)
+        elif args.local_model:
+            run_local_model(args, work, signals, watch, marker, wait_for)
+        elif args.restart_policy:
+            from scenario import run_restart_policy
+
+            def reboot():
+                nonlocal signals, server_process, watch
+                finish_server(server_process, signals)
+                for _, process in watch[1:]:
+                    terminate(process)
+                # Keep the dedicated world, config and mod artifacts. Replace only the run signals and JVMs.
+                signals = work / "signals-restarted"
+                server_process = boot_server(signals, port, "-restarted")
+                watch = [("Server", server_process)]
+                wait_for("restarted loopback listener", (signals / "server-ready").is_file, watch, args.timeout)
+                for role in ROLES:
+                    watch.append((role, boot_client(role, "-restarted")))
+                join_clients(signals, watch)
+                return signals, watch
+
+            run_restart_policy(args, work, signals, watch, reboot, marker, wait_for)
+        else:
+            run_scenario(args, work, signals, watch, restart, marker, wait_for)
+        finish_server(server_process, signals)
+        if sentinels:
+            for _, process in watch[1:]:
+                terminate(process)
+            for sentinel, original in sentinels.items():
+                if not sentinel.is_file() or sentinel.read_bytes() != original:
+                    raise RuntimeError(f"Historical data changed: {sentinel}")
+            print(f"All {len(sentinels)} historical data sentinels survived unchanged.", flush=True)
+        print(f"FABRIC SHOWCASE PASS. Logs and GameTest XML: {work}", flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (RuntimeError, OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:
+        sys.exit(f"Showcase harness: {error}")

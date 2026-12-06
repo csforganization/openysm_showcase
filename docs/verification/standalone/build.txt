@@ -1,0 +1,10 @@
+EncryptedLookCacheSmoke passed
+OpenYSM JNI smoke: disabled, Java geometry verified
+Look package smoke passed (790 packed, 10531 unpacked bytes)
+> Task :publishedMolangSmokeTest
+[01:04:27] [Server thread/INFO] (Minecraft) All 3 required tests passed :)
+Verified standalone mod, components, classes and resources in openysm-showcase-fabric-1.0.0+mc26.2.jar
+Verified five native libraries in openysm-showcase-fabric-1.0.0+mc26.2.jar
+[01:04:30] [main/INFO]: OpenYSM SIMD first geometry submission: 8 vertices
+OpenYSM JNI smoke: native geometry matches Java
+BUILD SUCCESSFUL in 23s

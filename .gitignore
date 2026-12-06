@@ -1,0 +1,19 @@
+.gradle/
+.upstream-probe/
+**/build/
+run/
+runs/
+.idea/
+*.iml
+*.log
+crash-reports/
+
+# Local tooling, scratch worlds, and packaged releases
+.mcdev/
+run-*/
+.gradle-user-home/
+__pycache__/
+*.pyc
+dist/*
+!dist/SHA256SUMS.txt
+!dist/*-SHA256SUMS.txt

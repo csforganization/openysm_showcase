@@ -1,0 +1,165 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.17.19'
+}
+
+group = 'org.openysm.showcase'
+version = '1.1.0+mc26.2'
+base { archivesName = 'openysm-showcase-fabric' }
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://maven.architectury.dev/'; content { includeGroup 'dev.architectury' } }
+    maven { url = 'https://api.modrinth.com/maven'; content { includeGroup 'maven.modrinth' } }
+    maven { url = 'https://maven.ladysnake.org/releases'; content { includeGroup 'org.ladysnake.cardinal-components-api' } }
+    maven { url = 'https://jitpack.io'; content { includeGroup 'com.github.TartaricAlkaline' } }
+}
+
+dependencies {
+    minecraft 'com.mojang:minecraft:26.2'
+    implementation 'net.fabricmc:fabric-loader:0.19.5'
+    implementation 'net.fabricmc.fabric-api:fabric-api:0.161.1+26.2'
+    implementation include('dev.architectury:architectury-fabric:21.2.14')
+    implementation include('maven.modrinth:forge-config-api-port:rSd3GiG8')
+    implementation include('org.ladysnake.cardinal-components-api:cardinal-components-base:8.0.1')
+    implementation include('org.ladysnake.cardinal-components-api:cardinal-components-entity:8.0.1')
+    implementation 'com.electronwill.night-config:core:3.8.3'
+    implementation 'com.electronwill.night-config:toml:3.8.3'
+    implementation include('com.github.TartaricAlkaline:ImageStream:b543665ea5')
+}
+
+sourceSets.main {
+    java.setSrcDirs(['common/src/main/java', 'fabric/src/main/java'])
+    resources.setSrcDirs(['common/src/main/resources', 'common/src/generated/resources', 'fabric/src/main/resources'])
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(25)
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+processResources {
+    inputs.property 'version', version
+    filesMatching('fabric.mod.json') { expand(version: version) }
+    from(['LICENSE.txt', 'THIRD_PARTY_NOTICES.md']) { into('META-INF/licenses') }
+    from('native/LICENSE') { into('META-INF/licenses'); rename { 'openysm.cpp-MIT.txt' } }
+    from('native/LICENSE.sse2neon') { into('META-INF/licenses') }
+    from('licenses') { into('META-INF/licenses') }
+    from(layout.buildDirectory.dir('native-resources/natives/openysm_showcase')) { into('natives/openysm_showcase') }
+}
+
+fabricApi {
+    configureTests {
+        createSourceSet = true
+        modId = 'openysm-showcase-integration-tests'
+        enableGameTests = true
+        enableClientGameTests = false
+    }
+}
+
+sourceSets {
+    smoke {
+        java.srcDir 'src/smoke/java'
+        compileClasspath += sourceSets.main.runtimeClasspath
+        runtimeClasspath += sourceSets.main.runtimeClasspath
+    }
+}
+
+['nativeSmokeTest': true, 'fallbackSmokeTest': false].each { taskName, nativeEnabled ->
+    tasks.register(taskName, JavaExec) {
+        group = 'verification'
+        description = nativeEnabled ? 'Exercise the packaged JNI library on the current host.' : 'Verify Java geometry with JNI disabled.'
+        dependsOn tasks.named('smokeClasses'), tasks.named('processResources')
+        classpath = sourceSets.smoke.runtimeClasspath
+        mainClass = 'org.openysm.showcase.NativeSmoke'
+        javaLauncher = javaToolchains.launcherFor(java.toolchain)
+        jvmArgs '-Xcheck:jni', '--enable-native-access=ALL-UNNAMED'
+        environment 'OPENYSM_SHOWCASE_CORE_LIB', ''
+        systemProperty 'openysm.showcase.disableNative', !nativeEnabled
+        args nativeEnabled ? 'native' : 'fallback'
+    }
+}
+
+def showcaseSmokeTasks = [
+    'lookPackageSmokeTest': 'org.openysm.showcase.LookPackageSmoke',
+    'encryptedLookCacheSmokeTest': 'org.openysm.showcase.publication.EncryptedLookCacheSmoke',
+    'publishedMolangSmokeTest': 'org.openysm.showcase.molang.PublishedMolangSmoke'
+].collect { taskName, entryPoint ->
+    tasks.register(taskName, JavaExec) {
+        group = 'verification'
+        description = 'Verify the showcase runtime format or its authenticated disk cache.'
+        dependsOn tasks.named('smokeClasses')
+        classpath = sourceSets.smoke.runtimeClasspath
+        mainClass = entryPoint
+        javaLauncher = javaToolchains.launcherFor(java.toolchain)
+        systemProperty 'java.awt.headless', true
+    }
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('fallbackSmokeTest'), showcaseSmokeTasks, 'verifyStandaloneJar'
+}
+
+// Fail an actual packaging run if any public identity accidentally moves back to the old mod.
+tasks.register('verifyStandaloneJar') {
+    group = 'verification'
+    description = 'Verify the installable JAR has only the standalone mod’s runtime identity.'
+    dependsOn tasks.named('jar')
+    def archive = tasks.named('jar', Jar).flatMap { it.archiveFile }
+    inputs.file(archive)
+    doLast {
+        new java.util.zip.ZipFile(archive.get().asFile).withCloseable { zip ->
+            def metadata = zip.getInputStream(zip.getEntry('fabric.mod.json')).withCloseable { stream ->
+                new groovy.json.JsonSlurper().parse(stream, 'UTF-8')
+            }
+            def id = 'openysm_showcase'
+            if (metadata.id != id || metadata.provides || metadata.breaks?.get('yes_steve_model') != '*') {
+                throw new GradleException('Standalone identity or known incompatible-mod declaration is missing.')
+            }
+            if (!metadata.custom.'cardinal-components'.every { it.startsWith(id + ':') }) {
+                throw new GradleException('Component identity is outside the standalone namespace.')
+            }
+            zip.entries().each { entry ->
+                def path = entry.name
+                if (path.endsWith('.class') && !path.startsWith('org/openysm/showcase/')) {
+                    throw new GradleException("Foreign top-level Java class: ${path}")
+                }
+                if (['assets/', 'data/', 'natives/'].any { prefix ->
+                    !entry.directory && path.startsWith(prefix) && !path.startsWith(prefix + id + '/')
+                } || path.startsWith('yes_steve_model') || path == 'yesstevemodel.png') {
+                    throw new GradleException("Foreign runtime resource: ${path}")
+                }
+            }
+            logger.lifecycle('Verified standalone mod, components, classes and resources in {}', archive.get().asFile.name)
+        }
+    }
+}
+
+def requiredNativeLibraries = [
+    'windows-x64/openysm-showcase-core.dll',
+    'linux-x64/libopenysm-showcase-core.so',
+    'linux-arm64/libopenysm-showcase-core.so',
+    'macos-x64/libopenysm-showcase-core.dylib',
+    'macos-arm64/libopenysm-showcase-core.dylib'
+]
+
+tasks.register('verifyNativeJar') {
+    group = 'verification'
+    description = 'Reject an installable jar missing any of the supported native libraries.'
+    dependsOn tasks.named('jar')
+    def archive = tasks.named('jar', Jar).flatMap { it.archiveFile }
+    inputs.file(archive)
+    doLast {
+        new java.util.zip.ZipFile(archive.get().asFile).withCloseable { zip ->
+            requiredNativeLibraries.each { path ->
+                def entry = zip.getEntry('natives/openysm_showcase/' + path)
+                if (entry == null || entry.size <= 0) {
+                    throw new GradleException("Missing bundled native library: ${path}. Run bash scripts/build-native.sh all first.")
+                }
+            }
+        }
+        logger.lifecycle('Verified five native libraries in {}', archive.get().asFile.name)
+    }
+}

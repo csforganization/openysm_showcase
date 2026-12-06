@@ -1,0 +1,677 @@
+package org.openysm.showcase.publication.client;
+
+import org.openysm.showcase.client.model.ModelAssembly;
+import org.openysm.showcase.resource.pojo.RawYsmModel;
+import org.openysm.showcase.publication.EncryptedLookCache;
+import org.openysm.showcase.publication.LookPackage;
+import org.openysm.showcase.publication.LookProtocol.*;
+import org.openysm.showcase.model.ServerModelManager;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+
+import static org.openysm.showcase.publication.LookProtocol.*;
+
+/** Bounded worker lanes. The client tick owns scheduling, credit, attachment, and release. */
+final class ShowcaseClientTransfers {
+    private static final Logger LOGGER = LoggerFactory.getLogger(ShowcaseClientTransfers.class);
+    private static final int MAX_PULLS = 3;
+    private static final int MAX_ASSEMBLIES = 12;
+    private static final int MAX_COOLDOWNS = 128;
+    private static final int BUSY_TICKS = 80;
+    private static final int ERROR_TICKS = 200;
+    private static final int TRANSFER_TIMEOUT = 400;
+    private static final int UPLOAD_TIMEOUT = 1200;
+
+    interface Connection {
+        boolean live();
+        boolean send(Request request);
+        boolean valid(Wanted wanted);
+        boolean canStart(Wanted wanted);
+        void detachHash(String hash);
+        long tickNow();
+        String scope();
+        Limits limits();
+        void uploadStatus(String status);
+        void pullStatus(String status);
+    }
+
+    record Wanted(UUID owner, long revision, String hash, int packed, int unpacked, double distance, boolean canStart) {}
+    private record UploadOrder(Connection connection, long intent, String model, String label, String texture, boolean acknowledged) {}
+    private record Loaded(Wanted wanted, ModelAssembly assembly, long tick) {}
+    private record Outcome<T>(T value, Throwable failure) {}
+
+    private final ThreadPoolExecutor uploadWorker = lane("OpenYSM showcase upload", 1, 1);
+    private final ThreadPoolExecutor pullWorkers = lane("OpenYSM showcase pull", 1, MAX_PULLS);
+    private final List<PullTransfer> pulls = new ArrayList<>(MAX_PULLS);
+    private final Map<String, Loaded> assemblies = new HashMap<>();
+    private final Map<String, Long> cooldowns = new HashMap<>();
+    private UploadOrder order;
+    private UploadTransfer upload;
+    private long pullId;
+    private long nextPullAttempt;
+    private boolean reportedPullFailure;
+    private volatile EncryptedLookCache encryptedCache;
+    private long nextCachePrune;
+
+    private static ThreadPoolExecutor lane(String name, int threads, int capacity) {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(threads, threads, 20, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(capacity), task -> {
+            Thread thread = new Thread(task, name);
+            thread.setDaemon(true);
+            return thread;
+        });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
+    private static final class Job<T> {
+        private volatile Outcome<T> outcome;
+    }
+
+    private static <T> Job<T> job(ThreadPoolExecutor executor, Callable<T> task) {
+        Job<T> job = new Job<>();
+        executor.execute(() -> {
+            try {
+                job.outcome = new Outcome<>(task.call(), null);
+            } catch (Exception | LinkageError ex) {
+                job.outcome = new Outcome<>(null, ex);
+            } catch (Error fatal) {
+                job.outcome = new Outcome<>(null, fatal);
+                throw fatal;
+            }
+        });
+        return job;
+    }
+
+    private EncryptedLookCache cache() throws IOException {
+        if (encryptedCache != null) return encryptedCache;
+        Path config = ServerModelManager.FOLDER;
+        encryptedCache = new EncryptedLookCache(ServerModelManager.CACHE.resolve("showcase-client"),
+                config.resolve("showcase-cache.key"), 512L * 1024 * 1024, 256, Duration.ofDays(14));
+        return encryptedCache;
+    }
+
+    void reset() {
+        cancelUpload();
+        cooldowns.clear();
+        reportedPullFailure = false;
+    }
+
+    void clearPulls(Connection connection) {
+        for (PullTransfer pull : pulls) {
+            if (pull.connection == connection) cancel(pull, true);
+        }
+        assemblies.values().forEach(loaded -> ShowcaseModels.release(loaded.assembly()));
+        assemblies.clear();
+        cooldowns.clear();
+        nextPullAttempt = 0;
+    }
+
+    void upload(Connection connection, long intent, String model, String label, String texture) {
+        cancelUpload();
+        order = new UploadOrder(connection, intent, model, label, texture, false);
+        connection.uploadStatus("packing");
+        tickUpload(connection);
+    }
+
+    void acknowledge(Connection connection, long intent) {
+        if (order != null && order.connection() == connection && order.intent() == intent) {
+            order = new UploadOrder(connection, intent, order.model(), order.label(), order.texture(), true);
+        }
+        if (upload == null || upload.connection != connection || upload.intent != intent || upload.cancelled) return;
+        upload.acknowledged = true;
+        offer(upload);
+    }
+
+    void uploadTexture(long intent, String texture) {
+        if (order != null && order.intent() == intent) {
+            order = new UploadOrder(order.connection(), intent, order.model(), order.label(), texture, order.acknowledged());
+        }
+        if (upload != null && upload.intent == intent && !upload.cancelled) upload.texture = texture;
+    }
+
+    boolean isUploading(Connection connection, long intent) {
+        return (order != null && order.connection() == connection && order.intent() == intent)
+                || (upload != null && upload.connection == connection && upload.intent == intent && !upload.cancelled);
+    }
+
+    void cancelUpload() {
+        order = null;
+        if (upload != null) upload.cancelled = true;
+    }
+
+    void disableUpload(Connection connection) {
+        if (order != null && order.connection() == connection || upload != null && upload.connection == connection && !upload.cancelled) {
+            cancelUpload();
+            connection.uploadStatus("uploads_disabled");
+        }
+    }
+
+    void uploadResult(Connection connection, UploadResult result) {
+        if (upload == null || upload.connection != connection || result.intent() != upload.intent || upload.cancelled) return;
+        if (result.ok() && (!upload.offered || upload.packed == null || upload.sent != upload.packed.descriptor().packedBytes())) return;
+        connection.uploadStatus(result.status());
+        upload.cancelled = true;
+    }
+
+    void permit(Connection connection, UploadPermit permit) {
+        if (upload == null || upload.connection != connection || upload.cancelled || !upload.offered || upload.intent != permit.intent()) return;
+        if (upload.readJob != null || permit.offset() != upload.sent || permit.window() <= 0 || permit.window() > PULL_WINDOW
+                || upload.sent >= upload.packed.descriptor().packedBytes()) {
+            stopUpload(upload, "upload_protocol");
+            return;
+        }
+        UploadTransfer transfer = upload;
+        Packed packed = transfer.packed;
+        int offset = transfer.sent;
+        transfer.touched = connection.tickNow();
+        transfer.readJob = job(uploadWorker, () -> readUpload(transfer, packed, offset, permit.window()));
+    }
+
+    void tickUpload(Connection connection) {
+        if (upload == null && order != null && order.connection() == connection) {
+            UploadOrder next = order;
+            order = null;
+            if (!connection.limits().uploads()) {
+                connection.uploadStatus("uploads_disabled");
+                return;
+            }
+            upload = new UploadTransfer(next, connection.limits());
+            UploadTransfer transfer = upload;
+            transfer.packJob = job(uploadWorker, () -> pack(transfer));
+        }
+        UploadTransfer transfer = upload;
+        if (transfer == null || transfer.connection != connection || transfer.cancelled) return;
+        if (connection.tickNow() - transfer.touched > UPLOAD_TIMEOUT) {
+            stopUpload(transfer, "upload_timeout");
+            return;
+        }
+        if (transfer.packJob != null && transfer.packJob.outcome != null) {
+            Outcome<Packed> done = transfer.packJob.outcome;
+            transfer.packJob = null;
+            if (done.failure() != null || done.value() == null) {
+                if (done.failure() != null) LOGGER.debug("Showcase packaging failed", done.failure());
+                stopUpload(transfer, packingFailureStatus(done.failure()));
+                return;
+            }
+            transfer.packed = done.value();
+            offer(transfer);
+        }
+        if (transfer.readJob == null || transfer.readJob.outcome == null) return;
+        Outcome<List<byte[]>> done = transfer.readJob.outcome;
+        transfer.readJob = null;
+        if (done.failure() != null || done.value() == null) {
+            stopUpload(transfer, "upload_read_failed");
+            return;
+        }
+        for (byte[] chunk : done.value()) {
+            if (!connection.send(new UploadPart(transfer.intent, transfer.sent, chunk))) {
+                stopUpload(transfer, "upload_disconnected");
+                return;
+            }
+            transfer.sent += chunk.length;
+        }
+        transfer.touched = connection.tickNow();
+        if (transfer.sent == transfer.packed.descriptor().packedBytes()) {
+            connection.uploadStatus("validating");
+            // No further reads are valid after the final window was sent.
+            scheduleUploadCleanup(transfer);
+        }
+    }
+
+    private static String packingFailureStatus(Throwable failure) {
+        if (!(failure instanceof LookPackage.Rejected rejected)) return "pack_failed";
+        return switch (rejected.problem()) {
+            case AUDIO -> "pack_audio";
+            case EXPRESSION -> "pack_expression";
+            case TEXTURE -> "pack_texture";
+            case SIZE -> "upload_limit";
+        };
+    }
+
+    private void offer(UploadTransfer transfer) {
+        if (transfer.cancelled || transfer.offered || !transfer.acknowledged || transfer.packed == null) return;
+        LookPackage.Descriptor descriptor = transfer.packed.descriptor();
+        Limits current = transfer.connection.limits();
+        if (!current.uploads() || descriptor.packedBytes() > current.maxPacked() || descriptor.unpackedBytes() > current.maxUnpacked()) {
+            stopUpload(transfer, "upload_limit");
+            return;
+        }
+        if (!transfer.connection.send(new Offer(transfer.intent, transfer.label, descriptor.sha256(), descriptor.packedBytes(),
+                descriptor.unpackedBytes(), transfer.texture))) {
+            stopUpload(transfer, "upload_disconnected");
+            return;
+        }
+        transfer.offered = true;
+        transfer.touched = transfer.connection.tickNow();
+        transfer.connection.uploadStatus("uploading");
+    }
+
+    private static void stopUpload(UploadTransfer transfer, String status) {
+        transfer.cancelled = true;
+        transfer.connection.uploadStatus(status);
+    }
+
+    private static Packed pack(UploadTransfer transfer) throws IOException {
+        if (transfer.cancelled) return null;
+        var source = ShowcaseModels.localSource(transfer.model);
+        if (source == null) throw new IOException("Local source is unavailable");
+        if (transfer.cancelled) return null;
+        Path file = Files.createTempFile("openysm-showcase-", ".pack");
+        boolean keep = false;
+        try {
+            var descriptor = LookPackage.pack(source, file, transfer.limits.maxPacked(), transfer.limits.maxUnpacked());
+            if (transfer.cancelled) return null;
+            keep = true;
+            return new Packed(file, descriptor);
+        } finally {
+            if (!keep) deleteUpload(file);
+        }
+    }
+
+    private static List<byte[]> readUpload(UploadTransfer transfer, Packed packed, int offset, int window) throws IOException {
+        if (transfer.cancelled) return null;
+        try (InputStream stream = Files.newInputStream(packed.file())) {
+            stream.skipNBytes(offset);
+            var parts = new ArrayList<byte[]>(window);
+            int left = packed.descriptor().packedBytes() - offset;
+            while (left > 0 && parts.size() < window && !transfer.cancelled) {
+                int size = Math.min(CHUNK_BYTES, left);
+                byte[] chunk = stream.readNBytes(size);
+                if (chunk.length != size) throw new IOException("Upload package changed");
+                parts.add(chunk);
+                left -= size;
+            }
+            return parts;
+        }
+    }
+
+    private void scheduleUploadCleanup(UploadTransfer transfer) {
+        if (transfer.cleanupJob != null || transfer.packed == null) return;
+        Path file = transfer.packed.file();
+        transfer.cleanupJob = job(uploadWorker, () -> { deleteUpload(file); return null; });
+    }
+
+    private static void deleteUpload(Path file) {
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException ex) {
+            LOGGER.warn("Could not remove a temporary showcase upload", ex);
+        }
+    }
+
+    private record Packed(Path file, LookPackage.Descriptor descriptor) {}
+
+    private static final class UploadTransfer {
+        private final Connection connection;
+        private final long intent;
+        private final String model;
+        private final String label;
+        private final Limits limits;
+        private volatile boolean cancelled;
+        private boolean acknowledged;
+        private boolean offered;
+        private String texture;
+        private int sent;
+        private long touched;
+        private Packed packed;
+        private Job<Packed> packJob;
+        private Job<List<byte[]>> readJob;
+        private Job<Void> cleanupJob;
+
+        UploadTransfer(UploadOrder order, Limits limits) {
+            connection = order.connection();
+            intent = order.intent();
+            model = order.model();
+            label = order.label();
+            texture = order.texture();
+            acknowledged = order.acknowledged();
+            this.limits = limits;
+            touched = connection.tickNow();
+        }
+    }
+
+    ModelAssembly assembly(Appearance appearance) {
+        Loaded loaded = assemblies.get(appearance.sha256());
+        return loaded != null && loaded.wanted().packed() == appearance.packedBytes()
+                && loaded.wanted().unpacked() == appearance.unpackedBytes() ? loaded.assembly() : null;
+    }
+
+    long assemblyLoadedAt(Appearance appearance) {
+        Loaded loaded = assemblies.get(appearance.sha256());
+        return loaded != null && assembly(appearance) != null ? loaded.tick() : -1;
+    }
+
+    void updatePulls(Connection connection, Map<String, Wanted> wanted, boolean start) {
+        for (var iterator = assemblies.entrySet().iterator(); iterator.hasNext();) {
+            var entry = iterator.next();
+            if (!sameContent(entry.getValue().wanted(), wanted.get(entry.getKey()))) {
+                connection.detachHash(entry.getKey());
+                ShowcaseModels.release(entry.getValue().assembly());
+                iterator.remove();
+            }
+        }
+        for (PullTransfer pull : pulls) {
+            if (pull.connection != connection || pull.cancelled) continue;
+            // Once on the wire, only a changed reference or tracking loss can revoke this pull.
+            if (!connection.valid(pull.target) || !pull.requested && !connection.canStart(pull.target)) {
+                cancel(pull, true);
+                continue;
+            }
+            if (start) progress(pull);
+        }
+        if (!start || wanted.isEmpty() || connection.tickNow() < nextPullAttempt
+                || pulls.size() >= Math.min(MAX_PULLS, connection.limits().pullsPerClient())) return;
+        cooldowns.values().removeIf(until -> until <= connection.tickNow());
+        int room = Math.min(MAX_PULLS, connection.limits().pullsPerClient()) - pulls.size();
+        if (connection.scope() == null) {
+            connection.pullStatus("cache_unavailable");
+            return;
+        }
+        var candidates = wanted.values().stream().filter(Wanted::canStart)
+                .filter(candidate -> !assemblies.containsKey(candidate.hash()) && !cooldowns.containsKey(candidate.hash()))
+                .filter(candidate -> pulls.stream().noneMatch(pull -> pull.target.hash().equals(candidate.hash())))
+                .sorted(Comparator.comparingDouble(Wanted::distance)).limit(room).toList();
+        for (Wanted next : candidates) {
+            if (assemblies.size() + pulls.size() >= MAX_ASSEMBLIES && !evictFarther(connection, wanted, next)) break;
+            PullTransfer pull = new PullTransfer(connection, next);
+            pulls.add(pull);
+            pull.job = job(pullWorkers, () -> probe(pull));
+        }
+    }
+
+    private boolean evictFarther(Connection connection, Map<String, Wanted> wanted, Wanted next) {
+        Wanted farthest = null;
+        for (String hash : assemblies.keySet()) {
+            Wanted item = wanted.get(hash);
+            if (item != null && item.distance() > next.distance()
+                    && (farthest == null || item.distance() > farthest.distance())) farthest = item;
+        }
+        if (farthest == null) return false;
+        connection.detachHash(farthest.hash());
+        ShowcaseModels.release(assemblies.remove(farthest.hash()).assembly());
+        return true;
+    }
+
+    private static boolean sameContent(Wanted left, Wanted right) {
+        return right != null && left.packed() == right.packed() && left.unpacked() == right.unpacked();
+    }
+
+    private enum PullStage { CACHE, RECEIVE, WRITE, FINISH }
+
+    private static final class PullTransfer {
+        private final Connection connection;
+        private final Wanted target;
+        private final String scope;
+        private long id;
+        private final List<byte[]> chunks = new ArrayList<>(PULL_WINDOW);
+        private volatile boolean cancelled;
+        private EncryptedLookCache.Receiver receiver;
+        private PullStage stage = PullStage.CACHE;
+        private Job<ModelAssembly> job;
+        private Job<Void> cleanupJob;
+        private boolean requested;
+        private int offset;
+        private long touched;
+
+        PullTransfer(Connection connection, Wanted target) {
+            this.connection = connection;
+            this.target = target;
+            this.scope = connection.scope();
+            touched = connection.tickNow();
+        }
+    }
+
+    private ModelAssembly probe(PullTransfer pull) throws IOException {
+        if (pull.cancelled) return null;
+        EncryptedLookCache cache = cache();
+        try {
+            return load(pull, cache);
+        } catch (BadCacheEntry failure) {
+            cache.invalidate(pull.scope, LookPackage.VERSION, pull.target.hash());
+            return null;
+        }
+    }
+
+    private static ModelAssembly load(PullTransfer pull, EncryptedLookCache cache) throws IOException {
+        if (pull.cancelled) return null;
+        final RawYsmModel raw;
+        try (InputStream stream = cache.open(pull.scope, LookPackage.VERSION, pull.target.hash(), pull.target.packed())) {
+            if (stream == null) return null;
+            raw = decode(pull, stream);
+        } catch (IOException ex) {
+            throw new BadCacheEntry(ex);
+        }
+        return assemble(pull, raw);
+    }
+
+    private static RawYsmModel decode(PullTransfer pull, InputStream stream) throws IOException {
+        var raw = LookPackage.readExact(stream, pull.target.packed(), pull.target.unpacked());
+        if (stream.read() != -1) throw new IOException("Unexpected data after the authenticated package");
+        return raw;
+    }
+
+    private static ModelAssembly assemble(PullTransfer pull, RawYsmModel raw) throws AssemblyFailure {
+        if (pull.cancelled) return null;
+        try {
+            // The runtime format omits source identity. Pass the verified package identity to the model mapper.
+            raw.properties.sha256 = pull.target.hash();
+            ModelAssembly model = ShowcaseModels.assemble(raw);
+            if (model == null) throw new IllegalStateException("No assembly was produced");
+            return model;
+        } catch (RuntimeException | LinkageError failure) {
+            throw new AssemblyFailure(failure);
+        }
+    }
+
+    private static final class AssemblyFailure extends IOException {
+        AssemblyFailure(Throwable cause) { super(cause); }
+    }
+
+    private static final class BadCacheEntry extends IOException {
+        BadCacheEntry(IOException cause) { super(cause); }
+    }
+
+    private ModelAssembly write(PullTransfer pull, List<byte[]> chunks, boolean last) throws IOException {
+        if (pull.cancelled) return null;
+        EncryptedLookCache cache = cache();
+        if (pull.receiver == null) pull.receiver = cache.begin(pull.scope, LookPackage.VERSION, pull.target.hash(), pull.target.packed());
+        for (byte[] chunk : chunks) {
+            if (pull.cancelled) return null;
+            pull.receiver.append(chunk);
+        }
+        if (!last || pull.cancelled) return null;
+        RawYsmModel raw;
+        try (var receiver = pull.receiver) {
+            try (InputStream stream = receiver.openForValidation()) {
+                raw = decode(pull, stream);
+            } catch (IOException ex) {
+                throw new BadCacheEntry(ex);
+            }
+            if (pull.cancelled) return null;
+            receiver.commit();
+        } finally {
+            pull.receiver = null;
+        }
+        return assemble(pull, raw);
+    }
+
+    void part(Connection connection, PullPart part) {
+        PullTransfer pull = find(connection, part.id());
+        if (pull == null || !pull.requested) return;
+        if (!connection.valid(pull.target)) {
+            cancel(pull, true);
+            return;
+        }
+        int expected = Math.min(CHUNK_BYTES, pull.target.packed() - pull.offset);
+        if (pull.stage != PullStage.RECEIVE || part.offset() != pull.offset || expected <= 0 || part.bytes().length == 0 || part.bytes().length > expected) {
+            fail(pull, "pull_protocol", ERROR_TICKS);
+            return;
+        }
+        pull.chunks.add(part.bytes());
+        pull.offset += part.bytes().length;
+        pull.touched = connection.tickNow();
+        boolean last = pull.offset == pull.target.packed();
+        if (!last && pull.chunks.size() < PULL_WINDOW) return;
+        List<byte[]> batch = List.copyOf(pull.chunks);
+        pull.chunks.clear();
+        pull.stage = last ? PullStage.FINISH : PullStage.WRITE;
+        pull.job = job(pullWorkers, () -> write(pull, batch, last));
+    }
+
+    void pullFailed(Connection connection, PullFailed failed) {
+        PullTransfer pull = find(connection, failed.id());
+        if (pull != null) {
+            pull.requested = false;
+            int retryDelay = failed.status().equals("busy") || failed.status().equals("not_visible") ? BUSY_TICKS : ERROR_TICKS;
+            fail(pull, failed.status(), retryDelay);
+        }
+    }
+
+    private PullTransfer find(Connection connection, long id) {
+        for (PullTransfer pull : pulls) {
+            if (pull.connection == connection && pull.id == id && !pull.cancelled) return pull;
+        }
+        return null;
+    }
+
+    private void progress(PullTransfer pull) {
+        Connection connection = pull.connection;
+        if (connection.tickNow() - pull.touched > TRANSFER_TIMEOUT) {
+            fail(pull, "pull_timeout", ERROR_TICKS);
+            return;
+        }
+        if (pull.job == null || pull.job.outcome == null) return;
+        Outcome<ModelAssembly> done = pull.job.outcome;
+        pull.job = null;
+        if (done.failure() != null) {
+            if (!reportedPullFailure) {
+                LOGGER.warn("Showcase pull failed during {}", pull.stage, done.failure());
+                reportedPullFailure = true;
+            } else {
+                LOGGER.debug("Showcase pull failed during {}", pull.stage, done.failure());
+            }
+            String status = switch (done.failure()) {
+                case BadCacheEntry ignored -> "pull_invalid";
+                case AssemblyFailure ignored -> "assembly_failed";
+                default -> "cache_unavailable";
+            };
+            fail(pull, status, ERROR_TICKS);
+            return;
+        }
+        pull.touched = connection.tickNow();
+        switch (pull.stage) {
+            case CACHE -> {
+                if (done.value() != null) {
+                    attach(pull, done.value());
+                    return;
+                }
+                pull.id = ++pullId;
+                pull.requested = connection.send(new Pull(pull.id, pull.target.owner(), pull.target.revision()));
+                if (!pull.requested) cancel(pull, false);
+                else pull.stage = PullStage.RECEIVE;
+            }
+            case WRITE -> {
+                if (connection.send(new PullAck(pull.id, pull.offset))) pull.stage = PullStage.RECEIVE;
+                else cancel(pull, false);
+            }
+            case FINISH -> {
+                if (done.value() == null) {
+                    fail(pull, "pull_invalid", ERROR_TICKS);
+                    return;
+                }
+                if (connection.send(new PullAck(pull.id, pull.offset))) {
+                    pull.requested = false;
+                    attach(pull, done.value());
+                } else {
+                    ShowcaseModels.release(done.value());
+                    cancel(pull, false);
+                }
+            }
+            case RECEIVE -> throw new IllegalStateException("Unexpected showcase job completion");
+        }
+    }
+
+    private void attach(PullTransfer pull, ModelAssembly model) {
+        pull.connection.pullStatus("");
+        assemblies.put(pull.target.hash(), new Loaded(pull.target, model, pull.connection.tickNow()));
+        cancel(pull, false);
+    }
+
+    private void cancel(PullTransfer pull, boolean tellServer) {
+        if (pull.cancelled) return;
+        pull.cancelled = true;
+        pull.chunks.clear();
+        if (tellServer && pull.requested) pull.connection.send(new CancelPull(pull.id));
+    }
+
+    private void fail(PullTransfer pull, String status, int wait) {
+        pull.connection.pullStatus(status);
+        if (status.equals("busy") || status.equals("cache_unavailable")) {
+            nextPullAttempt = Math.max(nextPullAttempt, pull.connection.tickNow() + wait);
+        }
+        if (cooldowns.size() >= MAX_COOLDOWNS) {
+            var first = cooldowns.keySet().iterator();
+            first.next();
+            first.remove();
+        }
+        cooldowns.put(pull.target.hash(), pull.connection.tickNow() + wait);
+        cancel(pull, true);
+    }
+
+    void pruneCache(long tick) {
+        var cache = encryptedCache;
+        if (cache == null || tick < nextCachePrune || !pulls.isEmpty()) return;
+        nextCachePrune = tick + 20L * 60 * 30;
+        job(pullWorkers, () -> {
+            try {
+                cache.prune();
+            } catch (IOException failure) {
+                LOGGER.debug("Could not prune the encrypted showcase cache", failure);
+            }
+            return null;
+        });
+    }
+
+    void reap() {
+        if (upload != null && upload.cancelled && (upload.packJob == null || upload.packJob.outcome != null)
+                && (upload.readJob == null || upload.readJob.outcome != null)) {
+            if (upload.packJob != null) {
+                upload.packed = upload.packJob.outcome.value();
+                upload.packJob = null;
+            }
+            scheduleUploadCleanup(upload);
+            if (upload.cleanupJob == null || upload.cleanupJob.outcome != null) upload = null;
+        }
+        for (var it = pulls.iterator(); it.hasNext();) {
+            PullTransfer pull = it.next();
+            if (!pull.cancelled || pull.job != null && pull.job.outcome == null) continue;
+            if (pull.job != null) {
+                ModelAssembly discarded = pull.job.outcome.value();
+                if (discarded != null) ShowcaseModels.release(discarded);
+                pull.job = null;
+            }
+            if (pull.receiver != null && pull.cleanupJob == null) {
+                var receiver = pull.receiver;
+                pull.cleanupJob = job(pullWorkers, () -> { receiver.close(); return null; });
+            }
+            if (pull.cleanupJob == null || pull.cleanupJob.outcome != null) it.remove();
+        }
+    }
+}

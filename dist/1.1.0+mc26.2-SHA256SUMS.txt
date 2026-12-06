@@ -1,0 +1,2 @@
+1d1f2d475bcfdf3d8263dab59853690bb020098d21a96fa506c3821f5838c8b7  dist/openysm-showcase-fabric-1.1.0+mc26.2.jar
+129853911f06c091032bd44ff0ef15ee3dd4113c153202f106393be00fd57cc4  dist/openysm-showcase-fabric-1.1.0+mc26.2-source.zip

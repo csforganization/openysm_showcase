@@ -1,0 +1,1 @@
+Fabric Loader rejected co-installation before standalone initialization.

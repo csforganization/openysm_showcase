@@ -1,0 +1,34 @@
+package org.openysm.showcase.publication.test.mixin;
+
+import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
+import org.openysm.showcase.geckolib3.core.molang.context.AnimationContext;
+import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
+import org.openysm.showcase.geckolib3.core.processor.AnimationProcessor;
+import org.openysm.showcase.molang.runtime.binding.ValueConversions;
+import org.openysm.showcase.publication.test.WireTap;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/** Sample the variables written by the stock controller on its evaluation thread. */
+@Mixin(AnimationProcessor.class)
+abstract class AnimationObservationMixin {
+    @Inject(method = "tickAnimation", at = @At("TAIL"))
+    private void showcase$observeEvaluation(AnimationEvent<?> event, AnimationContext<?> context,
+                                            boolean tick, boolean additional, CallbackInfo ci) {
+        if (!WireTap.isPublisher(context.geoInstance().getEntity().getUUID())) return;
+        var storage = context.scopedStorage();
+        WireTap.observeAnimation(number(storage.getScoped(StringPool.getName("fixture_entry"))),
+                number(storage.getScoped(StringPool.getName("fixture_exit"))),
+                number(storage.getScoped(StringPool.getName("fixture_running"))),
+                number(storage.getScoped(StringPool.getName("fixture_timeline"))),
+                number(storage.getScoped(StringPool.getName("fixture_sync"))),
+                Boolean.TRUE.equals(storage.getScoped(StringPool.getName("fixture_particle"))),
+                ValueConversions.asString(storage.getScoped(StringPool.getName("fixture_radio"))));
+    }
+
+    private static float number(Object value) {
+        return value instanceof Number number ? number.floatValue() : Float.NaN;
+    }
+}

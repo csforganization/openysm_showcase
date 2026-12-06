@@ -1,0 +1,30 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "org.openysm.showcase.mixin",
+  "plugin": "org.openysm.showcase.mixin.plugin.MixinTweaker",
+  "compatibilityLevel": "JAVA_25",
+  "injectors": { "defaultRequire": 1 },
+  "client": [
+    "client.EntityRenderDispatcherAccessor",
+    "client.EntityRenderDispatcherMixin",
+    "client.EntityRendererMixin",
+    "client.FishingHookAccessor",
+    "client.GuiEntityRendererMixin",
+    "client.InventoryScreenMixin",
+    "client.LivingEntityAccessor",
+    "client.LivingRendererMixin",
+    "client.PauseScreenMixin",
+    "client.RenderTypeInvoker",
+    "client.ScreenAccessor",
+    "client.ThrowableItemProjectileAccessor",
+    "client.WorldRendererMixin"
+  ],
+  "mixins": [
+    "AbstractArrowEntityMixin",
+    "ConnectionAccessor",
+    "ProjectileEntityMixin",
+    "ServerCommonPacketListenerImplAccessor",
+    "ServerPlayerMixin"
+  ]
+}

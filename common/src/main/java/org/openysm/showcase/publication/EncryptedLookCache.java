@@ -1,0 +1,609 @@
+package org.openysm.showcase.publication;
+
+import javax.crypto.spec.SecretKeySpec;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.file.DirectoryIteratorException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributeView;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.Map;
+import java.util.Objects;
+import java.util.PriorityQueue;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+import static org.openysm.showcase.publication.EncryptedLookCacheRecords.KEY_BYTES;
+import static org.openysm.showcase.publication.EncryptedLookCacheRecords.RECORD_BYTES;
+
+/**
+ * Local disk cache for received looks. One client worker owns this cache, its directory, and all
+ * receivers and streams. The caller checks the current server reference before opening a look,
+ * reads through EOF before accepting it, and invalidates entries that fail authentication or I/O.
+ * The key and cache directories belong to this local instance.
+ */
+public final class EncryptedLookCache {
+    private static final HexFormat HEX = HexFormat.of();
+    private static final Pattern ENTRY_NAME = Pattern.compile("elc-([0-9a-f]{64})\\.bin");
+    private static final Pattern PART_NAME = Pattern.compile("elc-([0-9a-f]{64})-[0-9a-f]{32}\\.part");
+    private static final LinkOption NOFOLLOW = LinkOption.NOFOLLOW_LINKS;
+
+    private final Path dataDir;
+    private final long maxBytes;
+    private final int maxEntries;
+    private final Duration ttl;
+    private final SecureRandom random = new SecureRandom();
+    private final SecretKeySpec key;
+    private final Map<String, Pending> pending = new HashMap<>();
+    private long pendingBytes;
+
+    public EncryptedLookCache(Path dataDir, Path keyFile, long maxBytes, int maxEntries, Duration ttl)
+            throws IOException {
+        this.ttl = Objects.requireNonNull(ttl, "ttl");
+        if (maxBytes < 0 || maxEntries < 0 || ttl.isNegative()) {
+            throw new IllegalArgumentException("Cache limits must be nonnegative");
+        }
+        this.maxBytes = maxBytes;
+        this.maxEntries = maxEntries;
+        Path requestedDir = dataDir.toAbsolutePath().normalize();
+        Path requestedKey = keyFile.toAbsolutePath().normalize();
+        if (requestedKey.startsWith(requestedDir) || requestedKey.getParent() == null) {
+            throw new IOException("Cache key must be stored outside the cache directory");
+        }
+        this.dataDir = Files.createDirectories(requestedDir).toRealPath();
+        Path keyParent = Files.createDirectories(requestedKey.getParent()).toRealPath();
+        Path localKey = keyParent.resolve(requestedKey.getFileName());
+        if (localKey.startsWith(this.dataDir)) {
+            throw new IOException("Cache key must be stored outside the cache directory");
+        }
+        this.key = loadKey(localKey);
+        prune();
+    }
+
+    /** Returns null for a miss or expired entry. Authentication failures can occur on open or read. */
+    public InputStream open(String serverScope, int formatVersion, String sha256, int expectedSize)
+            throws IOException {
+        Identity id = identity(serverScope, formatVersion, sha256);
+        return openVerified(entryPath(id.name()), id, expectedSize, checkSize(expectedSize), false);
+    }
+
+    private VerifiedInput openVerified(Path path, Identity id, int expectedSize, long diskSize, boolean staging)
+            throws IOException {
+        BasicFileAttributes attrs = attributes(path);
+        if (attrs == null) {
+            return null;
+        }
+        if (!attrs.isRegularFile()) {
+            throw new IOException("Cache entry is not a regular file");
+        }
+        FileChannel channel = FileChannel.open(path, StandardOpenOption.READ, NOFOLLOW);
+        try {
+            if (channel.size() != diskSize) {
+                throw new EncryptedLookCacheRecords.CorruptEntry("Cache file does not match expected length");
+            }
+            DataInputStream input = new DataInputStream(Channels.newInputStream(channel));
+            EncryptedLookCacheRecords records = EncryptedLookCacheRecords.open(input, key, id.binding(), diskSize);
+            if (records.size != expectedSize) {
+                throw new EncryptedLookCacheRecords.CorruptEntry("Cache header does not match expected length");
+            }
+            if (expired(records.createdAt, Instant.now())) {
+                channel.close();
+                return null;
+            }
+            VerifiedInput stream = new VerifiedInput(input, records, id.digest(), staging ? null : path);
+            if (expectedSize == 0) {
+                stream.verifyEnd();
+            }
+            return stream;
+        } catch (IOException | RuntimeException e) {
+            closeOnError(channel, e);
+            throw e;
+        }
+    }
+
+    /** Reserves space for an encrypted partial. Always close the receiver, including after errors. */
+    public Receiver begin(String serverScope, int formatVersion, String sha256, int expectedSize) throws IOException {
+        Identity id = identity(serverScope, formatVersion, sha256);
+        long diskSize = checkSize(expectedSize);
+        if (ttl.isZero() || pending.containsKey(id.name())) {
+            throw new IOException("Cache entry cannot be received");
+        }
+        // Keep any valid previous copy until commit. Pending transfers consume their full reservation.
+        pruneFor(diskSize, 1, id.name());
+        Path path = dataDir.resolve("elc-" + id.name() + "-" + HEX.formatHex(randomBytes(16)) + ".part");
+        FileChannel channel = FileChannel.open(path, StandardOpenOption.WRITE, StandardOpenOption.CREATE_NEW, NOFOLLOW);
+        try {
+            EncryptedLookCacheRecords records = EncryptedLookCacheRecords.create(channel, key, id.binding(),
+                    expectedSize, Instant.now().toEpochMilli(), randomBytes(KEY_BYTES));
+            Pending receiver = new Pending(id, path, diskSize, channel, records);
+            pending.put(id.name(), receiver);
+            pendingBytes += diskSize;
+            return receiver;
+        } catch (IOException | RuntimeException e) {
+            closeOnError(channel, e);
+            try {
+                deleteRegular(path);
+            } catch (IOException cleanupFailure) {
+                e.addSuppressed(cleanupFailure);
+            }
+            throw e;
+        }
+    }
+
+    /** Removes the exact committed entry. The caller closes any associated receiver separately. */
+    public void invalidate(String serverScope, int formatVersion, String sha256) throws IOException {
+        deleteRegular(entryPath(identity(serverScope, formatVersion, sha256).name()));
+    }
+
+    /** Removes expired entries and inactive partials and enforces both capacity limits using LRU. */
+    public void prune() throws IOException {
+        pruneFor(0, 0, null);
+    }
+
+    private void pruneFor(long reserveBytes, int reserveEntries, String keep) throws IOException {
+        long availableBytes = maxBytes - pendingBytes - reserveBytes;
+        int availableEntries = maxEntries - pending.size() - reserveEntries;
+        if (availableBytes < 0 || availableEntries < 0) {
+            throw new IOException("Cache capacity is reserved by active receivers");
+        }
+        Instant now = Instant.now();
+        if (keep != null) {
+            DiskEntry previous = inspectEntry(entryPath(keep), keep, now);
+            if (previous != null) {
+                availableBytes -= previous.size();
+                availableEntries--;
+                if (availableBytes < 0 || availableEntries < 0) {
+                    throw new IOException("Cache has no room for an atomic replacement");
+                }
+            }
+        }
+        PriorityQueue<DiskEntry> oldest = new PriorityQueue<>(Comparator.comparing(DiskEntry::lastUsed)
+                .thenComparing(e -> e.path().getFileName().toString()));
+        // Maintain only the newest entries that fit. After an eviction, an older entry encountered
+        // later cannot be retained even if it would fit in the space the eviction freed.
+        DiskEntry evictionBoundary = null;
+        long keptBytes = 0;
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(dataDir)) {
+            for (Path path : stream) {
+                String name = path.getFileName().toString();
+                var partMatcher = PART_NAME.matcher(name);
+                if (partMatcher.matches()) {
+                    Pending active = pending.get(partMatcher.group(1));
+                    if (active == null || !active.path.equals(path)) {
+                        deleteRegular(path);
+                    }
+                    continue;
+                }
+                var entryMatcher = ENTRY_NAME.matcher(name);
+                if (!entryMatcher.matches() || entryMatcher.group(1).equals(keep)) {
+                    continue;
+                }
+                DiskEntry entry = inspectEntry(path, entryMatcher.group(1), now);
+                if (entry == null) {
+                    continue;
+                }
+                if (evictionBoundary != null && oldest.comparator().compare(entry, evictionBoundary) <= 0) {
+                    deleteRegular(path);
+                    continue;
+                }
+                while (!oldest.isEmpty() && oldest.comparator().compare(oldest.element(), entry) < 0
+                        && (oldest.size() >= availableEntries || entry.size() > availableBytes - keptBytes)) {
+                    DiskEntry evicted = oldest.remove();
+                    deleteRegular(evicted.path());
+                    keptBytes -= evicted.size();
+                    evictionBoundary = evicted;
+                }
+                if (oldest.size() >= availableEntries || entry.size() > availableBytes - keptBytes) {
+                    deleteRegular(path);
+                    evictionBoundary = entry;
+                } else {
+                    oldest.add(entry);
+                    keptBytes += entry.size();
+                }
+            }
+        } catch (DirectoryIteratorException e) {
+            throw e.getCause();
+        }
+    }
+
+    private DiskEntry inspectEntry(Path path, String name, Instant now) throws IOException {
+        BasicFileAttributes attrs = attributes(path);
+        if (attrs == null || !attrs.isRegularFile()) {
+            return null;
+        }
+        if (attrs.size() <= maxBytes) {
+            try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ, NOFOLLOW)) {
+                long size = channel.size();
+                if (size <= maxBytes) {
+                    DataInputStream input = new DataInputStream(Channels.newInputStream(channel));
+                    EncryptedLookCacheRecords records = EncryptedLookCacheRecords.open(input, key, HEX.parseHex(name), size);
+                    if (!expired(records.createdAt, now)) {
+                        return new DiskEntry(path, size, attrs.lastModifiedTime());
+                    }
+                }
+            } catch (EncryptedLookCacheRecords.CorruptEntry ignored) {
+                // Only remove corrupt files under the cache's exact filename pattern.
+            }
+        }
+        deleteRegular(path);
+        return null;
+    }
+
+    private boolean expired(long createdAt, Instant now) {
+        Instant created = Instant.ofEpochMilli(createdAt);
+        return created.isAfter(now) || Duration.between(created, now).compareTo(ttl) >= 0;
+    }
+
+    private long checkSize(int size) throws IOException {
+        if (size < 0 || EncryptedLookCacheRecords.diskSize(size) > maxBytes || maxEntries == 0) {
+            throw new IOException("Look exceeds cache capacity");
+        }
+        return EncryptedLookCacheRecords.diskSize(size);
+    }
+
+    private static Identity identity(String scope, int version, String sha256) throws IOException {
+        if (scope == null || scope.isEmpty() || sha256 == null || sha256.length() != 64) {
+            throw new IOException("Invalid cache scope or SHA-256");
+        }
+        byte[] expected;
+        try {
+            expected = HEX.parseHex(sha256);
+        } catch (IllegalArgumentException e) {
+            throw new IOException("Invalid cache SHA-256", e);
+        }
+        MessageDigest identity = EncryptedLookCacheRecords.sha256();
+        identity.update(ByteBuffer.allocate(2 * Integer.BYTES).putInt(version).putInt(scope.length()).array());
+        // Hash exact UTF-16 code units without replacement or normalization of the caller's scope.
+        for (int i = 0; i < scope.length(); i++) {
+            char unit = scope.charAt(i);
+            identity.update((byte) (unit >>> 8));
+            identity.update((byte) unit);
+        }
+        byte[] binding = identity.digest(expected);
+        return new Identity(HEX.formatHex(binding), binding, expected);
+    }
+
+    private SecretKeySpec loadKey(Path path) throws IOException {
+        BasicFileAttributes existing = attributes(path);
+        byte[] bytes;
+        if (existing == null) {
+            bytes = randomBytes(KEY_BYTES);
+            // Generate the key beside its destination so its first publication is atomic.
+            Path parent = path.getParent();
+            Path temp = Files.getFileStore(parent).supportsFileAttributeView("posix")
+                    ? Files.createTempFile(parent, "elc-key-", ".tmp",
+                            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+                    : Files.createTempFile(parent, "elc-key-", ".tmp");
+            try {
+                try (FileChannel output = FileChannel.open(temp, StandardOpenOption.WRITE, NOFOLLOW)) {
+                    EncryptedLookCacheRecords.writeFully(output, bytes);
+                    output.force(true);
+                }
+                Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE);
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+        } else {
+            if (!existing.isRegularFile() || existing.size() != KEY_BYTES) {
+                throw new IOException("Invalid cache key file");
+            }
+            try (FileChannel input = FileChannel.open(path, StandardOpenOption.READ, NOFOLLOW)) {
+                DataInputStream data = new DataInputStream(Channels.newInputStream(input));
+                bytes = new byte[KEY_BYTES];
+                data.readFully(bytes);
+                if (data.read() != -1) {
+                    throw new IOException("Invalid cache key length");
+                }
+            }
+        }
+        SecretKeySpec spec = new SecretKeySpec(bytes, "HmacSHA256");
+        Arrays.fill(bytes, (byte) 0);
+        return spec;
+    }
+
+    private byte[] randomBytes(int length) {
+        byte[] bytes = new byte[length];
+        random.nextBytes(bytes);
+        return bytes;
+    }
+
+    private Path entryPath(String name) {
+        return dataDir.resolve("elc-" + name + ".bin");
+    }
+
+    private static BasicFileAttributes attributes(Path path) throws IOException {
+        try {
+            return Files.readAttributes(path, BasicFileAttributes.class, NOFOLLOW);
+        } catch (NoSuchFileException e) {
+            return null;
+        }
+    }
+
+    private static void deleteRegular(Path path) throws IOException {
+        BasicFileAttributes attrs = attributes(path);
+        if (attrs != null && attrs.isRegularFile()) {
+            Files.deleteIfExists(path);
+        }
+    }
+
+    private static void closeOnError(AutoCloseable handle, Throwable cause) {
+        try {
+            handle.close();
+        } catch (Exception e) {
+            cause.addSuppressed(e);
+        }
+    }
+
+    private record Identity(String name, byte[] binding, byte[] digest) {}
+    private record DiskEntry(Path path, long size, FileTime lastUsed) {}
+
+    public interface Receiver extends AutoCloseable {
+        void append(byte[] bytes) throws IOException;
+
+        /** Seals the transfer for authenticated replay. Finish and close the stream before committing. */
+        InputStream openForValidation() throws IOException;
+
+        void commit() throws IOException;
+        @Override void close() throws IOException;
+    }
+
+    private final class Pending implements Receiver {
+        private final Identity id;
+        private final Path path;
+        private final long diskSize;
+        private final FileChannel channel;
+        private final EncryptedLookCacheRecords records;
+        private final MessageDigest digest = EncryptedLookCacheRecords.sha256();
+        private final byte[] buffer;
+        private int count;
+        private int buffered;
+        private int record = 1;
+        private boolean closed;
+        private boolean failed;
+        private boolean sealed;
+        private VerifiedInput validation;
+
+        private Pending(Identity id, Path path, long diskSize, FileChannel channel, EncryptedLookCacheRecords records) {
+            this.id = id;
+            this.path = path;
+            this.diskSize = diskSize;
+            this.channel = channel;
+            this.records = records;
+            buffer = new byte[Math.min(records.size, RECORD_BYTES)];
+        }
+
+        @Override
+        public void append(byte[] bytes) throws IOException {
+            requireActive();
+            if (sealed) {
+                throw new IOException("Cache receiver is sealed");
+            }
+            Objects.requireNonNull(bytes, "bytes");
+            if (bytes.length > records.size - count) {
+                failed = true;
+                throw new IOException("Received look exceeds expected length");
+            }
+            try {
+                for (int offset = 0; offset < bytes.length; ) {
+                    int length = Math.min(buffer.length - buffered, bytes.length - offset);
+                    System.arraycopy(bytes, offset, buffer, buffered, length);
+                    offset += length;
+                    buffered += length;
+                    if (buffered == buffer.length) {
+                        writeRecord();
+                    }
+                }
+                count += bytes.length;
+                if (count == records.size && buffered > 0) {
+                    writeRecord();
+                }
+            } catch (IOException e) {
+                failed = true;
+                throw e;
+            }
+        }
+
+        @Override
+        public InputStream openForValidation() throws IOException {
+            requireActive();
+            if (validation != null) {
+                throw new IOException("Cache validation stream has already been opened");
+            }
+            seal();
+            try {
+                validation = openVerified(path, id, records.size, diskSize, true);
+                if (validation == null) {
+                    throw new IOException("Cache staging file is missing or expired");
+                }
+                return validation;
+            } catch (IOException e) {
+                failed = true;
+                throw e;
+            }
+        }
+
+        @Override
+        public void commit() throws IOException {
+            requireActive();
+            if (validation != null && (!validation.closed || !validation.fullyRead())) {
+                throw new IOException("Cache validation stream must be read and closed before commit");
+            }
+            seal();
+            failed = true;
+            if (expired(records.createdAt, Instant.now())) {
+                throw new IOException("Received look expired before commit");
+            }
+            Files.move(path, entryPath(id.name()), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            release();
+        }
+
+        private void seal() throws IOException {
+            if (sealed) {
+                return;
+            }
+            failed = true;
+            if (count != records.size || !MessageDigest.isEqual(digest.digest(), id.digest())) {
+                throw new IOException("Received look does not match expected length and SHA-256");
+            }
+            channel.force(true);
+            channel.close();
+            Arrays.fill(buffer, (byte) 0);
+            sealed = true;
+            failed = false;
+        }
+
+        private void writeRecord() throws IOException {
+            // Hash the same copied bytes that are encrypted, even if an upstream array is reused.
+            digest.update(buffer, 0, buffered);
+            records.write(channel, record++, buffer, buffered);
+            buffered = 0;
+        }
+
+        private void requireActive() throws IOException {
+            if (closed || failed) {
+                throw new IOException("Cache receiver is no longer active");
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (!closed) {
+                try {
+                    try {
+                        if (validation != null) {
+                            validation.close();
+                        }
+                    } finally {
+                        channel.close();
+                    }
+                } finally {
+                    release();
+                    deleteRegular(path);
+                }
+            }
+        }
+
+        private void release() {
+            closed = true;
+            pending.remove(id.name());
+            pendingBytes -= diskSize;
+            Arrays.fill(buffer, (byte) 0);
+        }
+    }
+
+    private static final class VerifiedInput extends InputStream {
+        private final DataInputStream input;
+        private final EncryptedLookCacheRecords records;
+        private final MessageDigest digest = EncryptedLookCacheRecords.sha256();
+        private final byte[] expected;
+        private final Path touchPath;
+        private byte[] buffer = new byte[0];
+        private int position;
+        private int remaining;
+        private int record = 1;
+        private boolean closed;
+        private boolean failed;
+        private boolean verified;
+
+        private VerifiedInput(DataInputStream input, EncryptedLookCacheRecords records, byte[] expected, Path touchPath) {
+            this.input = input;
+            this.records = records;
+            this.expected = expected;
+            this.touchPath = touchPath;
+            remaining = records.size;
+        }
+
+        @Override
+        public int read() throws IOException {
+            return fill() ? Byte.toUnsignedInt(buffer[position++]) : -1;
+        }
+
+        @Override
+        public int read(byte[] bytes, int offset, int length) throws IOException {
+            Objects.checkFromIndexSize(offset, length, bytes.length);
+            if (length == 0) {
+                return 0;
+            }
+            if (!fill()) {
+                return -1;
+            }
+            int copied = Math.min(length, buffer.length - position);
+            System.arraycopy(buffer, position, bytes, offset, copied);
+            position += copied;
+            return copied;
+        }
+
+        private boolean fill() throws IOException {
+            if (closed || failed) {
+                throw new IOException("Cache stream is no longer readable");
+            }
+            if (position < buffer.length) {
+                return true;
+            }
+            if (remaining == 0) {
+                return false;
+            }
+            try {
+                int length = Math.min(remaining, RECORD_BYTES);
+                Arrays.fill(buffer, (byte) 0);
+                buffer = records.read(input, record++, length);
+                digest.update(buffer);
+                remaining -= length;
+                if (remaining == 0) {
+                    verifyEnd();
+                }
+                position = 0;
+                return true;
+            } catch (IOException e) {
+                failed = true;
+                throw e;
+            }
+        }
+
+        private void verifyEnd() throws IOException {
+            if (!MessageDigest.isEqual(digest.digest(), expected) || input.read() != -1) {
+                throw new EncryptedLookCacheRecords.CorruptEntry("Cache payload does not match expected SHA-256 or length");
+            }
+            if (touchPath != null) {
+                BasicFileAttributeView attrs = Files.getFileAttributeView(touchPath, BasicFileAttributeView.class, NOFOLLOW);
+                try {
+                    attrs.setTimes(FileTime.from(Instant.now()), null, null);
+                } catch (NoSuchFileException ignored) {
+                    // A receiver or prune operation on the owning worker may have removed the entry.
+                }
+            }
+            verified = true;
+        }
+
+        private boolean fullyRead() {
+            return verified && position == buffer.length;
+        }
+
+        @Override
+        public void close() throws IOException {
+            closed = true;
+            Arrays.fill(buffer, (byte) 0);
+            input.close();
+        }
+    }
+}

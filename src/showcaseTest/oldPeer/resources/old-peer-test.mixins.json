@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "org.openysm.showcase.publication.test.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["OldPeerConnectionMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

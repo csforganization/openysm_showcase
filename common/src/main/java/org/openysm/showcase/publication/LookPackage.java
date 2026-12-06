@@ -1,0 +1,220 @@
+package org.openysm.showcase.publication;
+
+import org.openysm.showcase.resource.pojo.RawYsmModel;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.FilterInputStream;
+import java.io.FilterOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.DigestInputStream;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.Objects;
+import java.util.zip.Deflater;
+import java.util.zip.DeflaterOutputStream;
+import java.util.zip.Inflater;
+import java.util.zip.InflaterInputStream;
+
+/** Versioned, render-only player assets. No legacy serialization or client assembly runs here. */
+public final class LookPackage {
+    public static final int VERSION = 3;
+    static final int MAX_FORM_BUTTONS = 256;
+    static final int MAX_FORM_ID_BYTES = 256;
+    static final int MAX_FORMS_PER_BUTTON = 256;
+    public static final int MAX_FORM_OPTIONS = 256;
+    public static final float MAX_FORM_INPUT = 1_000_000f;
+    private static final int MAGIC = 0x59534D4C; // YSML
+    private static final int HEADER_BYTES = 8;
+    private static final int BUFFER_BYTES = 8192;
+
+    private LookPackage() {}
+
+    public record Descriptor(String sha256, int packedBytes, int unpackedBytes) {}
+
+    /** Stable diagnostic categories; they do not change the runtime package format. */
+    public enum Problem { AUDIO, EXPRESSION, TEXTURE, SIZE }
+
+    public static final class Rejected extends IOException {
+        @java.io.Serial
+        private static final long serialVersionUID = 1L;
+        private final Problem problem;
+
+        private Rejected(Problem problem, String reason) {
+            super("Look package: " + reason);
+            this.problem = problem;
+        }
+
+        public Problem problem() { return problem; }
+    }
+
+    static Rejected rejected(Problem problem, String reason) { return new Rejected(problem, reason); }
+
+    /** Writes to the caller's target, which can contain a partial package if writing fails. */
+    public static Descriptor pack(RawYsmModel model, Path target, int maxPacked, int maxUnpacked) throws IOException {
+        Objects.requireNonNull(model);
+        checkLimits(maxPacked, maxUnpacked);
+        MessageDigest sha256 = digest();
+        Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION);
+        try (var file = new BufferedOutputStream(Files.newOutputStream(target), BUFFER_BYTES)) {
+            var packed = new LimitedOutput(new DigestOutputStream(file, sha256), maxPacked);
+            var header = new DataOutputStream(packed);
+            header.writeInt(MAGIC);
+            header.writeInt(VERSION);
+            var compressed = new DeflaterOutputStream(packed, deflater, BUFFER_BYTES);
+            var body = new BufferedOutputStream(compressed, BUFFER_BYTES);
+            var raw = new LimitedOutput(body, maxUnpacked);
+            LookPackagePayload.write(new DataOutputStream(raw), raw::remaining, model);
+            body.flush();
+            compressed.finish();
+            return descriptor(sha256, maxPacked - packed.remaining(), maxUnpacked - raw.remaining());
+        } finally {
+            deflater.end();
+        }
+    }
+
+    /** Reads one exact frame, leaving the caller's stream open and bytes after the frame unread. */
+    public static RawYsmModel read(InputStream source, int packedBytes, int maxUnpacked) throws IOException {
+        return decode(source, packedBytes, maxUnpacked, true).model();
+    }
+
+    /** Reads a frame whose exact packed and unpacked lengths are already known. */
+    public static RawYsmModel readExact(InputStream source, int packedBytes, int unpackedBytes) throws IOException {
+        Decoded decoded = decode(source, packedBytes, unpackedBytes, true);
+        if (decoded.unpackedBytes() != unpackedBytes) throw invalid("unpacked size differs from the descriptor");
+        return decoded.model();
+    }
+
+    /** Streams the file once to check its schema and hash, discarding pixel and sound bytes using a fixed buffer. */
+    public static Descriptor validate(Path source, int maxPacked, int maxUnpacked) throws IOException {
+        checkLimits(maxPacked, maxUnpacked);
+        try (var channel = FileChannel.open(source)) {
+            var file = Channels.newInputStream(channel);
+            long length = channel.size();
+            if (length > maxPacked) throw invalid("packed size limit exceeded");
+            MessageDigest sha256 = digest();
+            int unpacked = decode(new DigestInputStream(file, sha256), (int) length, maxUnpacked, false).unpackedBytes();
+            if (file.read() != -1) throw invalid("file length changed while validating");
+            return descriptor(sha256, (int) length, unpacked);
+        }
+    }
+
+    static boolean validFormId(String id) {
+        return id != null && id.length() <= MAX_FORM_ID_BYTES
+                && id.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= MAX_FORM_ID_BYTES
+                && id.chars().noneMatch(Character::isISOControl);
+    }
+
+    static IOException invalid(String reason) {
+        return new IOException("Look package: " + reason);
+    }
+
+    private static void checkLimits(int packedBytes, int maxUnpacked) throws IOException {
+        if (packedBytes <= HEADER_BYTES || maxUnpacked <= 0) throw invalid("invalid size limits or empty frame");
+    }
+
+    private static Decoded decode(InputStream source, int packedBytes, int maxUnpacked, boolean materialize) throws IOException {
+        checkLimits(packedBytes, maxUnpacked);
+        var packed = new LimitedInput(source, packedBytes);
+        var header = new DataInputStream(packed);
+        if (header.readInt() != MAGIC) throw invalid("wrong magic");
+        if (header.readInt() != VERSION) throw invalid("unsupported version");
+        Inflater inflater = new Inflater();
+        try {
+            var compressed = new InflaterInputStream(packed, inflater, BUFFER_BYTES);
+            var body = new BufferedInputStream(new LimitedInput(compressed, maxUnpacked), BUFFER_BYTES);
+            var raw = new LimitedInput(body, maxUnpacked);
+            RawYsmModel model = LookPackagePayload.read(new DataInputStream(raw), raw::remaining, materialize);
+            if (body.read() != -1) throw invalid("trailing payload");
+            // Probe the inflater directly so the byte budget cannot conceal any extra payload.
+            if (compressed.read() != -1) throw invalid("unpacked size limit exceeded");
+            if (!inflater.finished() || inflater.getRemaining() != 0 || packed.remaining() != 0) {
+                throw invalid("incomplete or trailing packed frame");
+            }
+            return new Decoded(model, maxUnpacked - raw.remaining());
+        } finally {
+            // Closing InflaterInputStream would close the caller's stream.
+            inflater.end();
+        }
+    }
+
+    private static MessageDigest digest() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static Descriptor descriptor(MessageDigest digest, int packed, int unpacked) {
+        return new Descriptor(HexFormat.of().formatHex(digest.digest()), packed, unpacked);
+    }
+
+    private record Decoded(RawYsmModel model, int unpackedBytes) {}
+
+    private static final class LimitedInput extends FilterInputStream {
+        private int remaining;
+
+        LimitedInput(InputStream source, int remaining) {
+            super(source);
+            this.remaining = remaining;
+        }
+
+        int remaining() { return remaining; }
+
+        @Override
+        public int read() throws IOException {
+            if (remaining == 0) return -1;
+            int value = in.read();
+            if (value >= 0) remaining--;
+            return value;
+        }
+
+        @Override
+        public int read(byte[] bytes, int offset, int length) throws IOException {
+            if (length == 0) return 0;
+            if (remaining == 0) return -1;
+            int count = in.read(bytes, offset, Math.min(length, remaining));
+            if (count > 0) remaining -= count;
+            return count;
+        }
+    }
+
+    private static final class LimitedOutput extends FilterOutputStream {
+        private int remaining;
+
+        LimitedOutput(OutputStream target, int remaining) {
+            super(target);
+            this.remaining = remaining;
+        }
+
+        int remaining() { return remaining; }
+
+        @Override
+        public void write(int value) throws IOException {
+            spend(1);
+            out.write(value);
+        }
+
+        @Override
+        public void write(byte[] bytes, int offset, int length) throws IOException {
+            spend(length);
+            out.write(bytes, offset, length);
+        }
+
+        private void spend(int length) throws IOException {
+            if (length > remaining) throw rejected(Problem.SIZE, "size limit exceeded while packing");
+            remaining -= length;
+        }
+    }
+}

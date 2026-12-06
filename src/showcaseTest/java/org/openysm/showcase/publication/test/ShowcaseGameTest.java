@@ -1,0 +1,201 @@
+package org.openysm.showcase.publication.test;
+
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.locks.LockSupport;
+
+import net.fabricmc.fabric.api.gametest.v1.GameTest;
+import net.minecraft.commands.Commands;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.permissions.LevelBasedPermissionSet;
+import net.minecraft.server.players.NameAndId;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.Level;
+
+/** The official headless GameTest server does not bind by default. Bind it only in this fixture. */
+public final class ShowcaseGameTest {
+    private static final List<String> ROLES = List.of("Publisher", "ViewerA", "ViewerB");
+    private static final Map<String, String> LOCATIONS = Map.of(
+            "Publisher", "0 81 0 0 0", "ViewerA", "0 81 -4 0 0", "ViewerB", "3 81 -4 25 0");
+    private String lastAction = "";
+    private String presence = "";
+
+    @GameTest(maxTicks = 24_000)
+    public void realLoopbackClients(GameTestHelper helper) throws Exception {
+        MinecraftServer server = helper.getLevel().getServer();
+        if (org.openysm.showcase.NativeLibLoader.isLoaded()) {
+            throw new IllegalStateException("Dedicated server loaded the OpenYSM rendering library");
+        }
+        server.setUsesAuthentication(false);
+        server.getConnection().startTcpServerListener(InetAddress.getByName("127.0.0.1"),
+                Integer.getInteger("showcase.test.port"));
+        Signals.write("server-ready", "127.0.0.1:" + Integer.getInteger("showcase.test.port"));
+        helper.succeedWhen(() -> {
+            // GameTestServer sprints by default. Give external clients time to load and tick.
+            LockSupport.parkNanos(50_000_000L);
+            if (!Signals.has("server-joined")) {
+                if (!ROLES.stream().allMatch(name -> server.getPlayerList().getPlayer(name) != null)) {
+                    helper.fail("waiting for three real clients");
+                }
+                for (String role : ROLES) {
+                    ServerPlayer player = server.getPlayerList().getPlayer(role);
+                    if (!(player.connection.getRemoteAddress() instanceof InetSocketAddress addr)
+                            || !addr.getAddress().isLoopbackAddress()) {
+                        throw new IllegalStateException("Expected TCP loopback for " + role);
+                    }
+                    if (Commands.LEVEL_ADMINS.check(player.permissions())) {
+                        throw new IllegalStateException("Fixture client joined with OP permissions: " + role);
+                    }
+                }
+                Signals.write("server-joined", "Three non-OP TCP loopback peers");
+            }
+            String current = String.join(" ", server.getPlayerList().getPlayers().stream()
+                    .map(player -> player.getGameProfile().name()).sorted().toList());
+            if (!current.equals(presence)) {
+                presence = current;
+                Signals.write("server-presence", current);
+            }
+            String action = Signals.read("server-action");
+            if (!action.isEmpty() && !action.equals(lastAction)) {
+                apply(server, action.split(" ")[0]);
+                lastAction = action;
+                Signals.write("server-applied", action);
+            }
+            if (!Signals.has("done")) helper.fail("waiting for launcher assertions");
+            Signals.write("passed", "Three non-OP TCP loopback peers verified by dedicated Fabric GameTest");
+        });
+    }
+
+    private static void apply(MinecraftServer server, String action) {
+        switch (action) {
+            case "stage" -> {
+                for (int x = -1; x <= 0; x++) {
+                    for (int z = -1; z <= 0; z++) server.overworld().getChunk(x, z);
+                }
+                command(server, "fill -8 80 -8 8 80 8 minecraft:glass");
+                for (String role : ROLES) server.getPlayerList().getPlayer(role).setGameMode(GameType.CREATIVE);
+                command(server, "tp Publisher " + LOCATIONS.get("Publisher"));
+                command(server, "execute in minecraft:the_nether run tp ViewerA 352 140 352 0 0");
+                command(server, "execute in minecraft:the_nether run tp ViewerB 352 140 352 0 0");
+                requireViewerDimensions(server, Level.NETHER);
+                server.getPlayerList().getPlayer("ViewerA").getAbilities().flying = true;
+                server.getPlayerList().getPlayer("ViewerA").onUpdateAbilities();
+                server.getPlayerList().getPlayer("ViewerB").getAbilities().flying = true;
+                server.getPlayerList().getPlayer("ViewerB").onUpdateAbilities();
+            }
+            case "near" -> {
+                command(server, "execute in minecraft:overworld run tp ViewerA " + LOCATIONS.get("ViewerA"));
+                command(server, "execute in minecraft:overworld run tp ViewerB " + LOCATIONS.get("ViewerB"));
+                requireViewerDimensions(server, Level.OVERWORLD);
+            }
+            case "io-stats" -> writeIoStats(server);
+            case "hide" -> command(server, "effect give Publisher minecraft:invisibility 300 0 true");
+            case "away" -> {
+                command(server, "tp ViewerA 0 81 -4 180 0");
+                command(server, "tp ViewerB 3 81 -4 180 0");
+            }
+            case "reveal" -> command(server, "effect clear Publisher minecraft:invisibility");
+            case "commands" -> {
+                var root = server.getCommands().getDispatcher().getRoot();
+                if (root.getChild("openysm_showcase") == null || root.getChild("ysm") != null) {
+                    throw new IllegalStateException("Standalone server command leaked or missing");
+                }
+                var catalog = org.openysm.showcase.model.ServerModelManager.getServerModelInfo();
+                if (!catalog.containsKey("showcase-directory") || catalog.containsKey("old-data-model")) {
+                    throw new IllegalStateException("Standalone server indexed the wrong data directory: " + catalog.keySet());
+                }
+            }
+            case "directory" -> command(server, "openysm_showcase model set Publisher showcase-directory surface true");
+            case "attachments" -> {
+                var publisher = server.getPlayerList().getPlayer("Publisher");
+                var level = server.overworld();
+                var cart = EntityTypes.MINECART.create(level, EntitySpawnReason.TRIGGERED);
+                var arrow = EntityTypes.ARROW.create(level, EntitySpawnReason.TRIGGERED);
+                if (publisher == null || cart == null || arrow == null) {
+                    throw new IllegalStateException("Could not create fixture attachments");
+                }
+                cart.setPos(0, 81, 1);
+                arrow.setPos(-1, 82, 0);
+                arrow.setNoGravity(true);
+                arrow.setOwner(publisher);
+                if (!level.addFreshEntity(cart) || !level.addFreshEntity(arrow)
+                        || !publisher.startRiding(cart, true, true)) {
+                    throw new IllegalStateException("Could not spawn fixture attachments or mount the cart");
+                }
+                Signals.write("attachments", cart.getId() + " " + arrow.getId());
+            }
+            case "dismount" -> server.getPlayerList().getPlayer("Publisher").stopRiding();
+            case "ownerless" -> changeProjectileOwner(server, null);
+            case "restore-owner" -> changeProjectileOwner(server, "Publisher");
+            case "swap-owner" -> changeProjectileOwner(server, "ViewerB");
+            case "far" -> command(server, "execute in minecraft:the_nether run tp ViewerA 352 140 352 0 0");
+            case "op" -> {
+                ServerPlayer player = server.getPlayerList().getPlayer("ViewerB");
+                server.getPlayerList().op(new NameAndId(player.getGameProfile()),
+                        Optional.of(LevelBasedPermissionSet.OWNER), Optional.empty());
+                if (!Commands.LEVEL_ADMINS.check(player.permissions())) {
+                    throw new IllegalStateException("Fixture OP promotion failed");
+                }
+            }
+            case "deop" -> {
+                ServerPlayer player = server.getPlayerList().getPlayer("ViewerB");
+                server.getPlayerList().deop(new NameAndId(player.getGameProfile()));
+                if (Commands.LEVEL_ADMINS.check(player.permissions())) {
+                    throw new IllegalStateException("Fixture OP removal failed");
+                }
+            }
+            default -> throw new IllegalStateException("Unknown GameTest action: " + action);
+        }
+    }
+
+    private static void writeIoStats(MinecraftServer server) {
+        try {
+            var registry = org.openysm.showcase.publication.server.ShowcaseServer.class.getDeclaredField("SERVERS");
+            registry.setAccessible(true);
+            var state = ((java.util.Map<?, ?>) registry.get(null)).get(server);
+            var transferField = state.getClass().getDeclaredField("transfers");
+            transferField.setAccessible(true);
+            var transfers = transferField.get(state);
+            var snapshotMethod = transfers.getClass().getDeclaredMethod("ioStats");
+            snapshotMethod.setAccessible(true);
+            var snapshot = snapshotMethod.invoke(transfers);
+            var text = new StringBuilder();
+            for (String field : List.of("physicalWindows", "coalescedWindows", "reusedWindows", "readBytes")) {
+                var accessor = snapshot.getClass().getDeclaredMethod(field);
+                accessor.setAccessible(true);
+                text.append(field).append('=').append(accessor.invoke(snapshot)).append('\n');
+            }
+            Signals.write("server-io-stats", text.toString());
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot read server delivery counters", e);
+        }
+    }
+
+    private static void changeProjectileOwner(MinecraftServer server, String role) {
+        int id = Integer.parseInt(Signals.read("attachments").split(" ")[1]);
+        if (!(server.overworld().getEntity(id) instanceof net.minecraft.world.entity.projectile.Projectile arrow)) {
+            throw new IllegalStateException("Fixture arrow no longer exists");
+        }
+        var owner = role == null ? null : server.getPlayerList().getPlayer(role);
+        arrow.setOwner(owner);
+    }
+
+    private static void requireViewerDimensions(MinecraftServer server, net.minecraft.resources.ResourceKey<Level> dimension) {
+        for (String name : List.of("ViewerA", "ViewerB")) {
+            if (!server.getPlayerList().getPlayer(name).level().dimension().equals(dimension)) {
+                throw new IllegalStateException("Could not move " + name + " to " + dimension.identifier());
+            }
+        }
+    }
+
+    private static void command(MinecraftServer server, String command) {
+        server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), command);
+    }
+}

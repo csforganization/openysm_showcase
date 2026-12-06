@@ -1,0 +1,20 @@
+package org.openysm.showcase.internal.api.client;
+
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import org.openysm.showcase.internal.api.client.fabric.BufferBuilderBridgeImpl;
+
+import java.nio.ByteBuffer;
+
+public final class BufferBuilderBridge {
+
+    private BufferBuilderBridge() {
+    }
+
+    public static boolean putBulkData(BufferBuilder builder, ByteBuffer buffer) {
+        return BufferBuilderBridgeImpl.putBulkData(builder, buffer);
+    }
+
+    public static boolean supportsDirectTransfer() {
+        return BufferBuilderBridgeImpl.supportsDirectTransfer();
+    }
+}

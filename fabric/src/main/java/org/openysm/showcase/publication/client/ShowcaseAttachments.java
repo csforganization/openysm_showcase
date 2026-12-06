@@ -1,0 +1,98 @@
+package org.openysm.showcase.publication.client;
+
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.projectile.Projectile;
+import org.openysm.showcase.capability.ProjectileCapability;
+import org.openysm.showcase.capability.fabric.client.ProjectileCapabilityClientStore;
+import org.openysm.showcase.capability.fabric.client.VehicleCapabilityClientStore;
+import org.openysm.showcase.client.ClientModelManager;
+import org.openysm.showcase.client.entity.AttachedGeoEntity;
+import org.openysm.showcase.client.event.ClientTickEvent;
+import org.openysm.showcase.client.model.ModelAssembly;
+import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
+import org.openysm.showcase.config.GeneralConfig;
+import org.openysm.showcase.publication.LookProtocol.Appearance;
+import org.openysm.showcase.publication.LookProtocol.Kind;
+
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
+
+/** Resolves public attachment models against the current client's vanilla owner relationship. */
+@Environment(EnvType.CLIENT)
+public final class ShowcaseAttachments {
+    private static final int IDLE_TICKS = 100;
+    private static final Set<AttachedGeoEntity<?>> BOUND = Collections.newSetFromMap(new IdentityHashMap<>());
+
+    private ShowcaseAttachments() {}
+
+    public static void prepareForRender(AttachedGeoEntity<?> capability) {
+        if (ModelPreviewRenderer.isPreview()) return;
+        Entity entity = capability.getEntity();
+        var client = Minecraft.getInstance();
+        boolean visible = client.player != null
+                && (!entity.isInvisibleTo(client.player) || client.shouldEntityAppearGlowing(entity));
+        if (!visible) {
+            clear(capability);
+            BOUND.remove(capability);
+            return;
+        }
+        capability.markAttachmentSeen(ClientTickEvent.getTickCount());
+        if (update(capability, true)) BOUND.add(capability);
+        else BOUND.remove(capability);
+    }
+
+    public static void tick() {
+        var level = Minecraft.getInstance().level;
+        BOUND.removeIf(capability -> !update(capability, false));
+        ProjectileCapabilityClientStore.prune(level);
+        VehicleCapabilityClientStore.prune(level);
+    }
+
+    /** Only the real attachment render path can request a pull or extend the attachment's lifetime. */
+    private static boolean update(AttachedGeoEntity<?> capability, boolean observe) {
+        var client = Minecraft.getInstance();
+        Entity entity = capability.getEntity();
+        if (client.level == null || client.player == null || entity.level() != client.level || entity.isRemoved()
+                || ClientTickEvent.getTickCount() - capability.lastAttachmentSeen() > IDLE_TICKS) {
+            return clear(capability);
+        }
+        boolean projectile = entity instanceof Projectile;
+        if (projectile ? GeneralConfig.DISABLE_PROJECTILE_MODEL.get() : GeneralConfig.DISABLE_VEHICLE_MODEL.get()) {
+            return clear(capability);
+        }
+        Entity linked = capability instanceof ProjectileCapability projectileCap
+                ? projectileCap.resolveAttachmentOwner() : entity.getFirstPassenger();
+        if (!(linked instanceof Player owner) || owner.isRemoved() || owner.isSpectator() || owner.level() != client.level
+                || (owner != client.player && (client.level.getPlayerByUUID(owner.getUUID()) != owner
+                || (owner.isInvisibleTo(client.player) && !client.shouldEntityAppearGlowing(owner))))) {
+            return clear(capability);
+        }
+        Appearance look = ShowcaseClient.appearance(owner.getUUID());
+        if (look == null || look.kind() != Kind.CUSTOM) return clear(capability);
+        if (observe && owner != client.player) ShowcaseClient.observe(owner);
+        ModelAssembly assembly = ShowcaseClient.remoteAssembly(owner.getUUID());
+        if (assembly == null && owner == client.player) {
+            String model = ShowcaseClient.localPublicationSource(look);
+            if (model != null) assembly = ClientModelManager.getModelContext(model).orElse(null);
+        }
+        if (assembly == null || (!observe && !capability.matchesAttachment(owner, look, assembly))) {
+            return clear(capability);
+        }
+        var type = entity.getType().builtInRegistryHolder().key().identifier();
+        if (projectile ? !assembly.getProjectileModels().containsKey(type) : !assembly.getVehicleModels().containsKey(type)) {
+            return clear(capability);
+        }
+        capability.bindAttachment(owner, look, assembly);
+        return true;
+    }
+
+    private static boolean clear(AttachedGeoEntity<?> capability) {
+        capability.clearAttachment();
+        return false;
+    }
+}

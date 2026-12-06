@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "openysm-showcase-test",
+  "version": "1.0.0",
+  "environment": "*",
+  "entrypoints": {
+    "client": ["org.openysm.showcase.publication.test.FixtureClient", "org.openysm.showcase.publication.test.ScenarioClient"],
+    "fabric-gametest": ["org.openysm.showcase.publication.test.ShowcaseGameTest"]
+  },
+  "mixins": ["showcase-test.mixins.json"],
+  "depends": {
+    "minecraft": "26.2",
+    "fabric-api": "*",
+    "openysm_showcase": "*"
+  }
+}

@@ -1,0 +1,11 @@
+Vanilla mode became effective on the publisher, was observed by both clients, and transferred zero model bytes.
+The public appearance retained the texture key with a Minecraft formatting marker.
+The real render predicates sought an already-running action 23 and 26 ticks after start.
+Forward input stopped the owner's emote and both observers cleared it with 563 ticks left before natural expiry.
+Both late observers rendered the model after a second action's expiration without seeking that expired action.
+Both observers executed the controller's on-entry, transition and on-exit callbacks, ran the timeline's model function with a loop and random math, queued a custom model sound, and assembled both attachment types and model scales from the publication.
+The published timeline's ysm.particle call succeeded on both observers.
+The publisher's imported function called ysm.sync and both observers evaluated their @sync script with 41.
+The published model's authored radio option set the scoped string to cobalt on both observers.
+Both observers bound the remote model to a stock minecart and arrow. The cart released on dismount. The arrow followed owner changes on the same tracked entity and released on publication withdrawal.
+The real model menu opened with the All Models control and no Auth Models filter.

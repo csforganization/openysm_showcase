@@ -1,0 +1,96 @@
+package org.openysm.showcase.publication.test;
+
+import org.openysm.showcase.publication.LookProtocol;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+/** Counts sent/received protocol records at the Minecraft TCP connection boundary. */
+public final class WireTap {
+    static final AtomicLong UP_BYTES = new AtomicLong();
+    static final AtomicLong DOWN_BYTES = new AtomicLong();
+    static final AtomicLong FIRST_BODY_MILLIS = new AtomicLong();
+    static final AtomicLong LAST_BODY_MILLIS = new AtomicLong();
+    static final AtomicInteger OFFERS = new AtomicInteger();
+    static final AtomicInteger PULLS = new AtomicInteger();
+    static final AtomicInteger PAGES = new AtomicInteger();
+    static volatile LookProtocol.Policy policy;
+    static volatile LookProtocol.ManagerPage manager;
+    static volatile LookProtocol.PullFailed failure;
+    static volatile LookProtocol.UploadResult upload;
+    static final AtomicInteger CANCELLATION_PARTS = new AtomicInteger();
+    static final long CANCEL_TEST_PULL = 1_000_001L;
+    static final AtomicLong REMOTE_ACTION_SEEK = new AtomicLong(-1);
+    static final AtomicInteger EXPIRED_ACTION_SEEKS = new AtomicInteger();
+    static final AtomicInteger CUSTOM_SOUNDS = new AtomicInteger();
+    static volatile AnimationObservation animation;
+    private static final UUID PUBLISHER = net.minecraft.core.UUIDUtil.createOfflinePlayerUUID("Publisher");
+
+    public static void actionSeek(UUID owner, String action, long elapsed) {
+        if (!owner.equals(PUBLISHER)) return;
+        if (action.equals("extra0")) REMOTE_ACTION_SEEK.compareAndSet(-1, elapsed);
+        else if (action.equals("extra1")) EXPIRED_ACTION_SEEKS.incrementAndGet();
+    }
+
+    public static boolean isPublisher(UUID owner) {
+        return PUBLISHER.equals(owner);
+    }
+
+    public static void observeAnimation(float entry, float exit, float running, float timeline, float sync,
+                                        boolean particle, String radio) {
+        if (Float.isFinite(entry)) {
+            animation = new AnimationObservation(entry, exit, running, timeline, sync, particle, radio);
+        }
+    }
+
+    public static void observeSound() {
+        CUSTOM_SOUNDS.incrementAndGet();
+    }
+
+    record AnimationObservation(float entry, float exit, float running, float timeline, float sync,
+                                boolean particle, String radio) { }
+
+    private static void trace(String event) {
+        System.out.println("[showcase-fixture " + System.currentTimeMillis() + "] " + event);
+    }
+
+    private WireTap() {}
+
+    public static void outgoing(LookProtocol.Request message) {
+        switch (message) {
+            case LookProtocol.Offer ignored -> OFFERS.incrementAndGet();
+            case LookProtocol.UploadPart part -> UP_BYTES.addAndGet(part.bytes().length);
+            case LookProtocol.Pull pull -> {
+                PULLS.incrementAndGet();
+                trace("send pull %d for %s revision %d".formatted(pull.id(), pull.target(), pull.revision()));
+            }
+            case LookProtocol.PullAck ack -> trace("send ack %d at offset %d".formatted(ack.id(), ack.offset()));
+            case LookProtocol.CancelPull cancel -> trace("send cancel %d".formatted(cancel.id()));
+            default -> { }
+        }
+    }
+
+    public static void incoming(LookProtocol.Reply message) {
+        switch (message) {
+            case LookProtocol.Policy p -> policy = p;
+            case LookProtocol.ManagerPage page -> {
+                manager = page;
+                PAGES.incrementAndGet();
+            }
+            case LookProtocol.PullPart part -> {
+                long now = System.currentTimeMillis();
+                FIRST_BODY_MILLIS.compareAndSet(0, now);
+                LAST_BODY_MILLIS.set(now);
+                DOWN_BYTES.addAndGet(part.bytes().length);
+                if (part.id() == CANCEL_TEST_PULL) CANCELLATION_PARTS.incrementAndGet();
+                trace("receive part %d at offset %d (%d bytes)".formatted(part.id(), part.offset(), part.bytes().length));
+            }
+            case LookProtocol.PullFailed failed -> {
+                failure = failed;
+                trace("receive terminal %d (%s)".formatted(failed.id(), failed.status()));
+            }
+            case LookProtocol.UploadResult result -> upload = result;
+            default -> { }
+        }
+    }
+}

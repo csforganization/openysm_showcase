@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "openysm-showcase-old-peer-test",
+  "version": "1.0.0",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["org.openysm.showcase.publication.test.LegacyClient"]
+  },
+  "mixins": ["old-peer-test.mixins.json"],
+  "depends": {
+    "minecraft": "26.2",
+    "fabric-api": "*",
+    "yes_steve_model": "*"
+  }
+}

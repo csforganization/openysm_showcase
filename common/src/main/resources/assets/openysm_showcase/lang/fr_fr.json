@@ -1,0 +1,19 @@
+{
+  "gui.openysm_showcase.close": "Fermer",
+  "gui.openysm_showcase.pre_page": "Page précédente",
+  "gui.openysm_showcase.next_page": "Page suivante",
+  "gui.openysm_showcase.all_models": "Tous les modèles",
+  "gui.openysm_showcase.download": "Ouvrir l'interface de téléchargement",
+  "gui.openysm_showcase.search": "Chercher un modèle...",
+  "gui.openysm_showcase.model.texture": "Ouvrir l'interface de prévisualisation",
+  "gui.openysm_showcase.model.return": "Retour",
+  "gui.openysm_showcase.model.reset": "Réinitialiser la vue",
+  "gui.openysm_showcase.model.stop": "Arrêter Animation",
+  "gui.openysm_showcase.config.disable_self_model": "Empêche le rendu du modèle du joueur",
+  "gui.openysm_showcase.config.disable_other_model": "Empêche le rendu du modèle d'un autre joueur",
+  "gui.openysm_showcase.config.print_animation_roulette_msg": "Afficher ou non le message de lecture de la roulette d'animation",
+  "gui.openysm_showcase.config.disable_self_hands": "Empêche le rendu des mains du joueur",
+  "gui.openysm_showcase.config.disable_player_render": "Désactiver le rendu supplémentaire du joueur",
+  "gui.openysm_showcase.disclaimer.read": "J'ai lu et j'accepte les conditions d'utilisation",
+  "gui.openysm_showcase.disclaimer.close": "Fermer"
+}
