@@ -11,6 +11,7 @@ import org.openysm.showcase.client.upload.IResourceLocatable;
 import org.openysm.showcase.client.upload.UploadManager;
 import org.openysm.showcase.config.GeneralConfig;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoModel;
+import org.openysm.showcase.model.BundledModels;
 import org.openysm.showcase.model.ServerModelManager;
 import org.openysm.showcase.model.format.ServerModelData;
 import org.openysm.showcase.model.format.ServerModelInfo;
@@ -221,15 +222,15 @@ public class ClientModelManager {
     }
 
     private static void registerIntegratedModelCatalog(boolean refreshed) {
-        if (!Minecraft.getInstance().isLocalServer()
-                || (!refreshed && !isLazyModelLoadingEnabled() && !ClientOnlyMode.isActive())) return;
+        if (!Minecraft.getInstance().isLocalServer()) return;
+        boolean all = refreshed || isLazyModelLoadingEnabled() || ClientOnlyMode.isActive();
         OpenYsmShowcase.LOGGER.info("[YSM] Registering local model catalog for lazy loading...");
         Map<String, ServerModelData> serverModelInfo = ServerModelManager.getServerModelInfo();
         if (serverModelInfo != null && !serverModelInfo.isEmpty()) {
             runPendingModelCallback();
             for (Map.Entry<String, ServerModelData> entry : serverModelInfo.entrySet()) {
-                if ("default".equals(entry.getKey())) continue;
                 String modelId = entry.getKey();
+                if ("default".equals(modelId) || !all && !BundledModels.contains(modelId)) continue;
 
                 ServerModelData modelData = entry.getValue();
                 boolean isAuth = modelData.isAuth();
@@ -462,7 +463,7 @@ public class ClientModelManager {
     }
 
     private static @Nullable LazyModelSource localShowcaseSource(String id) {
-        if (id == null || !localOnlyModelIds.contains(id)) return null;
+        if (id == null || BundledModels.reserved(id) || !localOnlyModelIds.contains(id)) return null;
         var source = lazyModelSources.get(id);
         return source != null && !source.alwaysLazy() ? source : null;
     }
@@ -478,6 +479,15 @@ public class ClientModelManager {
     public static @Nullable String localShowcaseSourceHash(String id) {
         var source = localShowcaseSource(id);
         return source == null ? null : source.modelInfo().getModelHash();
+    }
+
+    public static List<String> legacyBundledFavorites(String id) {
+        return ClientModelCatalog.legacyBundledFavorites(id, modelAssemblyMap::containsKey);
+    }
+
+    public static boolean isFavorite(String id, java.util.function.Predicate<String> containsKey) {
+        return ClientModelCatalog.isFavorite(id, isServerDirectoryModel(id), containsKey)
+                || legacyBundledFavorites(id).stream().anyMatch(containsKey);
     }
 
     public static boolean isServerDirectoryModel(String id) {
@@ -647,9 +657,7 @@ public class ClientModelManager {
         Map<String, ServerModelContext> deferredModels = new LinkedHashMap<>();
         List<ModelHash> modelsToRequest = new ArrayList<>();
 
-        if (useLocalModelCatalog || (!deferredDirectory && ClientOnlyMode.isForced())) {
-            registerIntegratedModelCatalog();
-        }
+        if (!deferredDirectory) registerIntegratedModelCatalog();
 
         Set<String> validServerModelIds = new HashSet<>();
         List<String> previousModelIds = new ArrayList<>();
@@ -669,7 +677,7 @@ public class ClientModelManager {
             int version = buf.readVarInt(); // 对于文件夹未加密的模型，为65535
 
             ServerModelContext ctx = new ServerModelContext(hash1, hash2, modelId, isAuth, isCustomSkinModel, version, generation);
-            if (!ClientModelCatalog.isDirectoryKey(modelId)) continue;
+            if (!ClientModelCatalog.isDirectoryKey(modelId) || BundledModels.reserved(modelId)) continue;
             if (deferredDirectory) {
                 if (!"default".equals(modelId)) deferredModels.put(modelId, ctx);
                 continue;
@@ -767,7 +775,7 @@ public class ClientModelManager {
         List<String> modelsToRemove = new ArrayList<>();
         if (modelAssemblyMap != null) {
             for (String loadedId : modelAssemblyMap.keySet()) {
-                if ("default".equals(loadedId) || ClientModelCatalog.isLocalKey(loadedId)) continue;
+                if ("default".equals(loadedId) || ClientModelCatalog.isLocalKey(loadedId) || BundledModels.contains(loadedId)) continue;
                 if (ClientOnlyMode.isForced() && localOnlyModelIds.contains(loadedId)) continue;
 
                 if (!validServerModelIds.contains(loadedId)) {

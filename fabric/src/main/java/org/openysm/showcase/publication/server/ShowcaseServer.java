@@ -4,6 +4,7 @@ import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.capability.AuthModelsCapability;
 import org.openysm.showcase.capability.ModelInfoCapability;
 import org.openysm.showcase.config.ServerConfig;
+import org.openysm.showcase.model.BundledModels;
 import org.openysm.showcase.model.ServerModelManager;
 import org.openysm.showcase.publication.LookProtocol.*;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
@@ -236,13 +237,17 @@ public final class ShowcaseServer {
                 peer.offerAllowed = canChoose(peer);
             } else if (!peer.directoryRate.take(now)) {
                 peer.selectFailure = "rate_limited";
-            } else if (canChoose(peer) && directoryUsable(peer, select.directory(), select.texture())) {
-                var entry = new ShowcaseSavedLooks.Entry(select.directory(), select.texture(), null, null,
-                        peer.player().getScoreboardName());
-                if (save(peer, entry)) {
+            } else if (canChoose(peer)) {
+                String model = select.directory();
+                // A deferred card can be selected before the client knows its textures.
+                String texture = directoryTexture(peer, model, select.texture(), true);
+                if (texture == null) {
+                    peer.selectFailure = "directory_denied";
+                } else if (save(peer, new ShowcaseSavedLooks.Entry(model, texture, null, null,
+                        peer.player().getScoreboardName()))) {
                     peer.kind = Kind.DIRECTORY;
-                    peer.model = select.directory();
-                    peer.texture = select.texture();
+                    peer.model = model;
+                    peer.texture = texture;
                 } else {
                     peer.selectFailure = "appearance_save_failed";
                 }
@@ -278,19 +283,27 @@ public final class ShowcaseServer {
         }
         var snapshot = files.saved.snapshot(peer.id);
         var saved = snapshot == null ? null : snapshot.entry();
-        if (saved == null || !saved.model().equals(request.model())
+        if (saved == null || !(saved.model().equals(request.model()) || saved.body() == null
+                && BundledModels.contains(saved.model()) && BundledModels.path(saved.model()).equals(request.model()))
                 || !(saved.body() == null ? "" : saved.body().sha256()).equals(request.hash())) {
             failRestore(peer, "restore_unavailable");
             return;
         }
         if (saved.body() == null) {
-            if (directoryUsable(peer, saved.model(), saved.texture())) {
-                peer.saved = snapshot;
-                peer.kind = Kind.DIRECTORY;
-                peer.model = saved.model();
-                peer.texture = saved.texture();
-                pendingSelects.add(peer);
-            } else failRestore(peer, "directory_denied");
+            String model = ServerModelManager.resolveLegacyDirectoryId(saved.model());
+            if (!directoryUsable(peer, model, saved.texture())) {
+                failRestore(peer, "directory_denied");
+                return;
+            }
+            if (saved.model().equals(model)) peer.saved = snapshot;
+            else if (!save(peer, new ShowcaseSavedLooks.Entry(model, saved.texture(), null, null, saved.name()))) {
+                failRestore(peer, "appearance_save_failed");
+                return;
+            }
+            peer.kind = Kind.DIRECTORY;
+            peer.model = model;
+            peer.texture = saved.texture();
+            pendingSelects.add(peer);
             return;
         }
         peer.saved = snapshot;
@@ -357,7 +370,7 @@ public final class ShowcaseServer {
             peer.model = peer.texture = "";
         } else {
             peer.kind = Kind.FORCED_DIRECTORY;
-            String model = capability.getModelId();
+            String model = ServerModelManager.resolveLegacyDirectoryId(capability.getModelId());
             String texture = capability.getSelectTexture();
             boolean valid = safeText(model, false) && safeText(texture, false);
             peer.model = valid ? model : defaults.model;
@@ -367,11 +380,20 @@ public final class ShowcaseServer {
     }
 
     private boolean directoryUsable(Peer peer, String model, String texture) {
-        if (!safeText(model, false) || !safeText(texture, false)) return false;
+        return directoryTexture(peer, model, texture, false) != null;
+    }
+
+    private @Nullable String directoryTexture(Peer peer, String model, String texture, boolean allowDefault) {
+        if (!safeText(model, false) || !safeText(texture, allowDefault)) return null;
         var record = ServerModelManager.getServerModelInfo().get(model);
-        return record != null && record.getModelInfo().getTextures().contains(texture)
-                && (!ServerModelManager.getAuthModels().contains(model)
-                || AuthModelsCapability.get(peer.player()).map(auth -> auth.containsModel(model)).orElse(false));
+        if (record == null || ServerModelManager.getAuthModels().contains(model)
+                && !AuthModelsCapability.get(peer.player()).map(auth -> auth.containsModel(model)).orElse(false)) return null;
+        var textures = record.getModelInfo().getTextures();
+        if (allowDefault && texture.isEmpty() && !textures.isEmpty()) {
+            String preferred = record.getLoadedModelData().getModelProperties().getDefaultTexture();
+            texture = textures.contains(preferred) ? preferred : textures.getFirst();
+        }
+        return safeText(texture, false) && textures.contains(texture) ? texture : null;
     }
 
     void publish(Peer peer, Offer offer, ShowcaseTransfers.Content content) {
@@ -692,7 +714,8 @@ public final class ShowcaseServer {
         var saved = snapshot.entry();
         var body = saved.body();
         Appearance look = new Appearance(owner, snapshot.revision(), 0, Mode.PUBLIC,
-                body == null ? Kind.DIRECTORY : Kind.CUSTOM, saved.model(), saved.texture(),
+                body == null ? Kind.DIRECTORY : Kind.CUSTOM,
+                body == null ? ServerModelManager.resolveLegacyDirectoryId(saved.model()) : saved.model(), saved.texture(),
                 body == null ? "" : body.sha256(), body == null ? 0 : body.packedBytes(),
                 body == null ? 0 : body.unpackedBytes(), "", 0, 0, Map.of());
         if (send(actor, new Inspection(requestId, look, "ok"))) {

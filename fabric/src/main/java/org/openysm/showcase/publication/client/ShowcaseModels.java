@@ -19,6 +19,7 @@ import org.openysm.showcase.geckolib3.core.molang.storage.VariableStorage;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.geckolib3.core.molang.value.IValue;
 import org.openysm.showcase.geckolib3.resource.GeckoLibCache;
+import org.openysm.showcase.model.BundledModels;
 import org.openysm.showcase.publication.LookPackage;
 import org.openysm.showcase.resource.YSMClientMapper;
 import org.openysm.showcase.resource.pojo.RawYsmModel;
@@ -65,7 +66,7 @@ public final class ShowcaseModels {
     public static void applyLocal(String model, String texture, boolean remember) {
         var player = Minecraft.getInstance().player;
         if (player == null) return;
-        if (remember && hasLocalSource(model)) ClientOnlySelection.save(model, texture);
+        if (remember && (hasLocalSource(model) || BundledModels.contains(model))) ClientOnlySelection.save(model, texture);
         ClientModelManager.requestDirectoryModel(model);
         PlayerCapability.get(player).ifPresent(cap -> {
             cap.setForceDisabled(false);
@@ -137,8 +138,9 @@ public final class ShowcaseModels {
         if (look.kind() != LookProtocol.Kind.CUSTOM && !ClientModelCatalog.isDirectoryKey(look.model())) return false;
         if (look.kind() == LookProtocol.Kind.CUSTOM) ShowcaseClient.observe(player);
         ModelAssembly assembly = look.kind() == LookProtocol.Kind.CUSTOM ? ShowcaseClient.remoteAssembly(player) : null;
-        boolean ready = look.kind() == LookProtocol.Kind.CUSTOM
-                ? assembly != null : !ClientModelManager.requestDirectoryModel(look.model());
+        boolean ready = look.kind() == LookProtocol.Kind.CUSTOM ? assembly != null
+                : BundledModels.contains(look.model()) ? ClientModelManager.getModelContext(look.model()).isPresent()
+                : !ClientModelManager.requestDirectoryModel(look.model());
         var policy = ShowcaseClient.policy();
         String model = ready ? look.model() : policy == null || !ClientModelCatalog.isDirectoryKey(policy.defaultModel())
                 ? "default" : policy.defaultModel();

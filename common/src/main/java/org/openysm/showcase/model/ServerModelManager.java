@@ -121,7 +121,8 @@ public final class ServerModelManager {
     private static volatile boolean initialized = false;
     private static volatile String loadedSourceState;
     private static final Gson GSON = new Gson();
-    private static final int CATALOG_VERSION = 3;
+    private static final int CATALOG_VERSION = 4;
+    private static volatile List<Pattern> builtinBlacklist = List.of();
     private static final byte[] BINARY_IMPORT_REVISION = "OpenYSM Showcase binary import 1\0".getBytes(StandardCharsets.US_ASCII);
     private static final Object MXC_IMPORT_LOCK = new Object();
 
@@ -241,12 +242,12 @@ public final class ServerModelManager {
         createFolder(CACHE_SERVER);
         createFolder(CACHE_CLIENT);
 
-        extractBuiltinModels();
-
-        Files.writeString(BUILT.resolve("notice.txt"),
-                "This directory is cleared every time the game starts!\n" +
-                        "该目录会在每次游戏启动时清空！",
-                StandardCharsets.UTF_8);
+        if (Files.notExists(BUILT.resolve("notice.txt"), LinkOption.NOFOLLOW_LINKS)) {
+            Files.writeString(BUILT.resolve("notice.txt"),
+                    "Shipped models are loaded from the mod. Edited and added files here are preserved.\n" +
+                            "内置模型由模组加载；此处编辑或新增的文件会保留。",
+                    StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
+        }
 
         Path blacklistFile = FOLDER.resolve("blacklist.txt");
         if (!Files.exists(blacklistFile)) {
@@ -265,13 +266,11 @@ public final class ServerModelManager {
                             "\n" +
                             "# 使用方法：\n" +
                             "# 1. 在游戏启动前编辑此文件\n" +
-                            "# 2. 清空 <游戏目录>/config/openysm_showcase/builtin 文件夹中的已解压模型文件\n" +
-                            "# 3. 重新启动游戏，模组将根据黑名单规则跳过指定模型的解压\n" +
+                            "# 2. 重新启动游戏，匹配的内置模型不会出现在可选列表中；无需删除任何文件\n" +
                             "#\n" +
                             "# Usage Instructions:\n" +
                             "# 1. Edit this file before starting the game\n" +
-                            "# 2. Clear extracted model files in <game_directory>/config/openysm_showcase/builtin folder\n" +
-                            "# 3. Restart the game, the mod will skip extracting specified models based on blacklist rules\n" +
+                            "# 2. Restart the game to hide matched shipped models from selection; do not delete any files\n" +
                             "\n" +
                             "# 注意事项：\n" +
                             "# - default 模型采用特殊加载机制，无法通过黑名单禁用\n" +
@@ -316,7 +315,8 @@ public final class ServerModelManager {
                             "# .*";
             Files.writeString(blacklistFile, content, StandardCharsets.UTF_8);
         }
-        processBlacklist(blacklistFile);
+        builtinBlacklist = readBuiltinBlacklist(blacklistFile);
+        extractBuiltinModels();
 
         Path serverIndex = CACHE_SERVER_INDEX_FILE;
         byte[] serverKeyBytes;
@@ -356,118 +356,85 @@ public final class ServerModelManager {
         nativeLoadModels(null);
     }
 
+    private static @Nullable Path bundledAssets() {
+        return Platform.getMod(OpenYsmShowcase.MOD_ID).findResource("assets", OpenYsmShowcase.MOD_ID, "builtin").orElse(null);
+    }
+
     private static void extractBuiltinModels() {
-        try {
-            Path assetsBuiltin = Platform.getMod(OpenYsmShowcase.MOD_ID).findResource("assets", OpenYsmShowcase.MOD_ID, "builtin").orElse(null);
-
-            if (assetsBuiltin == null || !Files.isDirectory(assetsBuiltin)) return;
-
-            Set<String> sourcePaths = new HashSet<>();
-            try (Stream<Path> walker = Files.walk(assetsBuiltin)) {
-                walker.forEach(src -> {
-                    try {
-                        Path relative = assetsBuiltin.relativize(src);
-                        sourcePaths.add(relative.toString().replace('\\', '/'));
-                        Path dest = ServerModelManager.BUILT.resolve(relative.toString());
-                        if (Files.isDirectory(src)) {
-                            Files.createDirectories(dest);
-                        } else {
-                            Files.createDirectories(dest.getParent());
-                            boolean unchanged = Files.isRegularFile(dest)
-                                    && Files.size(src) == Files.size(dest)
-                                    && Files.getLastModifiedTime(src).toMillis() == Files.getLastModifiedTime(dest).toMillis();
-                            if (!unchanged) {
-                                var modified = Files.getLastModifiedTime(src);
-                                Files.copy(src, dest, StandardCopyOption.REPLACE_EXISTING);
-                                try {
-                                    Files.setLastModifiedTime(dest, modified);
-                                } catch (IOException ignored) {
-                                }
-                            }
-                        }
-                    } catch (IOException e) {
-                        OpenYsmShowcase.LOGGER.warn("Failed to extract builtin: " + src.getFileName(), e);
-                    }
-                });
+        Path assets = bundledAssets();
+        if (assets == null || !Files.isDirectory(assets) || Files.isSymbolicLink(BUILT)) return;
+        // Extraction only seeds missing model folders. Existing exports are editable user data.
+        Set<Path> existing = new HashSet<>();
+        for (String model : BundledModels.PATHS) {
+            if (Files.exists(BUILT.resolve(model), LinkOption.NOFOLLOW_LINKS) || isBundledPickerHidden(BundledModels.key(model))) {
+                existing.add(assets.resolve(model));
             }
-            try (Stream<Path> walker = Files.walk(BUILT)) {
-                walker.sorted(Comparator.reverseOrder()).forEach(dest -> {
-                    if (dest.equals(BUILT) || dest.equals(BUILT.resolve("notice.txt"))) return;
-                    String relative = BUILT.relativize(dest).toString().replace('\\', '/');
-                    if (!sourcePaths.contains(relative)) {
-                        try {
-                            Files.deleteIfExists(dest);
-                        } catch (IOException e) {
-                            OpenYsmShowcase.LOGGER.warn("Failed to remove stale builtin: " + dest.getFileName(), e);
-                        }
+        }
+        if (Files.exists(BUILT.resolve("default"), LinkOption.NOFOLLOW_LINKS)) existing.add(assets.resolve("default"));
+        try (Stream<Path> walker = Files.walk(assets)) {
+            for (Path src : walker.toList()) {
+                if (existing.stream().anyMatch(src::startsWith)) continue;
+                Path dest = BUILT.resolve(assets.relativize(src).toString());
+                boolean linked = false;
+                for (Path part = dest; !part.equals(BUILT); part = part.getParent()) {
+                    if (Files.isSymbolicLink(part)) {
+                        linked = true;
+                        break;
                     }
-                });
+                }
+                if (linked) continue;
+                if (Files.isDirectory(src)) Files.createDirectories(dest);
+                else if (Files.notExists(dest, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.createDirectories(dest.getParent());
+                    Files.copy(src, dest);
+                }
             }
-        } catch (Exception e) {
-            OpenYsmShowcase.LOGGER.error("Failed to extract builtin models", e);
+        } catch (IOException e) {
+            OpenYsmShowcase.LOGGER.warn("Failed to seed builtin models", e);
         }
     }
 
-    private static void processBlacklist(Path blacklistFile) {
+    private static List<Pattern> readBuiltinBlacklist(Path blacklistFile) {
         List<Pattern> rules = new ArrayList<>();
         try (BufferedReader reader = Files.newBufferedReader(blacklistFile, StandardCharsets.UTF_8)) {
             String line;
             while ((line = reader.readLine()) != null) {
                 line = line.trim();
                 if (line.isEmpty() || line.startsWith("#")) continue;
-                try {
-                    rules.add(Pattern.compile(line));
-                } catch (PatternSyntaxException ignored) {
-                }
+                try { rules.add(Pattern.compile(line)); }
+                catch (PatternSyntaxException ignored) { }
             }
-        } catch (IOException e) {
-            return;
-        }
+        } catch (IOException ignored) { }
+        return List.copyOf(rules);
+    }
 
-        if (rules.isEmpty() || !Files.isDirectory(BUILT)) return;
+    public static boolean isBundledPickerHidden(String id) {
+        if (!BundledModels.contains(id)) return false;
+        String resource = "assets/openysm_showcase/builtin/" + BundledModels.path(id) + "/";
+        return builtinBlacklist.stream().anyMatch(rule -> rule.matcher(resource).find());
+    }
 
-        try (DirectoryStream<Path> groups = Files.newDirectoryStream(BUILT)) {
-            for (Path group : groups) {
-                if (!Files.isDirectory(group)) continue;
-                boolean hasRemainingModels = false;
-                try (DirectoryStream<Path> models = Files.newDirectoryStream(group)) {
-                    for (Path model : models) {
-                        if (!Files.isDirectory(model)) continue;
-
-                        String matchPath = "assets/openysm_showcase/builtin/" + group.getFileName() + "/" + model.getFileName() + "/";
-                        boolean deleted = false;
-                        for (Pattern rule : rules) {
-                            if (rule.matcher(matchPath).find()) {
-                                deleteRecursively(model);
-                                deleted = true;
-                                break;
-                            }
-                        }
-
-                        if (!deleted) {
-                            hasRemainingModels = true;
-                        }
-                    }
-                }
-                if (!hasRemainingModels) {
-                    deleteRecursively(group);
-                }
+    /** Only an unedited extraction in the builtin source directory is an alias of a shipped model. */
+    private static boolean matchesBundledTree(Path authored, Path shipped) {
+        if (!Files.isDirectory(authored, LinkOption.NOFOLLOW_LINKS) || !Files.isDirectory(shipped)) return false;
+        try (var authoredPaths = Files.walk(authored); var shippedPaths = Files.walk(shipped)) {
+            var files = authoredPaths.toList();
+            if (files.size() != shippedPaths.count()) return false;
+            for (Path file : files) {
+                Path original = shipped.resolve(authored.relativize(file).toString().replace(File.separatorChar, '/'));
+                if (Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)) {
+                    if (!Files.isDirectory(original)) return false;
+                } else if (!sameRegularFile(file, original)) return false;
             }
-        } catch (IOException ignored) {
+            return true;
+        } catch (IOException | UncheckedIOException failure) {
+            return false;
         }
     }
 
-    private static void deleteRecursively(Path dir) throws IOException {
-        if (!Files.isDirectory(dir)) {
-            Files.deleteIfExists(dir);
-            return;
-        }
-        try (DirectoryStream<Path> entries = Files.newDirectoryStream(dir)) {
-            for (Path entry : entries) {
-                deleteRecursively(entry);
-            }
-        }
-        Files.deleteIfExists(dir);
+    private static boolean sameRegularFile(Path authored, Path shipped) throws IOException {
+        return Files.isRegularFile(authored, LinkOption.NOFOLLOW_LINKS) && Files.isRegularFile(shipped)
+                && Files.mismatch(authored, shipped) == -1;
     }
 
     private static void createFolder(Path path) {
@@ -491,6 +458,7 @@ public final class ServerModelManager {
         final Map<String, ServerModelData> directorySnapshot;
         volatile ServerDirectoryCatalog directory;
         List<ServerModelData> allowedModels = new ArrayList<>();
+        Set<UUID> advertisedHashes = Set.of();
 
         // TODO: 未来可基于UUID持久化，这里目前每次加入生成固定clientKey
         PlayerSyncState(Connection connection) {
@@ -562,6 +530,7 @@ public final class ServerModelManager {
             var scan = new ModelScan(CACHE_SERVER, serverKey, packs, CACHE_SERVER_CATALOG_FILE, false);
             packs.clear();
             pool.submit(() -> {
+                scanBundledModels(scan, false);
                 scanSource(BUILT, scan, false);
                 scanSource(CUSTOM, scan, false);
                 scanSource(AUTH, scan, true);
@@ -608,6 +577,7 @@ public final class ServerModelManager {
         var scan = new ModelScan(CACHE_LOCAL_MODELS, key, new ConcurrentHashMap<>(), catalogFile, recheckContent);
         try (var pool = createLoadPool()) {
             pool.submit(() -> {
+                scanBundledModels(scan, true);
                 scanSource(BUILT, scan, false);
                 scanSource(CUSTOM, scan, false);
                 scanSource(AUTH, scan, true);
@@ -635,6 +605,18 @@ public final class ServerModelManager {
             thread.setPriority(Thread.NORM_PRIORITY);
             return thread;
         }, null, true);
+    }
+
+    private static void scanBundledModels(ModelScan scan, boolean local) {
+        Path assets = bundledAssets();
+        if (assets == null) return;
+        for (String path : BundledModels.PATHS) {
+            String id = BundledModels.key(path);
+            if (!local && isBundledPickerHidden(id)) continue;
+            Path folder = assets.resolve(path);
+            processModelFolder(folder, id, folder, scan, false, "bundled");
+        }
+        if (local) scanDirectoryPacks(assets, "", scan);
     }
 
     private static void scanSource(Path baseDir, ModelScan scan, boolean isAuth) {
@@ -775,6 +757,11 @@ public final class ServerModelManager {
 
     private static void processModelFolder(Path dir, String modelId, Path source, ModelScan scan, boolean isAuth, String sourceGroup) {
         try {
+            if (!sourceGroup.equals("bundled") && BundledModels.reserved(modelId)) return;
+            if (sourceGroup.equals("built") && dir.equals(source) && BundledModels.PATHS.contains(modelId)) {
+                Path assets = bundledAssets();
+                if (assets != null && matchesBundledTree(dir, assets.resolve(modelId))) return;
+            }
             String key = catalogKey(sourceGroup, modelId);
             if (!dir.equals(source) && keepExistingArchiveEntry(source, modelId, key, scan.next)) return;
             CachedModelMetadata previous = scan.previous.models.get(key);
@@ -810,6 +797,7 @@ public final class ServerModelManager {
     private static void processBinaryModel(Path file, Path searchRoot, String prefix, ModelScan scan, boolean isAuth, String sourceGroup, @Nullable Path sourceOverride) {
         try {
             String modelId = prefix + searchRoot.relativize(file).toString().replace('\\', '/');
+            if (BundledModels.reserved(modelId)) return;
             String key = catalogKey(sourceGroup, modelId);
             CachedModelMetadata previous = scan.previous.models.get(key);
             if (keepExistingArchiveEntry(sourceOverride, modelId, key, scan.next)) return;
@@ -1051,7 +1039,7 @@ public final class ServerModelManager {
         CachedModelMetadata cached = new CachedModelMetadata();
         cached.source = source;
         cached.auth = isAuth;
-        cached.customSkinModel = "misc/2_steve".equals(modelId) || "misc/1_alex".equals(modelId);
+        cached.customSkinModel = BundledModels.usesPlayerSkin(modelId);
         cached.metadata = copyMetadata(raw.metadata);
         cached.properties = copyProperties(raw.properties);
         cached.footer = copyFooter(raw.footer);
@@ -1141,6 +1129,10 @@ public final class ServerModelManager {
                 Path packJson = path.resolve("ysm-pack.json");
                 if (Files.exists(packJson)) {
                     try {
+                        Path assets = searchRoot.equals(BUILT) ? bundledAssets() : null;
+                        if (assets != null && path.getFileName().toString().equals("misc")
+                                && sameRegularFile(packJson, assets.resolve("misc/ysm-pack.json"))
+                                && sameRegularFile(path.resolve("ysm-pack.png"), assets.resolve("misc/ysm-pack.png"))) return;
                         ServerPackData packData = new ServerPackData();
                         String rel = searchRoot.relativize(path).toString().replace('\\', '/');
                         packData.folderPath = prefix + rel + (rel.endsWith("/") ? "" : "/");
@@ -1232,7 +1224,7 @@ public final class ServerModelManager {
             }
             scan.validCacheFiles.add(cacheFileName);
 
-            boolean isCustomSkinModel = "misc/2_steve".equals(modelId) || "misc/1_alex".equals(modelId); // 对没错就是写死的
+            boolean isCustomSkinModel = BundledModels.usesPlayerSkin(modelId);
 
             return mapToDataClass(modelId, model, isAuth, isCustomSkinModel);
         } catch (Exception e) {
@@ -1274,7 +1266,9 @@ public final class ServerModelManager {
                     PlayerSyncState state = new PlayerSyncState(connection);
                     syncStates.put(uuid, state);
                     if (!shouldHideModelsFrom(uuid)) {
-                        state.allowedModels.addAll(state.directorySnapshot.values());
+                        state.directorySnapshot.values().stream()
+                                .filter(model -> !BundledModels.contains(model.getModelId()))
+                                .forEach(state.allowedModels::add);
                     }
                     state.step = 1;
 
@@ -1337,7 +1331,7 @@ public final class ServerModelManager {
             outBuf.getRawBuf().writeBytes(serverKey);
             outBuf.getRawBuf().writeBytes(state.clientKey);
 
-            Set<UUID> advertisedHashes = deferredDirectory ? new HashSet<>() : null;
+            Set<UUID> advertisedHashes = new HashSet<>();
             long catalog = 0;
             if (deferredDirectory) {
                 do {
@@ -1352,7 +1346,7 @@ public final class ServerModelManager {
                 long[] hashes = YsmCrypt.calculateModelHashes(sha256, serverKey);
                 outBuf.writeVarLong(hashes[0]);
                 outBuf.writeVarLong(hashes[1]);
-                if (advertisedHashes != null) advertisedHashes.add(new UUID(hashes[0], hashes[1]));
+                advertisedHashes.add(new UUID(hashes[0], hashes[1]));
                 outBuf.writeString(model.getModelId());
                 outBuf.writeVarInt(model.isAuth() ? 1 : 0);
                 outBuf.writeVarInt(model.isCustomSkinModel() ? 1 : 0);
@@ -1402,7 +1396,8 @@ public final class ServerModelManager {
             }
 
             outBuf.writeVarInt(0);  // \0
-            if (advertisedHashes != null) state.directory = new ServerDirectoryCatalog(catalog, advertisedHashes);
+            state.advertisedHashes = Set.copyOf(advertisedHashes);
+            if (deferredDirectory) state.directory = new ServerDirectoryCatalog(catalog, advertisedHashes);
 
             YsmCrypt.EncryptedPacket result = YsmCrypt.encrypt(outBuf.toArray(), state.clientNextKey, false);
             sendModelData(uuid, state, ByteBuffer.wrap(result.data()), new PendingTransfer());
@@ -1438,6 +1433,7 @@ public final class ServerModelManager {
                 for (long[] hashes : requestedHashes) {
                     long hash1 = hashes[0];
                     long hash2 = hashes[1];
+                    if (!state.advertisedHashes.contains(new UUID(hash1, hash2))) continue;
                     String fileName = String.format("%016x%016x", hash1, hash2);
                     Path file = ServerModelManager.CACHE_SERVER.resolve(fileName);
 
@@ -1563,6 +1559,13 @@ public final class ServerModelManager {
 
     public static Optional<ServerModelData> getModelDefinition(String str) {
         return Optional.ofNullable(CACHE_NAME_INFO.get(str));
+    }
+
+    /** Existing bare ids keep their authored source when a real directory model owns that id. */
+    public static String resolveLegacyDirectoryId(String id) {
+        if (id == null || CACHE_NAME_INFO.containsKey(id) || !BundledModels.PATHS.contains(id)) return id;
+        String builtin = BundledModels.key(id);
+        return CACHE_NAME_INFO.containsKey(builtin) ? builtin : id;
     }
 
     public static Map<String, ServerModelData> getServerModelInfo() {
@@ -1804,6 +1807,7 @@ public final class ServerModelManager {
         if (!initialized) {
             return Pair.of(defaultModelId, defaultTexture);
         }
+        defaultModelId = resolveLegacyDirectoryId(defaultModelId);
         ServerModelData modelData = CACHE_NAME_INFO.get(defaultModelId);
         if (modelData == null) {
             return Pair.of("default", "default");
@@ -1832,9 +1836,12 @@ public final class ServerModelManager {
                     if (authModelsCap.getAuthModels().removeIf(str -> !CACHE_NAME_INFO.containsKey(str))) {
                         NetworkHandler.sendToClientPlayer(new S2CSyncAuthModelsPacket(authModelsCap.getAuthModels()), serverPlayer);
                     }
-                    String modelId = modelInfoCap.getModelId();
-                    if (!getServerModelInfo().containsKey(modelId) || ((AUTH_MODELS.contains(modelId) && !authModelsCap.containsModel(modelInfoCap.getModelId())) || !CACHE_NAME_INFO.get(modelId).getModelInfo().getTextures().contains(modelInfoCap.getSelectTexture()))) {
+                    String modelId = resolveLegacyDirectoryId(modelInfoCap.getModelId());
+                    if (!getServerModelInfo().containsKey(modelId) || ((AUTH_MODELS.contains(modelId) && !authModelsCap.containsModel(modelId)) || !CACHE_NAME_INFO.get(modelId).getModelInfo().getTextures().contains(modelInfoCap.getSelectTexture()))) {
                         modelInfoCap.resetToDefault();
+                        ShowcaseServer.legacyOverrideChanged(serverPlayer);
+                    } else if (!modelId.equals(modelInfoCap.getModelId())) {
+                        modelInfoCap.setModelAndTexture(modelId, modelInfoCap.getSelectTexture());
                         ShowcaseServer.legacyOverrideChanged(serverPlayer);
                     }
                     modelInfoCap.retainAnimationKeys(modelHashSet);

@@ -718,6 +718,25 @@ public final class ScenarioClient implements ClientModInitializer {
             case "look-mode" -> click((ShowcaseModeScreen) Minecraft.getInstance().gui.screen(), LOOK_MENU + "mode." + input[1]);
             case "look-confirm" -> click((ConfirmScreen) Minecraft.getInstance().gui.screen(), LOOK_MENU + "mode.public");
             case "menu-close" -> Minecraft.getInstance().gui.setScreen(null);
+            case "misc-folder" -> {
+                Screen screen = Minecraft.getInstance().gui.screen();
+                var folder = screen.children().stream().filter(PackIconButton.class::isInstance).map(PackIconButton.class::cast)
+                        .filter(button -> button.packPath().equals("misc/")).findFirst().orElseThrow();
+                click(screen, folder);
+                var ids = screen.children().stream().filter(ModelButton.class::isInstance).map(ModelButton.class::cast)
+                        .map(ModelButton::targetModelId).toList();
+                var expected = org.openysm.showcase.model.BundledModels.PATHS.stream().map(ClientModelCatalog::builtinKey).toList();
+                if (ids.size() != expected.size() || !ids.containsAll(expected)) {
+                    throw new IllegalStateException("Duplicate or missing bundled model tiles: " + ids);
+                }
+            }
+            case "misc-pick" -> {
+                Screen screen = Minecraft.getInstance().gui.screen();
+                var id = ClientModelCatalog.builtinKey("misc/3_default_boy");
+                var button = screen.children().stream().filter(ModelButton.class::isInstance).map(ModelButton.class::cast)
+                        .filter(model -> model.targetModelId().equals(id)).findFirst().orElseThrow();
+                click(screen, button);
+            }
             case "experience-pick" -> {
                 var screen = (PlayerModelScreen) Minecraft.getInstance().gui.screen();
                 String key = switch (input[1]) {

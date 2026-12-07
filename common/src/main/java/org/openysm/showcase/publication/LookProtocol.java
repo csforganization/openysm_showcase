@@ -17,7 +17,7 @@ import java.util.UUID;
 
 /** Versioned independently of Showcase’s directory transport and runtime package. */
 public final class LookProtocol {
-    public static final int VERSION = 7;
+    public static final int VERSION = 8;
     public static final int CHUNK_BYTES = 24 * 1024;
     public static final int PULL_WINDOW = 8;
     public static final int BYTES_PER_MB = 1 << 20;

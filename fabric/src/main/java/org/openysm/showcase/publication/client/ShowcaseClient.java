@@ -6,6 +6,7 @@ import org.openysm.showcase.client.ClientOnlyMode;
 import org.openysm.showcase.client.ClientOnlySelection;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.model.BundledModels;
 import org.openysm.showcase.model.ServerModelManager;
 import org.openysm.showcase.publication.LookProtocol.*;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -506,7 +507,9 @@ public final class ShowcaseClient {
         }
 
         private void savePublicAppearance(Appearance appearance) {
-            if (appearance.kind() == Kind.DIRECTORY && appearance.model().equals(requestedDirectory)) {
+            if (appearance.kind() == Kind.DIRECTORY && (appearance.model().equals(requestedDirectory)
+                    || requestedDirectory != null && BundledModels.contains(appearance.model())
+                    && BundledModels.path(appearance.model()).equals(requestedDirectory))) {
                 savePreference(new ShowcasePreferences.Choice(appearance.model(), appearance.texture(), "", null));
             } else if (appearance.kind() == Kind.CUSTOM && (selfUsesSource || resumeChoice != null)) {
                 String source = selfUsesSource ? previewSourceHash : resumeChoice.sourceHash();
@@ -617,7 +620,7 @@ public final class ShowcaseClient {
         }
 
         private ShowcasePreferences.Choice localDirectoryChoice() {
-            return ClientModelManager.isServerDirectoryModel(retainedLocalModel)
+            return (ClientModelManager.isServerDirectoryModel(retainedLocalModel) || BundledModels.contains(retainedLocalModel))
                     ? new ShowcasePreferences.Choice(retainedLocalModel, retainedLocalTexture, "", null) : null;
         }
 
@@ -667,7 +670,7 @@ public final class ShowcaseClient {
             boolean trusted = ShowcaseModels.hasLocalSource(model);
             if (!trusted && !ClientModelCatalog.isDirectoryKey(model)) return true;
             if (mode == Mode.VANILLA) {
-                if (trusted) rememberLocal(model, texture);
+                if (trusted || BundledModels.contains(model)) rememberLocal(model, texture);
                 return true;
             }
             if (mode != Mode.PUBLIC) {
@@ -681,6 +684,9 @@ public final class ShowcaseClient {
                 return true;
             }
             if (policy == null) return true;
+            if (!trusted && ((model.equals(requestedDirectory) && pendingSelect != null)
+                    || own != null && own.kind() == Kind.DIRECTORY && model.equals(own.model())
+                    && (texture.isEmpty() || texture.equals(own.texture())))) return true;
             String sourceHash = trusted ? ClientModelManager.localShowcaseSourceHash(model) : null;
             if (sourceHash != null && sourceHash.equals(previewSourceHash) && previewModel.equals(model)
                     && (preview ? TRANSFERS.isUploading(this, intent) : selfUsesSource && canCosmetics())) {
@@ -720,7 +726,7 @@ public final class ShowcaseClient {
             if (!remote) return false;
             if (forced() || model == null || !validText(ClientModelCatalog.displayPath(model)) || !validText(texture)) return true;
             if (mode == Mode.VANILLA) {
-                if (ShowcaseModels.hasLocalSource(model)) rememberLocal(model, texture);
+                if (ShowcaseModels.hasLocalSource(model) || BundledModels.contains(model)) rememberLocal(model, texture);
                 return true;
             }
             if (mode != Mode.PUBLIC) {

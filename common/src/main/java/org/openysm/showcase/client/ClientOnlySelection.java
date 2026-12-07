@@ -1,6 +1,7 @@
 package org.openysm.showcase.client;
 
 import org.openysm.showcase.OpenYsmShowcase;
+import org.openysm.showcase.model.BundledModels;
 import org.openysm.showcase.model.ServerModelManager;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
@@ -66,7 +67,9 @@ public final class ClientOnlySelection {
     }
 
     public static String resolveLocalModelId(boolean separated) {
-        return ClientModelCatalog.resolveLocalPreference(getModelId(), separated, ClientModelManager::hasLocalShowcaseSource);
+        return ClientModelCatalog.resolveLocalPreference(getModelId(), separated, id ->
+                ClientModelManager.hasLocalShowcaseSource(id)
+                        || BundledModels.contains(id) && ClientModelManager.getModelAssemblyMap().containsKey(id));
     }
 
     public static String getTextureId() {

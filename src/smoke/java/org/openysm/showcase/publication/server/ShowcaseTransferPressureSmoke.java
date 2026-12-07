@@ -56,6 +56,7 @@ public final class ShowcaseTransferPressureSmoke {
                     fixture.concurrentAdmission();
                     fixture.uploadCredits();
                     fixture.partialSavedIndex();
+                    fixture.sharedAfterRestart();
                 }
             }
         }
@@ -632,6 +633,44 @@ public final class ShowcaseTransferPressureSmoke {
             await(() -> files.reservedBytes() == 0);
             check(!Files.exists(savedBody), "complete index allows reclaiming the last body");
             System.out.println("Shared saved appearance survived incomplete index recovery and retired after both owners withdrew.");
+        }
+
+        void sharedAfterRestart() throws Exception {
+            Model model = pack(10_100, 256, 220);
+            Peer first = addPeer();
+            upload(first, model);
+            Path kept = files.preservePackage(first.content.path);
+            first.content.path = kept;
+            var entry = new ShowcaseSavedLooks.Entry("fixture", "skin0", files.preservedId(kept), model.descriptor());
+            check(files.saved.put(first.id, entry), "first account keeps the verified body");
+            withdraw(first);
+            transfers.close();
+            check(files.close().get(5, TimeUnit.SECONDS), "original generation cleaned");
+            reopen();
+            check(files.reservedBytes() == model.bytes().length && Files.isRegularFile(kept), "startup charged the saved body");
+
+            // Fill the accounted quota without writing filler data. Neither a restore nor an
+            // inspection has populated the in-memory content map in the new generation.
+            Path filler = files.reservePackage((256 << 20) - model.bytes().length);
+            check(filler != null, "filler reservation");
+            Peer second = addPeer();
+            upload(second, model);
+            check(second.content.path.equals(kept), "a different account reuses the cold durable body with no free quota");
+            check(files.saved.put(second.id, entry), "second account owns the same body");
+            check(files.saved.remove(first.id), "first account withdraws its record");
+            transfers.retireSaved(entry);
+            check(Files.isRegularFile(kept), "the other account still pins the body");
+            files.releasePackage(filler);
+            await(() -> files.reservedBytes() == model.bytes().length);
+            Peer third = addPeer();
+            upload(third, pack(10_101, 32, 32));
+            withdraw(third);
+            check(files.saved.remove(second.id), "second account withdraws its record");
+            transfers.retireSaved(entry);
+            withdraw(second);
+            await(() -> files.reservedBytes() == 0);
+            check(Files.notExists(kept), "only the last owner's withdrawal retires the shared body");
+            System.out.println("Cold restart reused a verified shared body at full quota; a distinct upload then completed.");
         }
 
         void await(BooleanSupplier condition) {

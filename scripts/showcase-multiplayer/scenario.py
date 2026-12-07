@@ -266,10 +266,10 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
              int(get(staff, "managerAcceptedId")) > previous_page
              and get(staff, "roster") == "Publisher:true:CUSTOM:showcase-fixture")
         client(private, "model-menu directory-look")
-        client(private, "experience-pick directory prepare")
-        wait("server directory card finished deferred loading", lambda: get(private, "directoryFixtureReady") == "true")
+        require(get(private, "operator") == "false" and get(private, "directoryFixtureReady") == "false",
+                "Expected a cold directory card and ordinary player")
         client(private, "experience-pick directory apply")
-        wait("the directory choice is confirmed", lambda: get(private, "viewerAKind") == "DIRECTORY"
+        wait("the directory choice is confirmed on the first click", lambda: get(private, "viewerAKind") == "DIRECTORY"
              and get(private, "viewerAModel") == "directory-fixture" and bool(get(private, "viewerATexture")))
         client(staff, "admin-refresh directory")
         wait("saved custom and directory models are listed", lambda:
@@ -280,8 +280,24 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
              preview_matches("DIRECTORY", "directory-fixture", get(private, "viewerATexture")))
         require(get(staff, "pulls") == get(staff, "down") == "0" and get(private, "offers") == get(private, "up") == "0",
                 "A directory preview used a Showcase upload or body transfer")
+        client(private, "model-menu bundled")
+        client(private, "misc-folder")
+        client(private, "misc-pick")
+        builtin = "//openysm-builtin/misc/3_default_boy"
+        wait("all clients receive the bundled model identity", lambda: all(
+             get(role, "viewerAKind") == "DIRECTORY" and get(role, "viewerAModel") == builtin
+             for role in (private, staff)))
+        wait("ordinary picker applies bundled model", lambda: get(private, "ownModel") == "misc/3_default_boy"
+             and get(private, "ownModelReady") == "true")
+        client(staff, "admin-refresh bundled")
+        wait("the roster now lists the bundled look", lambda: f"ViewerA:true:DIRECTORY:{builtin}" in get(staff, "roster"))
+        client(staff, "inspect-row ViewerA bundled")
+        wait("administrator renders the local bundled model without a Showcase body", lambda:
+             preview_matches("DIRECTORY", builtin, get(private, "viewerATexture")))
+        require(get(staff, "pulls") == get(staff, "down") == "0" and get(private, "offers") == get(private, "up") == "0",
+                "A bundled model incorrectly used upload or pull traffic")
         client(private, "menu-close inspection-directory")
-        note("Management listed the saved custom and directory models, excluded Local and Public default players, and rendered the directory selection without a Showcase body transfer.")
+        note("An ordinary player applied a cold directory model on the first click. The Misc folder contained exactly four bundled tiles; applying and inspecting the bundled model sent no Showcase package.")
 
         before_stop = int(get(staff, "inspectionStops"))
         client(staff, "inspect-cancel-on-pull Publisher")
@@ -1664,6 +1680,32 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
             "Restart did not reopen the same dedicated world identity")
     require(server_bodies() == [old_body] and hashlib.sha256(old_body.read_bytes()).hexdigest() == digest
             and owner_offline(), "Restart did not retain the approved offline body")
+    # Before the original owner or OP opens the retained body, another UUID uploads identical bytes.
+    # Only the live fixture config is changed here; restore the tested policy before the roster checks.
+    before = config.read_text()
+    def write_fixture_config(text):
+        temporary = config.with_suffix(".fixture-tmp")
+        require(config.resolve() == config and config.is_relative_to(work) and temporary.resolve() == temporary,
+                "Fixture config path escaped the test instance")
+        temporary.write_text(text, encoding="utf-8")
+        temporary.replace(config)
+    require(before.count("MaxUploadMB = 0.125") == before.count("AllowUploads = false") == 1,
+            "Expected the tested policy before enabling the cold shared upload")
+    write_fixture_config(before.replace("MaxUploadMB = 0.125", "MaxUploadMB = 8.0").replace("AllowUploads = false", "AllowUploads = true"))
+    check_policy("allow-cold-shared-upload", 8, True, edited, VIEWERS)
+    action("public cold-shared", ordinary)
+    await_state("second account enters Public before the cold upload", lambda: get(ordinary, "viewerAKind") == "DEFAULT")
+    action("select cold-shared", ordinary)
+    await_state("second account's identical package publishes before the first account logs in", lambda:
+                get(ordinary, "viewerAKind") == "CUSTOM" and get(ordinary, "viewerASha") == digest)
+    require(server_bodies() == [old_body] and owner_offline(), "The cold identical upload did not share its original file")
+    action("local cold-shared", ordinary)
+    await_state("second account withdraws only its own saved look", lambda:
+                get(ordinary, "clientMode") == "LOCAL" and list(old_body.parent.glob("*.json")) == [owner_record])
+    require(server_bodies() == [old_body], "Second account withdrawal removed the first account's body")
+    write_fixture_config(before)
+    check_policy("restore-tested-policy", 0.125, False, edited, VIEWERS)
+    note("A second UUID published the same bytes after a cold server restart while the original owner remained offline. One body remained, including after the second account withdrew.")
     action("stress-away offline-preview")
     await_state("both observers are in the Nether without the publisher entity", lambda:
                 all(get(role, "dimension") == "minecraft:the_nether" and get(role, "inLevel") == "false" for role in VIEWERS))

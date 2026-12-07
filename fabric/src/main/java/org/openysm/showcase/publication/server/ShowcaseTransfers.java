@@ -1,5 +1,6 @@
 package org.openysm.showcase.publication.server;
 
+import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.publication.LookPackage;
 import org.openysm.showcase.publication.LookProtocol.*;
 import org.openysm.showcase.publication.server.ShowcaseServer.Peer;
@@ -83,6 +84,7 @@ final class ShowcaseTransfers {
     private long trackingChecks;
     private double bandwidth;
     private long bandwidthAt;
+    private long nextRejectionLog;
 
     ShowcaseTransfers(Host server, ShowcaseFiles files) {
         this.server = server;
@@ -106,14 +108,52 @@ final class ShowcaseTransfers {
             server.send(peer, new UploadResult(offer.intent(), false, reason));
             return;
         }
-        Content reuse = contents.get(offer.sha256());
-        if (reuse != null && (reuse.descriptor.packedBytes() != offer.packedBytes()
-                || reuse.descriptor.unpackedBytes() != offer.unpackedBytes())) {
+        var wanted = new LookPackage.Descriptor(offer.sha256(), offer.packedBytes(), offer.unpackedBytes());
+        Content reuse = contents.get(wanted.sha256());
+        if (reuse != null && !reuse.descriptor.equals(wanted)) {
             server.send(peer, new UploadResult(offer.intent(), false, "invalid_offer"));
             return;
         }
+        var saved = reuse == null ? files.saved.findBody(wanted) : null;
+        if (saved == null) {
+            admitUpload(peer, offer, reuse, now);
+            return;
+        }
+        // Count disk verification against the same upload limit; a new account does not need a
+        // second reservation for a body already saved by another account before a restart.
+        var pending = new Upload(peer, offer, null, null, 0, now);
+        pending.working = true;
+        peer.offerAllowed = false;
+        peer.upload = pending;
+        uploads.add(pending);
+        restoreSaved(saved, verified -> {
+            pending.working = false;
+            if (peer.upload != pending) {
+                retireUpload(pending);
+                return;
+            }
+            if (!server.connected(peer) || peer.intent != offer.intent()) {
+                stopUpload(peer, null);
+                return;
+            }
+            long resumed = server.now();
+            if (resumed - pending.lastProgress >= TIMEOUT) {
+                stopUpload(peer, "timeout");
+                return;
+            }
+            enforceUploadPolicy(peer);
+            if (peer.upload != pending) return;
+            peer.upload = null;
+            retireUpload(pending);
+            peer.offerAllowed = true;
+            admitUpload(peer, offer, verified, resumed);
+        });
+    }
+
+    private void admitUpload(Peer peer, Offer offer, Content reuse, long now) {
         Path path = reuse == null ? files.reservePackage(offer.packedBytes()) : null;
         if (reuse == null && path == null) {
+            logRejection(offer, "storage_limit", "", now);
             server.send(peer, new UploadResult(offer.intent(), false, "storage_limit"));
             return;
         }
@@ -223,6 +263,8 @@ final class ShowcaseTransfers {
         if (result == null) {
             permit(upload);
         } else if (result.descriptor() == null) {
+            String route = upload.reuse != null ? "shared" : upload.memoryBytes != 0 ? "memory" : "file";
+            logRejection(upload.offer, result.status(), route + ": " + result.detail(), server.now());
             stopUpload(peer, result.status());
         } else {
             // Only bytes received and verified for this connection can acquire a publication reference.
@@ -244,6 +286,13 @@ final class ShowcaseTransfers {
             peer.upload = null;
             server.publish(peer, upload.offer, content);
         }
+    }
+
+    private void logRejection(Offer offer, String status, String detail, long now) {
+        if (nextRejectionLog != 0 && now - nextRejectionLog < 0) return;
+        nextRejectionLog = now + TimeUnit.SECONDS.toNanos(5);
+        OpenYsmShowcase.LOGGER.warn("[Showcase] Upload rejected: {} (SHA-256 {}…, packed={}, unpacked={}) {}",
+                status, offer.sha256().substring(0, 12), offer.packedBytes(), offer.unpackedBytes(), detail);
     }
 
     void enforceUploadPolicy(Peer peer) {
@@ -272,11 +321,8 @@ final class ShowcaseTransfers {
 
     private void dispose(Upload upload) {
         retireUpload(upload);
-        if (upload.reuse == null) {
-            files.releasePackage(upload.path);
-        } else {
-            release(upload.reuse);
-        }
+        if (upload.reuse != null) release(upload.reuse);
+        else if (upload.path != null) files.releasePackage(upload.path);
     }
 
     void pull(Peer viewer, Pull request, long now) {

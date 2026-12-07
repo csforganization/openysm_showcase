@@ -243,7 +243,7 @@ final class ShowcaseFiles {
         try {
             return verifyDescriptor(LookPackage.validate(path, offer.packedBytes(), offer.unpackedBytes()), offer);
         } catch (IOException | RuntimeException e) {
-            return new Validation(null, "invalid_package");
+            return invalidPackage(e);
         }
     }
 
@@ -252,13 +252,20 @@ final class ShowcaseFiles {
         try (var source = new ChunkInput(chunks)) {
             return verifyDescriptor(LookPackage.validate(source, offer.packedBytes(), offer.unpackedBytes()), offer);
         } catch (IOException | RuntimeException e) {
-            return new Validation(null, "invalid_package");
+            return invalidPackage(e);
         }
+    }
+
+    private static Validation invalidPackage(Exception failure) {
+        String detail = failure.getMessage();
+        if (detail == null || !detail.startsWith("Look package: ")) detail = failure.getClass().getSimpleName();
+        return new Validation(null, "invalid_package", detail.substring(0, Math.min(160, detail.length()))
+                .replace('\n', ' ').replace('\r', ' '));
     }
 
     private static Validation verifyDescriptor(LookPackage.Descriptor descriptor, Offer offer) {
         if (descriptor.packedBytes() != offer.packedBytes() || descriptor.unpackedBytes() != offer.unpackedBytes()) {
-            return new Validation(null, "invalid_package");
+            return new Validation(null, "invalid_package", "declared size differs from decoded body");
         }
         if (!descriptor.sha256().equals(offer.sha256())) return new Validation(null, "hash_mismatch");
         return new Validation(descriptor, "published");
@@ -298,7 +305,11 @@ final class ShowcaseFiles {
         }
     }
 
-    record Validation(LookPackage.Descriptor descriptor, String status) {}
+    record Validation(LookPackage.Descriptor descriptor, String status, String detail) {
+        Validation(LookPackage.Descriptor descriptor, String status) {
+            this(descriptor, status, "");
+        }
+    }
 
     static List<byte[]> readWindow(Path path, int offset, int remaining, int window) throws IOException {
         List<byte[]> chunks = new ArrayList<>(window);

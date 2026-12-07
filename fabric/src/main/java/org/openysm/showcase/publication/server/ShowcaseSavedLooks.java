@@ -78,6 +78,14 @@ final class ShowcaseSavedLooks {
     long nextRevision() { return ++revision; }
     Snapshot snapshot(UUID player) { return entries.get(player); }
     Map<UUID, Snapshot> snapshots() { return Map.copyOf(entries); }
+
+    /** A saved descriptor is only a lookup hint; the body must still be verified before reuse. */
+    Entry findBody(LookPackage.Descriptor wanted) {
+        for (Snapshot saved : entries.values()) {
+            if (wanted.equals(saved.entry().body())) return saved.entry();
+        }
+        return null;
+    }
     Entry get(UUID player) {
         Snapshot saved = snapshot(player);
         return saved == null ? null : saved.entry();

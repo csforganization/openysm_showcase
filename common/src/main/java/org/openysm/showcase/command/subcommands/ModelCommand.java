@@ -74,7 +74,7 @@ public class ModelCommand {
 
     public static int setModel(CommandContext<CommandSourceStack> context, boolean ignoreAuth) throws CommandSyntaxException {
         Collection<ServerPlayer> targets = EntityArgument.getPlayers(context, TARGETS_NAME);
-        String modelName = StringArgumentType.getString(context, MODEL_ID_NAME);
+        String modelName = ServerModelManager.resolveLegacyDirectoryId(StringArgumentType.getString(context, MODEL_ID_NAME));
         String textureName = StringArgumentType.getString(context, TEXTURE_ID_NAME);
         ServerModelData info = ServerModelManager.getServerModelInfo().get(modelName);
         if (info == null) {

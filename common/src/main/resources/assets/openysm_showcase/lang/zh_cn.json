@@ -39,6 +39,7 @@
   "gui.openysm_showcase.model.license": "§2§l▌ §3协议：%s",
   "gui.openysm_showcase.model.file": "§2§l▌ §3文件: %s",
   "gui.openysm_showcase.model.source.local": "本地模型",
+  "gui.openysm_showcase.model.source.builtin": "内置模型",
   "gui.openysm_showcase.model.source.server": "服务器模型",
   "gui.openysm_showcase.model.hash": "§2§l▌ §3哈希: %s",
   "gui.openysm_showcase.model.extra": "§2§l▌ §3备注: %s",

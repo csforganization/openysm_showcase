@@ -29,7 +29,7 @@ public class ModIconButton extends FlatColorButton {
         if (localPlayer != null) {
             PlayerCapability.get(localPlayer).ifPresent(cap -> StarModelsCapability.get(localPlayer).ifPresent(stars ->
                     graphics.blit(RenderPipelines.GUI_TEXTURED, ICON_TEXTURE, getX() + (width - 16) / 2,
-                            getY() + (height - 16) / 2, ClientModelCatalog.isFavorite(cap.getModelId(), ClientModelManager.isServerDirectoryModel(cap.getModelId()), stars::containsModel) ? 16 : 0, 0, 16, 16, 256, 256)));
+                            getY() + (height - 16) / 2, ClientModelManager.isFavorite(cap.getModelId(), stars::containsModel) ? 16 : 0, 0, 16, 16, 256, 256)));
         }
     }
 
@@ -47,9 +47,10 @@ public class ModIconButton extends FlatColorButton {
                 String modelId = cap.getModelId();
                 boolean directory = ClientModelManager.isServerDirectoryModel(modelId);
                 String key = ClientModelCatalog.favoriteKey(modelId, directory);
-                if (ClientModelCatalog.isFavorite(modelId, directory, stars::containsModel)) {
+                if (ClientModelManager.isFavorite(modelId, stars::containsModel)) {
                     removeFavorite(stars, key);
                     removeFavorite(stars, ClientModelCatalog.legacyLocalFavoriteKey(modelId));
+                    ClientModelManager.legacyBundledFavorites(modelId).forEach(alias -> removeFavorite(stars, alias));
                 } else {
                     stars.addModel(key);
                     NetworkHandler.sendToServer(C2SSetStarModelPacket.add(key));

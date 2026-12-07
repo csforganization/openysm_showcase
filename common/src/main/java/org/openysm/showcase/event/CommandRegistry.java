@@ -58,8 +58,9 @@ public final class CommandRegistry {
         if (commandContext.getSource() instanceof SharedSuggestionProvider) {
             String str = commandContext.getArgument("model_id", String.class);
             if (PlatformAPI.isServer()) {
-                if (ServerModelManager.getServerModelInfo().containsKey(str)) {
-                    List<String> list = ServerModelManager.getServerModelInfo().get(str).getModelInfo().getTextures().stream().map(CommandRegistry::escapeIfRequired).collect(Collectors.toList());
+                var model = ServerModelManager.getServerModelInfo().get(ServerModelManager.resolveLegacyDirectoryId(str));
+                if (model != null) {
+                    List<String> list = model.getModelInfo().getTextures().stream().map(CommandRegistry::escapeIfRequired).collect(Collectors.toList());
                     list.add(0, "-");
                     return SharedSuggestionProvider.suggest(list, suggestionsBuilder);
                 }

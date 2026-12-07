@@ -2,6 +2,7 @@ package org.openysm.showcase.client.event;
 
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.event.api.SpecialPlayerRenderEvent;
+import org.openysm.showcase.model.BundledModels;
 import dev.architectury.event.EventResult;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.AbstractClientPlayer;
@@ -16,9 +17,7 @@ public class PlayerSkinTextureManager {
 
     private static final Identifier ALEX_SKIN = Identifier.parse("textures/entity/player/slim/alex.png");
 
-    private static final String STEVE_TEXTURE_ID = "misc/2_steve";
-
-    private static final String ALEX_TEXTURE_ID = "misc/1_alex";
+    private static final String STEVE_TEXTURE_ID = BundledModels.key("misc/2_steve");
 
     private PlayerSkinTextureManager() {
     }
@@ -50,7 +49,7 @@ public class PlayerSkinTextureManager {
     }
 
     private static boolean isDefaultSkin(String str) {
-        return str.equals(STEVE_TEXTURE_ID) || str.equals(ALEX_TEXTURE_ID);
+        return BundledModels.usesPlayerSkin(str);
     }
 
     private static Identifier getSkinTexture(String str) {

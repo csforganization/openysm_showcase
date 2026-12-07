@@ -1,5 +1,6 @@
 package org.openysm.showcase.client.gui.button;
 
+import org.openysm.showcase.publication.LookProtocol.Mode;
 import org.openysm.showcase.publication.client.ShowcaseClient;
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.capability.PlayerCapability;
@@ -18,6 +19,7 @@ import org.openysm.showcase.client.upload.IResourceLocatable;
 import org.openysm.showcase.client.upload.UploadManager;
 import org.openysm.showcase.config.GeneralConfig;
 import org.openysm.showcase.geckolib3.core.builder.Animation;
+import org.openysm.showcase.model.BundledModels;
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.network.message.C2SRequestSwitchModelPacket;
 import org.openysm.showcase.resource.models.Metadata;
@@ -164,9 +166,12 @@ public class ModelButton extends Button {
     public void onPress(InputWithModifiers input) {
         LocalPlayer localPlayer;
         if (this.isStarred) return;
-        if (ClientModelManager.requestDirectoryModel(this.targetModelId) || ClientModelManager.isModelPending(this.targetModelId)) {
+        if (ClientModelManager.requestDirectoryModel(this.targetModelId)) {
+            // The server resolves the default texture and validates the exact directory reference.
+            if (ShowcaseClient.mode() == Mode.PUBLIC) ShowcaseClient.select(this.targetModelId, "");
             return;
         }
+        if (ClientModelManager.isModelPending(this.targetModelId)) return;
         if (!this.isStarred && (localPlayer = Minecraft.getInstance().player) != null) {
             String selectedId = this.targetModelId;
             String texture = this.modelIdHolder.getCurrentTextureName();
@@ -242,7 +247,7 @@ public class ModelButton extends Button {
         if (this.isStarred) guiGraphics.fill(x, y, x + this.width, y + this.height, -1625152990);
         if (minecraft.player != null) {
             StarModelsCapability.get(minecraft.player).ifPresent(cap -> {
-                if (ClientModelCatalog.isFavorite(this.targetModelId, ClientModelManager.isServerDirectoryModel(this.targetModelId), cap::containsModel)) {
+                if (ClientModelManager.isFavorite(this.targetModelId, cap::containsModel)) {
                     guiGraphics.blit(RenderPipelines.GUI_TEXTURED, ICON_TEXTURE, x + this.width - 14, y, 16.0f, 0.0f, 16, 16, 256, 256);
                 }
             });
@@ -290,8 +295,9 @@ public class ModelButton extends Button {
         var lines = ModelMetadataPresenter.buildModelTooltip(this.renderContext, locale,
                 ClientModelCatalog.displayPath(this.targetModelId), detailed);
         if (this.showSourceInTooltip) {
-            String source = ClientModelCatalog.isLocalKey(this.targetModelId)
-                    ? "gui.openysm_showcase.model.source.local" : "gui.openysm_showcase.model.source.server";
+            String source = BundledModels.contains(this.targetModelId) ? "gui.openysm_showcase.model.source.builtin"
+                    : ClientModelCatalog.isLocalKey(this.targetModelId) ? "gui.openysm_showcase.model.source.local"
+                    : "gui.openysm_showcase.model.source.server";
             lines.add(Component.translatable(source).withStyle(ChatFormatting.GRAY));
         }
         return lines;

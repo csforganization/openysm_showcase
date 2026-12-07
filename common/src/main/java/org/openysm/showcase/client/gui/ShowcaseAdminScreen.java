@@ -395,7 +395,7 @@ public final class ShowcaseAdminScreen extends Screen {
             minecraft.gui.setScreen(this);
         };
         minecraft.gui.setScreen(new ConfirmScreen(decision,
-                text("admin.revoke"), text("admin.revoke_confirm", row.name(), fit(row.model(), 132), row.revision()),
+                text("admin.revoke"), text("admin.revoke_confirm", row.name(), fit(ClientModelCatalog.displayPath(row.model()), 132), row.revision()),
                 text("admin.revoke_short"), CommonComponents.GUI_CANCEL) {
             @Override
             protected void addButtons(LinearLayout layout) {
@@ -450,7 +450,7 @@ public final class ShowcaseAdminScreen extends Screen {
     }
 
     private Component rowInfo(Row row) {
-        return text("admin.row_details", row.name(), presence(row), row.model(), kind(row.kind()), row.revision(), row.bytes());
+        return text("admin.row_details", row.name(), presence(row), ClientModelCatalog.displayPath(row.model()), kind(row.kind()), row.revision(), row.bytes());
     }
 
     private static Component presence(Row row) {
@@ -499,7 +499,7 @@ public final class ShowcaseAdminScreen extends Screen {
     private void drawSelection(GuiGraphicsExtractor graphics, Row row, int mouseX, int mouseY) {
         Appearance look = inspectedLook;
         Component kind = kind(look == null ? row.kind() : look.kind());
-        String model = look == null ? row.model() : look.model();
+        String model = ClientModelCatalog.displayPath(look == null ? row.model() : look.model());
         String texture = look == null ? "" : look.texture();
         int limit = preview.getWidth();
         int x = preview.getX();

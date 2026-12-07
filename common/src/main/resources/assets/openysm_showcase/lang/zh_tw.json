@@ -23,6 +23,7 @@
   "gui.openysm_showcase.model.authors": "§2§l▌ §3作者：%s",
   "gui.openysm_showcase.model.license": "§2§l▌ §3協議：%s",
   "gui.openysm_showcase.model.source.local": "本機模型",
+  "gui.openysm_showcase.model.source.builtin": "內建模型",
   "gui.openysm_showcase.model.source.server": "伺服器模型",
   "gui.openysm_showcase.model.main_model_info": "§6§l➤ %d 骨骼, %d 方塊, %d 面",
   "gui.openysm_showcase.model.texture_info": "§6§l➤ %d 材質",

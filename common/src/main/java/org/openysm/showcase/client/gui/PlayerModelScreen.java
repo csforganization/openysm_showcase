@@ -16,6 +16,8 @@ import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
 import org.openysm.showcase.config.GeneralConfig;
 import org.openysm.showcase.config.ServerConfig;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
+import org.openysm.showcase.model.BundledModels;
+import org.openysm.showcase.model.ServerModelManager;
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.resource.models.AuthorInfo;
 import org.openysm.showcase.resource.models.Metadata;
@@ -194,7 +196,7 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
         if (this.category == Category.STAR) {
             StarModelsCapability.get(localPlayer).ifPresent(cap2 -> {
                 for (Map.Entry<String, ModelAssembly> entry : models.entrySet()) {
-                    if (ClientModelCatalog.isFavorite(entry.getKey(), ClientModelManager.isServerDirectoryModel(entry.getKey()), cap2::containsModel)) {
+                    if (ClientModelManager.isFavorite(entry.getKey(), cap2::containsModel)) {
                         this.filteredModels.put(entry.getKey(), entry.getValue());
                     }
                 }
@@ -273,19 +275,25 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
 
     private boolean isHidden(String id) {
         // Server list settings do not hide the owner's similarly named local file.
-        return !ClientModelCatalog.isLocalKey(id)
-                && this.hiddenModels.contains(FileTypeUtil.getFinalPathSegment(id));
+        return ServerModelManager.isBundledPickerHidden(id) || !ClientModelCatalog.isLocalKey(id)
+                && this.hiddenModels.contains(FileTypeUtil.getFinalPathSegment(ClientModelCatalog.displayPath(id)));
     }
 
     private Set<String> findCollidingModelNames() {
         Set<String> local = new HashSet<>();
         Set<String> directory = new HashSet<>();
+        Set<String> builtin = new HashSet<>();
         for (String id : this.filteredModels.keySet()) {
-            if (ClientModelCatalog.isLocalKey(id)) local.add(modelName(id));
-            else if (ClientModelManager.isServerDirectoryModel(id)) directory.add(modelName(id));
+            if (BundledModels.contains(id)) builtin.add(modelName(id));
+            else if (ClientModelCatalog.isLocalKey(id)) local.add(modelName(id));
+            else directory.add(modelName(id));
         }
-        local.retainAll(directory);
-        return local;
+        Set<String> colliding = new HashSet<>(local);
+        colliding.retainAll(directory);
+        local.addAll(directory);
+        builtin.retainAll(local);
+        colliding.addAll(builtin);
+        return colliding;
     }
 
     private boolean shouldFilterModel(String str, ModelAssembly modelAssembly, String str2) {
@@ -489,8 +497,7 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
                         previewEntity.getAnimationStateMachine().setCurrentAnimation(modelAssembly2.getModelData().getModelProperties().getPreviewAnimation());
                     }
                     ModelButton button = createModelButton(slotX, slotY, isAuthLocked, previewEntity, modelAssembly2, str2);
-                    if (this.collidingModelNames.contains(modelName(str2))
-                            && (ClientModelCatalog.isLocalKey(str2) || ClientModelManager.isServerDirectoryModel(str2))) {
+                    if (this.collidingModelNames.contains(modelName(str2))) {
                         button.showSourceInTooltip();
                     }
                     addRenderableWidget(button);

@@ -39,6 +39,7 @@
   "gui.openysm_showcase.model.license": "§2§l▌ §3License: %s",
   "gui.openysm_showcase.model.file": "§2§l▌ §3File: %s",
   "gui.openysm_showcase.model.source.local": "Local model",
+  "gui.openysm_showcase.model.source.builtin": "Built-in model",
   "gui.openysm_showcase.model.source.server": "Server model",
   "gui.openysm_showcase.model.hash": "§2§l▌ §3Hash: %s",
   "gui.openysm_showcase.model.extra": "§2§l▌ §3Extra: %s",

@@ -3,6 +3,7 @@ package org.openysm.showcase.client;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import org.openysm.showcase.OpenYsmShowcase;
+import org.openysm.showcase.model.BundledModels;
 import org.openysm.showcase.model.ServerModelManager;
 import org.openysm.showcase.model.format.ServerModelData;
 import org.openysm.showcase.internal.security.YsmCrypt;
@@ -53,7 +54,7 @@ final class LocalModelReload {
             if ("default".equals(id) || !ClientModelCatalog.isDirectoryKey(id)) continue;
             long[] hashes = YsmCrypt.calculateModelHashes(model.getValue().getLoadedModelData().getModelHash(), key);
             Path body = CACHE.resolve(String.format("%016x%016x", hashes[0], hashes[1]));
-            models.put(ClientModelCatalog.localKey(id), new Entry(body, model.getValue()));
+            models.put(BundledModels.contains(id) ? id : ClientModelCatalog.localKey(id), new Entry(body, model.getValue()));
             retained.add(body);
         }
         try (var paths = Files.list(CACHE)) {
