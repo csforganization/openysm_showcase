@@ -27,7 +27,7 @@ API = "0.161.1+26.2"
 GAMETEST = "4.0.23+4a7fa0819e"
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.6+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.7+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -288,12 +288,13 @@ def main():
     mode.add_argument("--bind-smoke", action="store_true", help="Only verify three real client joins and TCP isolation.")
     mode.add_argument("--old-peer", type=Path, help="Run ViewerA with the historical .2 JAR and verify isolation.")
     mode.add_argument("--coinstall", type=Path, help="Require Fabric Loader to reject the supplied old JAR beside the standalone JAR.")
-    mode.add_argument("--actions", action="store_true", help="Verify real action playback and full model behavior.")
+    mode.add_argument("--actions", action="store_true", help="Verify model playback, home permissions and reconnect appearance.")
     mode.add_argument("--local-model", type=Path, help="Test an explicitly supplied folder, .ysm, .mxc, .zip or .7z model in isolated clients.")
     mode.add_argument("--staged-upload", action="store_true", help="Exercise disk staging with a generated package larger than 4 MiB.")
     mode.add_argument("--stress-rounds", type=int, nargs="?", const=6, choices=range(2, 13), metavar="2..12",
                       help="Run six real clients with simultaneous model publication (default six rounds).")
-    mode.add_argument("--restart-policy", action="store_true", help="Verify persisted limits and temporary publication cleanup across a server restart.")
+    mode.add_argument("--restart-policy", action="store_true",
+                      help="Verify limits persistence, temporary body cleanup and client restoration across a server restart.")
     parser.add_argument("--action-source", type=Path, help="Use an exported MXC of the generated action fixture with --actions.")
     parser.add_argument("--model-id", help="Authored ID when the chosen archive contains wrapped or grouped models.")
     parser.add_argument("--native", action="store_true", help="Use the packaged OpenYSM native renderer and require it to load on all clients.")
@@ -405,7 +406,8 @@ def run(args, work):
             setup_instance(directory, [mod, api, fixture])
         (directory / "options.txt").write_text("renderDistance:3\nsimulationDistance:5\n"
                                                 f"pauseOnLostFocus:false\nenableVsync:false\nmaxFps:{max_fps}\n"
-                                                "soundCategory_master:0.0\n")
+                                                "soundCategory_master:0.0\n"
+                                                + ("guiScale:1\n" if args.actions and role == "ViewerA" else ""))
 
     imported_id = "showcase-fixture.ysm"
     action_id = "showcase-fixture"
@@ -485,9 +487,10 @@ def run(args, work):
                 f"-Dshowcase.test.roles={','.join(roles)}", f"-Dshowcase.test.actionModel={action_id}"]
 
     with ExitStack() as stack:
-        def boot_server(signals, port, suffix=""):
+        def boot_server(signals, port, suffix="", initial_roles=roles):
             signals.mkdir()
             return start(stack, [*java_for(serv_dir, signals, port), "-Xms256m", "-Xmx2g",
+                                 f"-Dshowcase.test.initialRoles={','.join(initial_roles)}",
                                  "-Dfabric-api.gametest", "-Dfabric-api.gametest.disableControl=true",
                                  f"-Dfabric-api.gametest.report-file={work / f'gametest{suffix}.xml'}",
                                  "-cp", classpath(server), main_class["server"], "nogui"],
@@ -498,12 +501,12 @@ def run(args, work):
             if server_process.wait(timeout=30) != 0 or not (signals / "passed").is_file():
                 raise RuntimeError("Fabric GameTest did not pass")
 
-        def join_clients(signals, watch):
-            wait_for(f"{len(roles)} loopback clients in play", lambda: all((signals / f"joined-{role}").is_file() for role in roles)
+        def join_clients(signals, watch, joining=roles):
+            wait_for(f"{len(joining)} loopback clients in play", lambda: all((signals / f"joined-{role}").is_file() for role in joining)
                      and (signals / "server-joined").is_file(), watch, args.timeout)
-            print(f"{len(roles)} Fabric clients joined via real TCP loopback.", flush=True)
+            print(f"{len(joining)} Fabric clients joined via real TCP loopback.", flush=True)
             if args.native:
-                for role in roles:
+                for role in joining:
                     if (signals / f"renderer-{role}").read_text() != "native":
                         raise RuntimeError(f"{role} did not load the packaged OpenYSM native library")
                 print("All clients loaded the packaged OpenYSM native library.", flush=True)
@@ -529,15 +532,17 @@ def run(args, work):
         for role in roles:
             watch.append((role, boot_client(role)))
 
-        def restart(role):
+        def restart(role, check_disconnected=None, suffix="-reconnect"):
             index = next(i for i, (name, _) in enumerate(watch) if name == role)
             _, process = watch.pop(index)
             terminate(process)
             wait_for(f"{role} disconnect", lambda: role not in (signals / "server-presence").read_text().split(),
                      watch, args.timeout)
-            for name in (f"action-{role}", f"joined-{role}", f"state-{role}"):
+            if check_disconnected is not None:
+                check_disconnected()
+            for name in (f"action-{role}", f"applied-{role}", f"joined-{role}", f"state-{role}"):
                 (signals / name).unlink(missing_ok=True)
-            watch.insert(index, (role, boot_client(role, "-reconnect")))
+            watch.insert(index, (role, boot_client(role, suffix)))
             wait_for(f"{role} reconnect", (signals / f"joined-{role}").is_file, watch, args.timeout)
         join_clients(signals, watch)
         if args.bind_smoke:
@@ -550,7 +555,7 @@ def run(args, work):
         elif args.old_peer:
             run_old_peer_scenario(args, work, signals, watch, marker, wait_for)
         elif args.actions:
-            run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, action_id)
+            run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, action_id, available_port)
         elif args.local_model or args.staged_upload:
             run_local_model(args, work, signals, watch, marker, wait_for)
         elif args.restart_policy:
@@ -563,15 +568,20 @@ def run(args, work):
                     terminate(process)
                 # Keep the dedicated world, config and mod artifacts. Replace only the run signals and JVMs.
                 signals = work / "signals-restarted"
-                server_process = boot_server(signals, port, "-restarted")
+                observers = tuple(role for role in roles if role != "Publisher")
+                server_process = boot_server(signals, port, "-restarted", initial_roles=observers)
                 watch = [("Server", server_process)]
                 wait_for("restarted loopback listener", (signals / "server-ready").is_file, watch, args.timeout)
-                for role in roles:
+                for role in observers:
                     watch.append((role, boot_client(role, "-restarted")))
-                join_clients(signals, watch)
+                join_clients(signals, watch, observers)
                 return signals, watch
 
-            run_restart_policy(args, work, signals, watch, reboot, marker, wait_for)
+            def rejoin_publisher():
+                watch.append(("Publisher", boot_client("Publisher", "-restarted")))
+                join_clients(signals, watch)
+
+            run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, restart, marker, wait_for)
         elif args.stress_rounds:
             from stress import run_stress
             run_stress(args.stress_rounds, STRESS_PUBLISHERS, work, signals, watch, restart, marker, wait_for, args.timeout)

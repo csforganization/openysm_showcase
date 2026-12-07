@@ -4,6 +4,7 @@ import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.client.gui.DisclaimerScreen;
 import org.openysm.showcase.client.gui.ExtraPlayerConfigScreen;
 import org.openysm.showcase.client.gui.PlayerModelScreen;
+import org.openysm.showcase.client.gui.ShowcaseModeScreen;
 import org.openysm.showcase.config.GeneralConfig;
 import org.openysm.showcase.config.ServerConfig;
 import org.openysm.showcase.network.NetworkHandler;
@@ -40,7 +41,7 @@ public final class PlayerModelToggleKey {
                 OpenYsmShowcase.sendUnavailableMessage();
                 return;
             }
-            if (NetworkHandler.isClientConnected() && !ServerConfig.CAN_SWITCH_MODEL.get()) {
+            if (NetworkHandler.isClientConnected() && !ServerConfig.CAN_SWITCH_MODEL.get() && !ShowcaseModeScreen.canManage()) {
                 Minecraft.getInstance().gui.setScreen(new ExtraPlayerConfigScreen(null));
             } else if (GeneralConfig.DISCLAIMER_SHOW.get()) {
                 Minecraft.getInstance().gui.setScreen(new DisclaimerScreen());

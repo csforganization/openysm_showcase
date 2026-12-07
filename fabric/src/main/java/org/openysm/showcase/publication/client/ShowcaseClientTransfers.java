@@ -49,11 +49,13 @@ final class ShowcaseClientTransfers {
         String scope();
         Limits limits();
         void uploadStatus(String status);
+        void uploadSubmitted(String hash);
         void pullStatus(String status);
     }
 
     record Wanted(UUID owner, long revision, String hash, int packed, int unpacked, double distance, boolean canStart) {}
-    private record UploadOrder(Connection connection, long intent, String model, String label, String texture, boolean acknowledged) {}
+    private record UploadOrder(Connection connection, long intent, String model, String label, String texture,
+                               String expectedHash, boolean acknowledged) {}
     private record Loaded(Wanted wanted, ModelAssembly assembly, long tick) {}
     private record Outcome<T>(T value, Throwable failure) {}
 
@@ -124,16 +126,16 @@ final class ShowcaseClientTransfers {
         nextPullAttempt = 0;
     }
 
-    void upload(Connection connection, long intent, String model, String label, String texture) {
+    void upload(Connection connection, long intent, String model, String label, String texture, String expectedHash) {
         cancelUpload();
-        order = new UploadOrder(connection, intent, model, label, texture, false);
+        order = new UploadOrder(connection, intent, model, label, texture, expectedHash, false);
         connection.uploadStatus("packing");
         tickUpload(connection);
     }
 
     void acknowledge(Connection connection, long intent) {
         if (order != null && order.connection() == connection && order.intent() == intent) {
-            order = new UploadOrder(connection, intent, order.model(), order.label(), order.texture(), true);
+            order = new UploadOrder(connection, intent, order.model(), order.label(), order.texture(), order.expectedHash(), true);
         }
         if (upload == null || upload.connection != connection || upload.intent != intent || upload.cancelled) return;
         upload.acknowledged = true;
@@ -142,7 +144,7 @@ final class ShowcaseClientTransfers {
 
     void uploadTexture(long intent, String texture) {
         if (order != null && order.intent() == intent) {
-            order = new UploadOrder(order.connection(), intent, order.model(), order.label(), texture, order.acknowledged());
+            order = new UploadOrder(order.connection(), intent, order.model(), order.label(), texture, order.expectedHash(), order.acknowledged());
         }
         if (upload != null && upload.intent == intent && !upload.cancelled) upload.texture = texture;
     }
@@ -212,6 +214,10 @@ final class ShowcaseClientTransfers {
                 return;
             }
             transfer.packed = done.value();
+            if (transfer.expectedHash != null && !transfer.expectedHash.equals(transfer.packed.descriptor().sha256())) {
+                stopUpload(transfer, "restore_changed");
+                return;
+            }
             offer(transfer);
         }
         if (transfer.readJob == null || transfer.readJob.outcome == null) return;
@@ -230,6 +236,7 @@ final class ShowcaseClientTransfers {
         }
         transfer.touched = connection.tickNow();
         if (transfer.sent == transfer.packed.descriptor().packedBytes()) {
+            connection.uploadSubmitted(transfer.packed.descriptor().sha256());
             connection.uploadStatus("validating");
             // No further reads are valid after the final window was sent.
             scheduleUploadCleanup(transfer);
@@ -324,6 +331,7 @@ final class ShowcaseClientTransfers {
         private final long intent;
         private final String model;
         private final String label;
+        private final String expectedHash;
         private final Limits limits;
         private volatile boolean cancelled;
         private boolean acknowledged;
@@ -341,6 +349,7 @@ final class ShowcaseClientTransfers {
             intent = order.intent();
             model = order.model();
             label = order.label();
+            expectedHash = order.expectedHash();
             texture = order.texture();
             acknowledged = order.acknowledged();
             this.limits = limits;

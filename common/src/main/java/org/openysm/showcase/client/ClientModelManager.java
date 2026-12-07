@@ -749,6 +749,7 @@ public class ClientModelManager {
         directoryCatalog = new DeferredDirectoryCatalog(serverConnection, token, cache, serverKey, clientKey, entries);
         modelAssemblyMap = map;
         discarded.forEach(ClientModelManager::releaseModelAssembly);
+        ShowcaseClient.onDirectoryCatalogReady(serverConnection);
         forEachGuiWidget(widget -> widget.onModelsUpdated(map));
     }
 

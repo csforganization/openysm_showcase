@@ -12,6 +12,7 @@ public final class WireTap {
     static final AtomicLong FIRST_BODY_MILLIS = new AtomicLong();
     static final AtomicLong LAST_BODY_MILLIS = new AtomicLong();
     static final AtomicInteger OFFERS = new AtomicInteger();
+    static final AtomicInteger PUBLIC_SELECTS = new AtomicInteger();
     static final AtomicInteger PULLS = new AtomicInteger();
     static final AtomicInteger PAGES = new AtomicInteger();
     static volatile LookProtocol.Policy policy;
@@ -58,6 +59,9 @@ public final class WireTap {
 
     public static void outgoing(LookProtocol.Request message) {
         switch (message) {
+            case LookProtocol.Select select -> {
+                if (select.mode() == LookProtocol.Mode.PUBLIC) PUBLIC_SELECTS.incrementAndGet();
+            }
             case LookProtocol.Offer ignored -> OFFERS.incrementAndGet();
             case LookProtocol.UploadPart part -> UP_BYTES.addAndGet(part.bytes().length);
             case LookProtocol.Pull pull -> {

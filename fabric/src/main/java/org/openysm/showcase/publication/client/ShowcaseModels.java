@@ -76,11 +76,12 @@ public final class ShowcaseModels {
         });
     }
 
-    public static void loadLocalCatalog() {
+    public static void loadLocalCatalog(Runnable ready) {
         var client = Minecraft.getInstance();
         var listener = client.getConnection();
         if (listener == null || client.isLocalServer()) return;
         ClientModelManager.loadShowcaseLocalCatalog(listener.getConnection(), () -> {
+            ready.run();
             if (ShowcaseClient.isServerForced() || ShowcaseClient.mode() != LookProtocol.Mode.LOCAL
                     || !ClientOnlySelection.hasSelection()) return;
             String id = ClientOnlySelection.resolveLocalModelId(true);

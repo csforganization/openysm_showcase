@@ -21,9 +21,9 @@ public final class ShowcaseModeScreen extends Screen {
     private static final int MARGIN = 12;
     private final Screen parent;
     private final EnumMap<Mode, Button> modeButtons = new EnumMap<>(Mode.class);
-    private Button manageButton;
     private int panelWidth;
     private int statusY;
+    private int footerY;
     private boolean publicAvailable;
 
     public ShowcaseModeScreen(Screen parent) {
@@ -42,9 +42,9 @@ public final class ShowcaseModeScreen extends Screen {
                 text("status.unknown_code", code).getString());
     }
 
-    static boolean canManage() {
+    public static boolean canManage() {
         Policy policy = ShowcaseClient.policy();
-        return ShowcaseClient.available() && policy != null && policy.operator();
+        return policy != null && policy.operator();
     }
 
     private static String modeKey(Mode mode) {
@@ -67,13 +67,9 @@ public final class ShowcaseModeScreen extends Screen {
         }
         statusY = y + 3;
 
-        int buttonWidth = Math.max(1, (panelWidth - 4) / 2);
-        int footerY = height - rowHeight - MARGIN;
-        manageButton = addRenderableWidget(Button.builder(text("admin.title"), ignored -> {
-            if (canManage()) minecraft.gui.setScreen(new ShowcaseAdminScreen(this));
-        }).bounds(left, footerY, buttonWidth, rowHeight).build());
+        footerY = height - rowHeight - MARGIN;
         addRenderableWidget(Button.builder(CommonComponents.GUI_BACK, ignored -> onClose())
-                .bounds(left + buttonWidth + 4, footerY, buttonWidth, rowHeight).build());
+                .bounds(left, footerY, panelWidth, rowHeight).build());
         updateControls();
     }
 
@@ -88,12 +84,11 @@ public final class ShowcaseModeScreen extends Screen {
         for (var entry : modeButtons.entrySet()) {
             Mode mode = entry.getKey();
             Button button = entry.getValue();
-            button.active = mode != current && (mode != Mode.PUBLIC || available);
+            boolean canStayLocal = mode == Mode.LOCAL && ShowcaseClient.isRestoringAppearance();
+            button.active = (mode != current || canStayLocal) && (mode != Mode.PUBLIC || available);
             if (mode == Mode.PUBLIC && publicAvailable != available) button.setTooltip(modeTooltip(mode, available));
         }
         publicAvailable = available;
-        manageButton.visible = canManage();
-        manageButton.active = manageButton.visible;
     }
 
     private static Tooltip modeTooltip(Mode mode, boolean available) {
@@ -122,7 +117,7 @@ public final class ShowcaseModeScreen extends Screen {
         graphics.centeredText(font, text("mode.current", effectiveLabel), width / 2, 23, 0xFFE5E5E5);
         int left = (width - panelWidth) / 2;
         int y = statusY;
-        int bottom = manageButton.getY() - 4;
+        int bottom = footerY - 4;
         Policy policy = ShowcaseClient.policy();
         String currentStatus = ShowcaseClient.status();
         if (currentStatus != null && !currentStatus.isBlank()

@@ -1,5 +1,6 @@
 package org.openysm.showcase.publication.test;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.List;
@@ -24,6 +25,8 @@ import net.minecraft.world.level.Level;
 public final class ShowcaseGameTest {
     private static final List<String> STRESS_PUBLISHERS = List.of("Publisher", "LoadA", "LoadB", "LoadC");
     private static final List<String> ROLES = List.of(System.getProperty("showcase.test.roles", "Publisher,ViewerA,ViewerB").split(","));
+    private static final List<String> INITIAL_ROLES = List.of(System.getProperty("showcase.test.initialRoles",
+            String.join(",", ROLES)).split(","));
     private static final Map<String, String> LOCATIONS = Map.of(
             "Publisher", "0 81 0 0 0", "ViewerA", "0 81 -4 0 0", "ViewerB", "3 81 -4 25 0");
     private String lastAction = "";
@@ -43,10 +46,10 @@ public final class ShowcaseGameTest {
             // GameTestServer sprints by default. Give external clients time to load and tick.
             LockSupport.parkNanos(50_000_000L);
             if (!Signals.has("server-joined")) {
-                if (!ROLES.stream().allMatch(name -> server.getPlayerList().getPlayer(name) != null)) {
+                if (!INITIAL_ROLES.stream().allMatch(name -> server.getPlayerList().getPlayer(name) != null)) {
                     helper.fail("waiting for the real clients");
                 }
-                for (String role : ROLES) {
+                for (String role : INITIAL_ROLES) {
                     ServerPlayer player = server.getPlayerList().getPlayer(role);
                     if (!(player.connection.getRemoteAddress() instanceof InetSocketAddress addr)
                             || !addr.getAddress().isLoopbackAddress()) {
@@ -56,7 +59,7 @@ public final class ShowcaseGameTest {
                         throw new IllegalStateException("Fixture client joined with OP permissions: " + role);
                     }
                 }
-                Signals.write("server-joined", ROLES.size() + " non-OP TCP loopback peers");
+                Signals.write("server-joined", INITIAL_ROLES.size() + " non-OP TCP loopback peers");
             }
             String current = String.join(" ", server.getPlayerList().getPlayers().stream()
                     .map(player -> player.getGameProfile().name()).sorted().toList());
@@ -66,7 +69,7 @@ public final class ShowcaseGameTest {
             }
             String action = Signals.read("server-action");
             if (!action.isEmpty() && !action.equals(lastAction)) {
-                apply(server, action.split(" ")[0]);
+                apply(server, action.split(" "));
                 lastAction = action;
                 Signals.write("server-applied", action);
             }
@@ -75,7 +78,8 @@ public final class ShowcaseGameTest {
         });
     }
 
-    private static void apply(MinecraftServer server, String action) {
+    private static void apply(MinecraftServer server, String... input) {
+        String action = input[0];
         switch (action) {
             case "stage" -> {
                 for (int x = -1; x <= 0; x++) {
@@ -158,6 +162,19 @@ public final class ShowcaseGameTest {
             case "swap-owner" -> changeProjectileOwner(server, "ViewerB");
             case "settings-disconnect" -> server.getPlayerList().getPlayer("ViewerA").connection
                     .disconnect(Component.literal("Showcase settings reconnect test"));
+            case "settings-observe" -> {
+                command(server, "execute in minecraft:overworld run tp Publisher 0 81 0 180 0");
+                command(server, "execute in minecraft:overworld run tp ViewerA " + LOCATIONS.get("ViewerA"));
+                command(server, "execute in minecraft:overworld run tp ViewerB 3 81 -4 90 0");
+            }
+            case "settings-listen" -> {
+                try {
+                    server.getConnection().startTcpServerListener(InetAddress.getByName("127.0.0.1"),
+                            Integer.parseInt(input[1]));
+                } catch (IOException error) {
+                    throw new IllegalStateException("Could not start the second fixture listener", error);
+                }
+            }
             case "far" -> command(server, "execute in minecraft:the_nether run tp ViewerA 352 140 352 0 0");
             case "op" -> {
                 ServerPlayer player = server.getPlayerList().getPlayer("ViewerB");

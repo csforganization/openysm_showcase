@@ -12,6 +12,8 @@ import org.openysm.showcase.client.gui.button.ModelButton;
 import org.openysm.showcase.client.gui.button.ModIconButton;
 import org.openysm.showcase.client.gui.button.PackIconButton;
 import org.openysm.showcase.client.gui.PlayerModelScreen;
+import org.openysm.showcase.client.gui.ShowcaseAdminScreen;
+import org.openysm.showcase.client.gui.ShowcaseModeScreen;
 import org.openysm.showcase.config.ExtraPlayerRenderConfig;
 import org.openysm.showcase.publication.test.mixin.ModelMenuTooltipAccessor;
 import org.openysm.showcase.publication.LookProtocol;
@@ -25,10 +27,14 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.ConnectScreen;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.input.MouseButtonInfo;
+import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.chat.contents.TranslatableContents;
@@ -45,7 +51,10 @@ public final class ScenarioClient implements ClientModInitializer {
     private static final List<String> STRESS_PUBLISHERS = List.of("Publisher", "LoadA", "LoadB", "LoadC");
     private static final List<UUID> STRESS_IDS = STRESS_PUBLISHERS.stream().map(UUIDUtil::createOfflinePlayerUUID).toList();
     private static final String TEXTURE = "surface";
+    private static final String LOOK_MENU = "gui.openysm_showcase.showcase.";
+    private static final String ADMIN_BUTTON = LOOK_MENU + "admin.title";
     private static final UUID PUBLISHER = UUIDUtil.createOfflinePlayerUUID("Publisher");
+    private static final UUID VIEWER_A = UUIDUtil.createOfflinePlayerUUID("ViewerA");
     private static final UUID VIEWER_B = UUIDUtil.createOfflinePlayerUUID("ViewerB");
     private static final java.util.concurrent.atomic.AtomicLong ADMIN_REQUESTS = new java.util.concurrent.atomic.AtomicLong();
     private String role;
@@ -56,6 +65,9 @@ public final class ScenarioClient implements ClientModInitializer {
     private int forwardTicks;
     private boolean forwardConsumed;
     private ServerData reconnectTarget;
+    private ClientPacketListener lastConnection;
+    private int connections;
+    private PlayerModelScreen adminHome;
 
     @Override
     public void onInitializeClient() {
@@ -74,12 +86,18 @@ public final class ScenarioClient implements ClientModInitializer {
         }
         // The harness waits for the server to release the old slot before requesting a connection.
         if (reconnectTarget != null && client.level == null && client.getConnection() == null
-                && Signals.has("settings-reconnect-" + role)) {
+                && Signals.read("settings-reconnect-" + role).equals(lastAction)) {
             var server = reconnectTarget;
             reconnectTarget = null;
             ConnectScreen.startConnecting(new TitleScreen(), client, ServerAddress.parseString(server.ip), server, false, null);
         }
-        if (client.player == null || client.level == null || WireTap.policy == null) return;
+        var policy = ShowcaseClient.policy();
+        var connection = client.getConnection();
+        if (client.player == null || client.level == null || connection == null || policy == null) return;
+        if (lastConnection != connection) {
+            lastConnection = connection;
+            connections++;
+        }
         String action = Signals.read("action-" + role);
         if (!action.isEmpty() && !action.equals(lastAction)) {
             apply(action.split(" "));
@@ -93,10 +111,12 @@ public final class ScenarioClient implements ClientModInitializer {
         var publisherInLevel = client.level.getPlayerByUUID(PUBLISHER);
         var publisherCapability = publisherInLevel == null ? null : PlayerCapability.get(publisherInLevel).orElse(null);
         var selfCapability = PlayerCapability.get(client.player).orElse(null);
+        var viewerA = ShowcaseClient.appearance(VIEWER_A);
+        var viewerAInLevel = client.level.getPlayerByUUID(VIEWER_A);
+        var viewerACapability = viewerAInLevel == null ? null : PlayerCapability.get(viewerAInLevel).orElse(null);
         var viewerB = ShowcaseClient.appearance(VIEWER_B);
         var imported = ClientModelManager.hasLocalShowcaseSource(IMPORTED_MODEL)
                 ? ClientModelManager.getModelContext(IMPORTED_MODEL).orElse(null) : null;
-        var policy = WireTap.policy;
         var manager = WireTap.manager;
         var acceptedManager = ShowcaseClient.manager();
         var failure = WireTap.failure;
@@ -106,17 +126,30 @@ public final class ScenarioClient implements ClientModInitializer {
         String modelMenu = "closed";
         long rootCards = 0;
         boolean syntheticLocalFolder = false;
+        long settingsCards = 0;
+        boolean adminEntry = false;
         if (screen instanceof PlayerModelScreen modelScreen) {
             boolean allPresent = hasModelMenuButton(modelScreen, "gui.openysm_showcase.all_models");
             boolean authPresent = hasModelMenuButton(modelScreen, "gui.openysm_showcase.auth_models");
             modelMenu = allPresent ? (authPresent ? "with-auth" : "without-auth") : "loading";
             rootCards = modelScreen.children().stream().filter(widget -> widget instanceof ModelButton button
                     && (button.targetModelId().equals(MODEL) || button.targetModelId().equals(MODEL_PATH))).count();
+            settingsCards = modelScreen.children().stream().filter(widget -> widget instanceof ModelButton button
+                    && button.targetModelId().equals(SETTINGS_MODEL)).count();
+            var manage = modelWidget(modelScreen, ADMIN_BUTTON).orElse(null);
+            adminEntry = manage != null && (manage.visible || manage.active);
             syntheticLocalFolder = modelScreen.children().stream().anyMatch(widget -> widget instanceof PackIconButton pack
                     && pack.packPath().equals("local/"));
         }
         var state = new StringBuilder()
                 .append("ready=1\n")
+                .append("connections=").append(connections).append('\n')
+                .append("serverAddress=").append(client.getCurrentServer() == null ? "" : client.getCurrentServer().ip).append('\n')
+                .append("adminEntry=").append(adminEntry).append('\n')
+                .append("adminScreen=").append(screen instanceof ShowcaseAdminScreen).append('\n')
+                .append("sameAdminHome=").append(adminHome != null && screen == adminHome).append('\n')
+                .append("publicConfirm=").append(screen instanceof ConfirmScreen && hasLabel(screen.getTitle().getContents(),
+                        LOOK_MENU + "public.confirm")).append('\n')
                 .append("modelMenu=").append(modelMenu).append('\n')
                 .append("modelRootCards=").append(rootCards).append('\n')
                 .append("directoryCardReady=").append(ClientModelManager.isServerDirectoryModel(MODEL_PATH)
@@ -136,6 +169,7 @@ public final class ScenarioClient implements ClientModInitializer {
                         .getTextures().getKeys().isEmpty()).append('\n')
                 .append("clientMode=").append(ShowcaseClient.mode()).append('\n')
                 .append("settingsSource=").append(ClientModelManager.hasLocalShowcaseSource(SETTINGS_MODEL)).append('\n')
+                .append("settingsCards=").append(settingsCards).append('\n')
                 .append("settingsTexture=").append(selfCapability != null && selfCapability.isModelReady()
                         && SETTINGS_MODEL.equals(selfCapability.getModelId()) ? selfCapability.getCurrentTextureName() : "").append('\n')
                 .append("clientStatus=").append(ShowcaseClient.status()).append('\n')
@@ -164,6 +198,7 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("pullsGlobal=").append(policy.limits().pullsGlobal()).append('\n')
                 .append("defaultModel=").append(policy.defaultModel()).append('\n')
                 .append("defaultTexture=").append(policy.defaultTexture()).append('\n')
+                .append("publicSelects=").append(WireTap.PUBLIC_SELECTS.get()).append('\n')
                 .append("offers=").append(WireTap.OFFERS.get()).append('\n')
                 .append("up=").append(WireTap.UP_BYTES.get()).append('\n')
                 .append("pulls=").append(WireTap.PULLS.get()).append('\n')
@@ -201,8 +236,13 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("parityHeight=").append(remote == null ? 0 : remote.getModelData().getModelProperties().getHeightScale()).append('\n');
         appendAttachments(state, client, remote);
         state.append("publisherAssembly=").append(remote != null).append('\n')
+                .append("viewerARenderedTexture=").append(viewerACapability != null && viewerACapability.isModelReady()
+                        && viewerACapability.hasTransientModel() && viewerA != null
+                        && viewerACapability.getModelId().equals("showcase:" + viewerA.sha256())
+                        ? viewerACapability.getCurrentTextureName() : "").append('\n')
                 .append("viewerBAssembly=").append(ShowcaseClient.remoteAssembly(VIEWER_B) != null).append('\n');
         appendAppearance(state, "publisher", publisher);
+        appendAppearance(state, "viewerA", viewerA);
         appendAppearance(state, "viewerB", viewerB);
         if (stress) appendStress(state, client);
         String nextState = state.toString();
@@ -247,13 +287,33 @@ public final class ScenarioClient implements ClientModInitializer {
     }
 
     private static boolean hasModelMenuButton(PlayerModelScreen screen, String key) {
-        for (var widget : screen.children()) {
-            if (!(widget instanceof ModelMenuTooltipAccessor accessor) || accessor.showcase$getTooltip() == null) continue;
-            for (var line : accessor.showcase$getTooltip()) {
-                if (line.getContents() instanceof TranslatableContents content && content.getKey().equals(key)) return true;
-            }
+        return modelWidget(screen, key).isPresent();
+    }
+
+    private static java.util.Optional<AbstractWidget> modelWidget(Screen screen, String key) {
+        return screen.children().stream().filter(AbstractWidget.class::isInstance).map(AbstractWidget.class::cast)
+                .filter(widget -> hasLabel(widget.getMessage().getContents(), key)
+                        || widget instanceof ModelMenuTooltipAccessor accessor && accessor.showcase$getTooltip() != null
+                        && accessor.showcase$getTooltip().stream().anyMatch(line -> hasLabel(line.getContents(), key)))
+                .findFirst();
+    }
+
+    private static boolean hasLabel(net.minecraft.network.chat.ComponentContents contents, String key) {
+        return contents instanceof TranslatableContents text && key.equals(text.getKey());
+    }
+
+    private static void click(Screen screen, String key) {
+        click(screen, modelWidget(screen, key).orElseThrow(() -> new IllegalStateException("Missing widget " + key)));
+    }
+
+    private static void click(Screen screen, AbstractWidget widget) {
+        if (!widget.visible || !widget.active || widget.getX() < 0 || widget.getY() < 0
+                || widget.getX() + widget.getWidth() > screen.width || widget.getY() + widget.getHeight() > screen.height) {
+            throw new IllegalStateException("Widget unavailable in the viewport: " + widget.getMessage().getString());
         }
-        return false;
+        var event = new MouseButtonEvent(widget.getX() + widget.getWidth() / 2.0,
+                widget.getY() + widget.getHeight() / 2.0, new MouseButtonInfo(0, 0));
+        if (!screen.mouseClicked(event, false)) throw new IllegalStateException("Screen did not consume widget click");
     }
 
     private static void appendAppearance(StringBuilder b, String prefix, LookProtocol.Appearance appearance) {
@@ -307,20 +367,49 @@ public final class ScenarioClient implements ClientModInitializer {
                         form, option, form.getLabels().getValueAt(option));
             }
             case "model-menu" -> Minecraft.getInstance().gui.setScreen(new PlayerModelScreen());
+            case "admin-open" -> {
+                var client = Minecraft.getInstance();
+                adminHome = (PlayerModelScreen) client.gui.screen();
+                adminHome.resize(240, 160);
+                click(adminHome, ADMIN_BUTTON);
+                if (!(client.gui.screen() instanceof ShowcaseAdminScreen)) {
+                    throw new IllegalStateException("YSM home did not open server management directly");
+                }
+            }
+            case "admin-close" -> ((ShowcaseAdminScreen) Minecraft.getInstance().gui.screen()).onClose();
+            case "look-menu" -> {
+                var client = Minecraft.getInstance();
+                client.gui.setScreen(new PlayerModelScreen());
+                click(client.gui.screen(), LOOK_MENU + "title");
+                if (!(client.gui.screen() instanceof ShowcaseModeScreen)) {
+                    throw new IllegalStateException("YSM home did not open the appearance modes");
+                }
+            }
+            case "look-mode" -> click((ShowcaseModeScreen) Minecraft.getInstance().gui.screen(), LOOK_MENU + "mode." + input[1]);
+            case "look-confirm" -> click((ConfirmScreen) Minecraft.getInstance().gui.screen(), LOOK_MENU + "mode.public");
+            case "menu-close" -> Minecraft.getInstance().gui.setScreen(null);
             case "settings-disclaimer" -> HudFixture.acknowledgeDisclaimer(Minecraft.getInstance());
             case "settings-edit" -> HudFixture.editSettings(Minecraft.getInstance(), input[1]);
             case "settings-read" -> HudFixture.checkSettings(Minecraft.getInstance());
             case "settings-select" -> ShowcaseClient.select(SETTINGS_MODEL, "");
-            case "settings-texture" -> ShowcaseClient.texture(SETTINGS_MODEL, input[1]);
+            case "settings-texture" -> {
+                ShowcaseClient.texture(SETTINGS_MODEL, input[1]);
+                if (input.length > 2 && input[2].equals("public")) ShowcaseClient.sendAction("", 0);
+            }
             case "settings-rejoin" -> {
-                reconnectTarget = Minecraft.getInstance().getCurrentServer();
-                if (reconnectTarget == null) throw new IllegalStateException("Missing fixture server address on rejoin");
+                var server = Minecraft.getInstance().getCurrentServer();
+                if (server == null) throw new IllegalStateException("Missing fixture server address on rejoin");
+                reconnectTarget = input.length > 2 ? new ServerData(server.name, input[2], server.type()) : server;
             }
             case "hud-edit" -> HudFixture.edit(Minecraft.getInstance(), input[1].equals("save"));
             case "hud-read" -> Signals.write("hud-" + role, ExtraPlayerRenderConfig.read().toString());
-            case "pick-local", "pick-directory" -> {
+            case "pick-settings", "pick-local", "pick-directory" -> {
                 var screen = (PlayerModelScreen) Minecraft.getInstance().gui.screen();
-                String key = "pick-local".equals(input[0]) ? MODEL : MODEL_PATH;
+                String key = switch (input[0]) {
+                    case "pick-settings" -> SETTINGS_MODEL;
+                    case "pick-local" -> MODEL;
+                    default -> MODEL_PATH;
+                };
                 for (var widget : screen.children()) {
                     if (widget instanceof ModelButton button && key.equals(button.targetModelId())) {
                         button.onPress(new MouseButtonEvent(button.getX() + 1, button.getY() + 1, new MouseButtonInfo(0, 0)));

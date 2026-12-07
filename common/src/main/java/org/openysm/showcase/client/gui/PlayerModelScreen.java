@@ -34,6 +34,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
@@ -56,6 +57,10 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
 
     private static final String TAG_SEARCH_PREFIX = "#";
 
+    private static final int SEARCH_WIDTH = 140;
+    private static final int MANAGE_WIDTH = 68;
+    private static final int MANAGE_GAP = 4;
+
     private final HashSet<String> hiddenModels;
 
     private final Map<String, ModelPackData> modelPackMap = Maps.newHashMap();
@@ -77,6 +82,8 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
     private int maxPage;
 
     private EditBox searchBox;
+
+    private FlatColorButton manageButton;
 
     private SearchSuggestions suggestions;
 
@@ -340,19 +347,26 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
             resetCurrentPage();
         }
         this.guiLeft = (this.width - 420) / 2;
-        this.guiTop = (this.height - 235) / 2;
+        this.guiTop = Math.max(0, (this.height - 235) / 2);
         String value = StringPool.EMPTY;
         boolean zIsFocused = false;
         if (this.searchBox != null) {
             value = this.searchBox.getValue();
             zIsFocused = this.searchBox.isFocused();
         }
-        this.searchBox = new EditBox(Minecraft.getInstance().font, this.guiLeft + 144, this.guiTop + 6, 140, 16, Component.literal("YSM Search Box"));
+        this.searchBox = new EditBox(Minecraft.getInstance().font, this.guiLeft + 144, this.guiTop + 6, SEARCH_WIDTH, 16, Component.literal("YSM Search Box"));
         this.searchBox.setValue(value);
         this.searchBox.setTextColor(0xFFF3EEE0);
         this.searchBox.moveCursorToEnd(false);
         addWidget(this.searchBox);
         if (zIsFocused) setFocused(this.searchBox);
+        Component manageTitle = ShowcaseModeScreen.text("admin.title");
+        this.manageButton = addRenderableWidget(new FlatColorButton(
+                this.searchBox.getRight() - MANAGE_WIDTH, this.guiTop + 5, MANAGE_WIDTH, 18, manageTitle, button -> {
+                    if (ShowcaseModeScreen.canManage()) minecraft.gui.setScreen(new ShowcaseAdminScreen(this));
+                }));
+        this.manageButton.setTooltip(Tooltip.create(manageTitle));
+        updateManageButton();
         this.suggestions = new SearchSuggestions(this.font, this.searchBox, this.modelPackMap, this.suggestions);
         this.suggestions.refresh();
         addRenderableWidget(new IconButton(this.guiLeft + 5, this.guiTop + 5, 20, 20, 80, 16, button -> {
@@ -476,6 +490,24 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
     }
 
     @Override
+    public void tick() {
+        updateManageButton();
+    }
+
+    private void updateManageButton() {
+        boolean permitted = ShowcaseModeScreen.canManage();
+        this.manageButton.visible = permitted;
+        this.manageButton.active = permitted;
+        if (!permitted && getFocused() == this.manageButton) setFocused(null);
+
+        int searchWidth = permitted ? SEARCH_WIDTH - MANAGE_WIDTH - MANAGE_GAP : SEARCH_WIDTH;
+        if (this.searchBox.getWidth() != searchWidth) {
+            this.searchBox.setWidth(searchWidth);
+            this.searchBox.setCursorPosition(this.searchBox.getCursorPosition());
+        }
+    }
+
+    @Override
     public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
         guiGraphics.fill(this.guiLeft, this.guiTop, this.guiLeft + 135, this.guiTop + 235, -14540254);
         guiGraphics.fill(this.guiLeft + 138, this.guiTop, this.guiLeft + 420, this.guiTop + 235, -14540254);
@@ -484,7 +516,11 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
         renderModelPreview(guiGraphics, mouseX, mouseY, partialTick);
         renderPublicationStatus(guiGraphics);
         if (this.searchBox.getValue().isEmpty() && !this.searchBox.isFocused()) {
-            guiGraphics.text(this.font, Component.translatable("gui.openysm_showcase.search").withStyle(ChatFormatting.ITALIC), this.guiLeft + 148, this.guiTop + 10, 0xFF777777);
+            int x = this.searchBox.getX() + 4;
+            int y = this.searchBox.getY() + 4;
+            guiGraphics.enableScissor(x, this.searchBox.getY(), this.searchBox.getRight() - 4, this.searchBox.getBottom());
+            guiGraphics.text(this.font, Component.translatable("gui.openysm_showcase.search").withStyle(ChatFormatting.ITALIC), x, y, 0xFF777777);
+            guiGraphics.disableScissor();
         }
         String page = String.format("%d/%d", getCurrentPage() + 1, maxPage + 1);
         guiGraphics.centeredText(this.font, page, this.guiLeft + 138 + 141, this.guiTop + 219, 0xFFF3EEE0);
