@@ -13,7 +13,9 @@ public final class WireTap {
     static final AtomicLong DOWN_BYTES = new AtomicLong();
     static final AtomicLong FIRST_BODY_MILLIS = new AtomicLong();
     static final AtomicLong LAST_BODY_MILLIS = new AtomicLong();
+    static final AtomicLong HELLOS = new AtomicLong();
     static final AtomicInteger OFFERS = new AtomicInteger();
+    private static final boolean DELAY_HELLO = Boolean.getBoolean("showcase.test.delayHello");
     public static final AtomicInteger PACK_CALLS = new AtomicInteger();
     static final AtomicInteger PUBLIC_SELECTS = new AtomicInteger();
     static final AtomicInteger PULLS = new AtomicInteger();
@@ -106,6 +108,11 @@ public final class WireTap {
     }
 
     private WireTap() {}
+
+    public static boolean withholdHello() {
+        HELLOS.incrementAndGet();
+        return DELAY_HELLO && !Signals.has("release-appearance-handshake");
+    }
 
     public static void outgoing(LookProtocol.Request message) {
         switch (message) {

@@ -1,5 +1,6 @@
 package org.openysm.showcase.publication.client;
 
+import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.client.ClientModelCatalog;
 import org.openysm.showcase.client.ClientModelManager;
 import org.openysm.showcase.client.ClientOnlyMode;
@@ -37,6 +38,9 @@ public final class ShowcaseClient {
     private static final int ASSEMBLY_GRACE = 100;
     private static final int SELECT_RETRY_TICKS = 30;
     private static final int SELECT_ATTEMPTS = 5;
+    private static final int HELLO_FAST_ATTEMPTS = 4;
+    private static final int HELLO_FAST_INTERVAL = 40;
+    private static final int HELLO_RETRY_INTERVAL = 160;
     private static final int RESTORE_CATALOG_TICKS = 40;
     private static final int TEXTURE_ACK_TICKS = 60;
     private static final ShowcaseClientTransfers TRANSFERS = new ShowcaseClientTransfers();
@@ -156,7 +160,16 @@ public final class ShowcaseClient {
         if (current == null) return "unavailable";
         String selection = selectionStatus(current);
         if (!selection.isEmpty()) return selection;
-        return current.policy == null ? "unavailable" : current.pullStatus;
+        return current.policy == null ? connectionStatus() : current.pullStatus;
+    }
+
+    /** An advertised Fabric channel can take longer to become usable than Minecraft login. */
+    public static String connectionStatus() {
+        Session session = current;
+        if (session == null || !session.remote || !session.live()) return "unavailable";
+        if (session.policy != null) return "";
+        if (!ClientPlayNetworking.canSend(ToServer.TYPE)) return "appearance_channel_missing";
+        return session.helloAttempts < HELLO_FAST_ATTEMPTS ? "appearance_handshake" : "appearance_no_reply";
     }
 
     /** The model picker reports only the owner's selection, never another player's download. */
@@ -472,10 +485,12 @@ public final class ShowcaseClient {
         }
 
         private void hello() {
-            if (remote && policy == null && helloAttempts < 4 && clock >= nextHello && send(new Hello())) {
-                helloAttempts++;
-                nextHello = clock + 40;
+            if (!remote || policy != null || clock < nextHello || !send(new Hello())) return;
+            helloAttempts++;
+            if (helloAttempts == HELLO_FAST_ATTEMPTS + 1) {
+                OpenYsmShowcase.LOGGER.warn("[Showcase] No policy received on appearance_v{} yet. Retrying at a lower rate.", VERSION);
             }
+            nextHello = clock + (helloAttempts < HELLO_FAST_ATTEMPTS ? HELLO_FAST_INTERVAL : HELLO_RETRY_INTERVAL);
         }
 
         private void setMode(Mode next) {
@@ -807,7 +822,7 @@ public final class ShowcaseClient {
                     } else if (result.intent() == intent) {
                         if (result.status().equals("directory_denied") || result.status().equals("switch_denied")
                                 || result.status().equals("rate_limited") || result.status().equals("appearance_save_failed")
-                                || result.status().equals("restore_unavailable")
+                                || result.status().equals("restore_unavailable") || result.status().equals("server_codec_unavailable")
                                 || result.status().equals("size_limit")) {
                             if (resumeChoice != null && own != null && own.intent() == intent && own.kind() == Kind.DEFAULT) {
                                 // A pending local source was only a preview until the server accepted restoration.

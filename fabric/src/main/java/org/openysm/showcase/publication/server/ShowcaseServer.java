@@ -308,12 +308,14 @@ public final class ShowcaseServer {
         }
         peer.saved = snapshot;
         peer.restoring = true;
-        transfers.restoreSaved(saved, content -> {
+        transfers.restoreSaved(saved, restored -> {
             if (!connected(peer) || !peer.restoring || peer.intent != request.intent()) return;
             peer.restoring = false;
-            if (content == null || snapshot != files.saved.snapshot(peer.id)) failRestore(peer, "restore_unavailable");
+            if (snapshot != files.saved.snapshot(peer.id)) failRestore(peer, "restore_unavailable");
+            else if (restored.content() == null) failRestore(peer, restored.failureStatus("restore_unavailable"));
             else if (!canChoose(peer)) failRestore(peer, "switch_denied");
             else {
+                var content = restored.content();
                 content.references++;
                 applyPublication(peer, saved.model(), saved.texture(), content);
             }

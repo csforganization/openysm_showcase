@@ -28,7 +28,7 @@ GAMETEST = "4.0.23+4a7fa0819e"
 MINIMUM_FABRIC = ("0.19.3", "0.154.0+26.2", "4.0.21+4a7fa0819e")
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.17+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.18+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -295,6 +295,8 @@ def main():
     parser.add_argument("--xvfb", default=shutil.which("Xvfb") or str(probe / "test-display/root/usr/bin/Xvfb"))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--bind-smoke", action="store_true", help="Only verify three real client joins and TCP isolation.")
+    mode.add_argument("--appearance-handshake", choices=("late-policy", "older-server"),
+                      help="Verify automatic retry on a late policy or the message for an older appearance channel.")
     mode.add_argument("--old-peer", type=Path, help="Run ViewerA with the historical .2 JAR and verify isolation.")
     mode.add_argument("--coinstall", type=Path, help="Require Fabric Loader to reject the supplied old JAR beside the standalone JAR.")
     mode.add_argument("--actions", action="store_true", help="Verify model playback, home permissions and reconnect appearance.")
@@ -321,6 +323,8 @@ def main():
     parser.add_argument("--evidence-dir", type=Path, help="Save the scenario, GameTest XML and I/O counters outside the temporary instance.")
     parser.add_argument("--keep-work", action="store_true", help="Retain the isolated instance and full logs for debugging.")
     args = parser.parse_args()
+    if args.appearance_handshake == "older-server" and not args.server_mod:
+        parser.error("--appearance-handshake older-server requires --server-mod with an older protocol")
     if args.action_source and (not args.actions or args.action_source.suffix.lower() != ".mxc"):
         parser.error("--action-source requires --actions and an MXC file")
     if args.picker_refresh and not args.experience:
@@ -577,7 +581,12 @@ def run(args, work):
 
         def boot_client(role, suffix=""):
             directory = client_dirs[role]
-            return start(stack, [*java_for(directory, signals, port), "-Xms256m", "-Xmx1536m",
+            handshake_options = []
+            if args.appearance_handshake:
+                handshake_options.append("-Dshowcase.test.handshake=true")
+                if args.appearance_handshake == "late-policy" and role == "ViewerA":
+                    handshake_options.append("-Dshowcase.test.delayHello=true")
+            return start(stack, [*java_for(directory, signals, port), *handshake_options, "-Xms256m", "-Xmx1536m",
                                  f"-Dorg.lwjgl.librarypath={natives}",
                                  f"-Dshowcase.test.role={role}", f"-Dshowcase.test.model={imported_id}",
                                  f"-Dshowcase.test.verifyBindings={str(args.bind_smoke).lower()}",
@@ -615,6 +624,25 @@ def run(args, work):
                 wait_for(f"test-world setup {action}",
                          lambda: acknowledgement.is_file() and acknowledgement.read_text() == action,
                          watch, args.timeout)
+        elif args.appearance_handshake:
+            def handshake(role):
+                report = signals / f"handshake-{role}"
+                return report.read_text().split() if report.is_file() else []
+
+            if args.appearance_handshake == "older-server":
+                wait_for("missing channel status with no Hello and Public disabled", lambda: all(
+                    handshake(role) == ["appearance_channel_missing", "0", "false", "1"] for role in roles), watch, args.timeout)
+                message = "Older appearance channel identified. The Public button stayed disabled and no Hello was sent."
+            else:
+                wait_for("healthy control connection and pending delayed player", lambda:
+                         handshake("Publisher")[:1] == ["ready"]
+                         and handshake("ViewerA") == ["appearance_no_reply", "4", "false", "1"], watch, args.timeout)
+                marker(signals, "release-appearance-handshake")
+                wait_for("retry receives the policy and enables Public in the existing connection", lambda:
+                         handshake("ViewerA") == ["ready", "5", "true", "1"], watch, args.timeout)
+                message = "After four unanswered attempts, the fifth Hello enabled the Public button on the same connection."
+            (work / "scenario.txt").write_text(message + "\n", encoding="utf-8")
+            print(message, flush=True)
         elif args.old_peer:
             run_old_peer_scenario(args, work, signals, watch, marker, wait_for)
         elif args.actions:

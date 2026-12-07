@@ -121,13 +121,25 @@ public final class ScenarioClient implements ClientModInitializer {
         }
         var policy = ShowcaseClient.policy();
         var connection = client.getConnection();
-        if (client.player == null || client.level == null || connection == null || policy == null) return;
+        if (client.player == null || client.level == null || connection == null) return;
         if (lastConnection != connection) {
             lastConnection = connection;
             connections++;
             pendingRestoreTicks = pendingSourceTicks = 0;
             pendingSourceTexture = pendingSourcePhase = firstPendingModel = "";
         }
+        if (System.getProperty("showcase.test.handshake") != null) {
+            if (!(client.gui.screen() instanceof ShowcaseModeScreen)) client.gui.setScreen(new ShowcaseModeScreen(null));
+            var button = client.gui.screen().children().stream().filter(AbstractWidget.class::isInstance)
+                    .map(AbstractWidget.class::cast)
+                    .filter(widget -> hasLabel(widget.getMessage().getContents(), LOOK_MENU + "mode.public"))
+                    .findFirst().orElseThrow();
+            String status = ShowcaseClient.connectionStatus();
+            String result = (status.isEmpty() ? "ready" : status) + " " + WireTap.HELLOS.get()
+                    + " " + button.active + " " + connections;
+            if (!result.equals(Signals.read("handshake-" + role))) Signals.write("handshake-" + role, result);
+        }
+        if (policy == null) return;
         if (client.player != lastPlayer) {
             lastPlayer = client.player;
             playerInstances++;

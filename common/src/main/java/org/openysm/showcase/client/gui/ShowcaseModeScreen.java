@@ -24,7 +24,7 @@ public final class ShowcaseModeScreen extends Screen {
     private int panelWidth;
     private int statusY;
     private int footerY;
-    private boolean publicAvailable;
+    private String connectionStatus;
 
     public ShowcaseModeScreen(Screen parent) {
         super(text("title"));
@@ -58,10 +58,10 @@ public final class ShowcaseModeScreen extends Screen {
         int left = (width - panelWidth) / 2;
         int rowHeight = Math.clamp((height - 88) / 4, 12, 20);
         int y = 36;
-        publicAvailable = ShowcaseClient.available();
+        connectionStatus = ShowcaseClient.connectionStatus();
         for (Mode mode : Mode.values()) {
             Button button = addRenderableWidget(Button.builder(text(modeKey(mode)), ignored -> select(mode))
-                    .bounds(left, y, panelWidth, rowHeight).tooltip(modeTooltip(mode, publicAvailable)).build());
+                    .bounds(left, y, panelWidth, rowHeight).tooltip(modeTooltip(mode, connectionStatus)).build());
             modeButtons.put(mode, button);
             y += rowHeight + 4;
         }
@@ -80,19 +80,20 @@ public final class ShowcaseModeScreen extends Screen {
 
     private void updateControls() {
         Mode current = ShowcaseClient.mode();
-        boolean available = ShowcaseClient.available();
+        String nextStatus = ShowcaseClient.connectionStatus();
         for (var entry : modeButtons.entrySet()) {
             Mode mode = entry.getKey();
             Button button = entry.getValue();
             boolean canStayLocal = mode == Mode.LOCAL && ShowcaseClient.isRestoringAppearance();
-            button.active = (mode != current || canStayLocal) && (mode != Mode.PUBLIC || available);
-            if (mode == Mode.PUBLIC && publicAvailable != available) button.setTooltip(modeTooltip(mode, available));
+            button.active = (mode != current || canStayLocal) && (mode != Mode.PUBLIC || nextStatus.isEmpty());
+            if (mode == Mode.PUBLIC && !connectionStatus.equals(nextStatus)) button.setTooltip(modeTooltip(mode, nextStatus));
         }
-        publicAvailable = available;
+        connectionStatus = nextStatus;
     }
 
-    private static Tooltip modeTooltip(Mode mode, boolean available) {
-        return Tooltip.create(mode == Mode.PUBLIC && !available ? text("status.unavailable") : text(modeKey(mode) + ".description"));
+    private static Tooltip modeTooltip(Mode mode, String connectionStatus) {
+        return Tooltip.create(mode == Mode.PUBLIC && !connectionStatus.isEmpty()
+                ? status(connectionStatus) : text(modeKey(mode) + ".description"));
     }
 
     private void select(Mode mode) {
@@ -120,14 +121,11 @@ public final class ShowcaseModeScreen extends Screen {
         int bottom = footerY - 4;
         Policy policy = ShowcaseClient.policy();
         String currentStatus = ShowcaseClient.status();
-        if (currentStatus != null && !currentStatus.isBlank()
-                && !"unavailable".equals(currentStatus)) {
+        if (currentStatus != null && !currentStatus.isBlank()) {
             y = drawBody(graphics, status(currentStatus), left, y, bottom);
         }
-        if (ShowcaseClient.available() && policy != null) {
+        if (policy != null) {
             drawBody(graphics, text("mode.server_default", policy.defaultModel(), policy.defaultTexture()), left, y, bottom);
-        } else {
-            drawBody(graphics, text("status.unavailable"), left, y, bottom);
         }
         super.extractRenderState(graphics, mouseX, mouseY, partialTick);
     }

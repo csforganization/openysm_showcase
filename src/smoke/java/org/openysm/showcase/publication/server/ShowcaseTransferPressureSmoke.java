@@ -624,10 +624,12 @@ public final class ShowcaseTransferPressureSmoke {
             Files.write(secondIndex, entry);
             reopen();
             check(files.saved.complete() && record.equals(files.saved.get(second)), "second owner's record is readable again");
-            var restored = new java.util.concurrent.CompletableFuture<ShowcaseTransfers.Content>();
+            var restored = new java.util.concurrent.CompletableFuture<ShowcaseTransfers.SavedRestore>();
             transfers.restoreSaved(record, restored::complete);
             await(restored::isDone);
-            check(restored.get() != null && restored.get().descriptor.equals(body.descriptor()), "retained body validates on recovery");
+            var result = restored.get();
+            check(!result.codecUnavailable() && result.content() != null && result.content().descriptor.equals(body.descriptor()),
+                    "retained body validates on recovery");
             check(files.saved.remove(second), "second owner withdraws");
             transfers.retireSaved(record);
             await(() -> files.reservedBytes() == 0);

@@ -16,10 +16,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(Connection.class)
 abstract class ConnectionMixin {
-    @Inject(method = "sendPacket", at = @At("HEAD"))
+    @Inject(method = "sendPacket", at = @At("HEAD"), cancellable = true)
     private void showcase$sent(Packet<?> packet, ChannelFutureListener listener, boolean flush, CallbackInfo ci) {
         if (packet instanceof ServerboundCustomPayloadPacket custom && custom.payload() instanceof LookProtocol.ToServer look) {
-            WireTap.outgoing(look.message());
+            if (look.message() instanceof LookProtocol.Hello && WireTap.withholdHello()) ci.cancel();
+            else WireTap.outgoing(look.message());
         }
     }
 

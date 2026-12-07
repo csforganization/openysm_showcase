@@ -83,6 +83,7 @@ final class ShowcaseClientTransfers {
     private long pullId;
     private long nextPullAttempt;
     private boolean reportedPullFailure;
+    private boolean reportedCodecFailure;
     private volatile EncryptedLookCache encryptedCache;
     private long nextCachePrune;
     private static final int MAX_OBSERVED_OWNERS = 4096;
@@ -221,7 +222,12 @@ final class ShowcaseClientTransfers {
             Outcome<Packed> done = transfer.packJob.outcome;
             transfer.packJob = null;
             if (done.failure() != null || done.value() == null) {
-                if (done.failure() != null) LOGGER.debug("Showcase packaging failed", done.failure());
+                if (done.failure() instanceof LookPackage.CodecUnavailable && !reportedCodecFailure) {
+                    reportedCodecFailure = true;
+                    LOGGER.warn("Showcase could not load the client Zstandard runtime", done.failure());
+                } else if (done.failure() != null) {
+                    LOGGER.debug("Showcase packaging failed", done.failure());
+                }
                 stopUpload(transfer, packingFailureStatus(done.failure()));
                 return;
             }
@@ -252,6 +258,7 @@ final class ShowcaseClientTransfers {
     }
 
     private static String packingFailureStatus(Throwable failure) {
+        if (failure instanceof LookPackage.CodecUnavailable) return "client_codec_unavailable";
         if (!(failure instanceof LookPackage.Rejected rejected)) return "pack_failed";
         return switch (rejected.problem()) {
             case AUDIO -> "pack_audio";
@@ -491,6 +498,9 @@ final class ShowcaseClientTransfers {
             raw = decode(pull, stream);
         } catch (CancelledPull ignored) {
             return null;
+        } catch (LookPackage.CodecUnavailable unavailable) {
+            // The committed body remains usable once the local codec is working again.
+            throw unavailable;
         } catch (IOException ex) {
             throw new BadCacheEntry(ex);
         }
@@ -556,6 +566,8 @@ final class ShowcaseClientTransfers {
                 raw = decode(pull, stream);
             } catch (CancelledPull ignored) {
                 return null;
+            } catch (LookPackage.CodecUnavailable unavailable) {
+                throw unavailable;
             } catch (IOException ex) {
                 throw new BadCacheEntry(ex);
             }
@@ -624,6 +636,7 @@ final class ShowcaseClientTransfers {
             }
             String status = switch (done.failure()) {
                 case BadCacheEntry ignored -> "pull_invalid";
+                case LookPackage.CodecUnavailable ignored -> "client_codec_unavailable";
                 case AssemblyFailure ignored -> "assembly_failed";
                 default -> "cache_unavailable";
             };

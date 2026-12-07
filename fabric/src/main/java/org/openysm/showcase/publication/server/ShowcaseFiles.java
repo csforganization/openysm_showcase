@@ -28,6 +28,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 import static org.openysm.showcase.publication.LookProtocol.CHUNK_BYTES;
@@ -41,6 +42,7 @@ final class ShowcaseFiles {
     private static final Pattern RUN_NAME = Pattern.compile("session-[0-9]+");
     private static final Pattern PACK_NAME = Pattern.compile("pack-[0-9a-f-]{36}\\.part");
     private static final Map<Path, RunState> RUNS = new ConcurrentHashMap<>();
+    private static final AtomicBoolean CODEC_ERROR_LOGGED = new AtomicBoolean();
 
     private enum RunState { ACTIVE, CLOSING }
     private static final String SCOPE_NAME = "server-scope";
@@ -257,10 +259,20 @@ final class ShowcaseFiles {
     }
 
     private static Validation invalidPackage(Exception failure) {
+        if (failure instanceof LookPackage.CodecUnavailable unavailable) {
+            logCodecUnavailable(unavailable);
+            return new Validation(null, "server_codec_unavailable");
+        }
         String detail = failure.getMessage();
         if (detail == null || !detail.startsWith("Look package: ")) detail = failure.getClass().getSimpleName();
         return new Validation(null, "invalid_package", detail.substring(0, Math.min(160, detail.length()))
                 .replace('\n', ' ').replace('\r', ' '));
+    }
+
+    static void logCodecUnavailable(LookPackage.CodecUnavailable failure) {
+        if (CODEC_ERROR_LOGGED.compareAndSet(false, true)) {
+            OpenYsmShowcase.LOGGER.error("[Showcase] The server could not load the Zstandard runtime for public appearances", failure);
+        }
     }
 
     private static Validation verifyDescriptor(LookPackage.Descriptor descriptor, Offer offer) {

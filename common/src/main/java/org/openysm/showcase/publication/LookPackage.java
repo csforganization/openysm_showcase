@@ -54,6 +54,21 @@ public final class LookPackage {
         public Problem problem() { return problem; }
     }
 
+    /** A codec/runtime failure is independent of the incoming model bytes. */
+    public static final class CodecUnavailable extends IOException {
+        @java.io.Serial
+        private static final long serialVersionUID = 1L;
+
+        private CodecUnavailable(Error cause) {
+            super("Look package: Zstandard unavailable", cause);
+        }
+    }
+
+    private static CodecUnavailable codecFailure(Error error) {
+        if (error instanceof LinkageError || error.getCause() instanceof LinkageError) return new CodecUnavailable(error);
+        throw error;
+    }
+
     static Rejected rejected(Problem problem, String reason) { return new Rejected(problem, reason); }
 
     /** Writes to the caller's target, which can contain a partial package if writing fails. */
@@ -75,8 +90,8 @@ public final class LookPackage {
                 compressed.closeWithoutClosingParentStream();
                 return descriptor(sha256, maxPacked - packed.remaining(), maxUnpacked - raw.remaining());
             }
-        } catch (LinkageError error) {
-            throw new IOException("Look package: Zstandard unavailable", error);
+        } catch (LinkageError | AssertionError error) {
+            throw codecFailure(error);
         }
     }
 
@@ -139,8 +154,8 @@ public final class LookPackage {
             if (compressed.read() != -1) throw invalid("unpacked size limit exceeded");
             if (packed.remaining() != 0) throw invalid("trailing packed frame");
             return new Decoded(model, maxUnpacked - raw.remaining());
-        } catch (LinkageError error) {
-            throw new IOException("Look package: Zstandard unavailable", error);
+        } catch (LinkageError | AssertionError error) {
+            throw codecFailure(error);
         }
     }
 

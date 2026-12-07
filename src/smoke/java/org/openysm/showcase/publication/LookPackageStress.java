@@ -1,5 +1,6 @@
 package org.openysm.showcase.publication;
 
+import com.github.luben.zstd.ZstdCompressCtx;
 import com.github.luben.zstd.ZstdOutputStreamNoFinalizer;
 import org.openysm.showcase.resource.pojo.RawYsmModel;
 import org.openysm.showcase.resource.pojo.RawYsmModel.*;
@@ -230,6 +231,29 @@ public final class LookPackageStress {
         byte[] trailing = frame(body, 20, true);
         reject(() -> LookPackage.validate(new ChunkedInput(trailing, 4093), trailing.length, body.length));
         reject(() -> LookPackage.validate(new ChunkedInput(trailing, 4093), trailing.length, body.length + 1));
+
+        byte[] exactWindow = Arrays.copyOf(body, 1 << 20);
+        byte[] single = singleSegmentFrame(exactWindow);
+        // Compare the raw stream so this case checks framing independently of the model schema.
+        try (var input = new LookPackageFrame.Input(new ChunkedInput(Arrays.copyOfRange(single, 8, single.length), 4093))) {
+            check(Arrays.equals(input.readAllBytes(), exactWindow), "single segment at the exact window cap decoded exactly");
+        }
+        byte[] widerByOne = Arrays.copyOf(body, exactWindow.length + 1);
+        byte[] singleWide = singleSegmentFrame(widerByOne);
+        reject(() -> new LookPackageFrame.Input(new ChunkedInput(Arrays.copyOfRange(singleWide, 8, singleWide.length), 4093)).close());
+    }
+
+    private static byte[] singleSegmentFrame(byte[] body) throws IOException {
+        try (var compressor = new ZstdCompressCtx().setWindowLog(22).setChecksum(true)) {
+            byte[] frame = compressor.compress(body);
+            check((frame[4] & 0x20) != 0, "one-shot encoder writes a single-segment header");
+            var bytes = new ByteArrayOutputStream(8 + frame.length);
+            var header = new DataOutputStream(bytes);
+            header.writeInt(0x59534d4c);
+            header.writeInt(LookPackage.VERSION);
+            bytes.write(frame);
+            return bytes.toByteArray();
+        }
     }
 
     private static byte[] frame(byte[] body, int window, boolean trailing) throws IOException {

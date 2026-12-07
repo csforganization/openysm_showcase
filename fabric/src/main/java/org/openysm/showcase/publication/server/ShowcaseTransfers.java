@@ -126,7 +126,7 @@ final class ShowcaseTransfers {
         peer.offerAllowed = false;
         peer.upload = pending;
         uploads.add(pending);
-        restoreSaved(saved, verified -> {
+        restoreSaved(saved, restored -> {
             pending.working = false;
             if (peer.upload != pending) {
                 retireUpload(pending);
@@ -143,10 +143,14 @@ final class ShowcaseTransfers {
             }
             enforceUploadPolicy(peer);
             if (peer.upload != pending) return;
+            if (restored.codecUnavailable()) {
+                stopUpload(peer, restored.failureStatus("unavailable"));
+                return;
+            }
             peer.upload = null;
             retireUpload(pending);
             peer.offerAllowed = true;
-            admitUpload(peer, offer, verified, resumed);
+            admitUpload(peer, offer, restored.content(), resumed);
         });
     }
 
@@ -360,12 +364,12 @@ final class ShowcaseTransfers {
         }
         var download = new Download(actor, null, saved, request, now);
         register(download);
-        restoreSaved(saved, content -> {
+        restoreSaved(saved, restored -> {
             if (actor.downloads.get(request.id()) != download) return;
             String failure = activeBlockReason(download, true);
             if (failure != null) finish(download, failure);
-            else if (content == null || !content.descriptor.equals(saved.body())) finish(download, "unavailable");
-            else startDownload(download, content);
+            else if (restored.content() == null) finish(download, restored.failureStatus("unavailable"));
+            else startDownload(download, restored.content());
         });
     }
 
@@ -621,43 +625,59 @@ final class ShowcaseTransfers {
         files.close();
     }
 
-    void restoreSaved(ShowcaseSavedLooks.Entry entry, Consumer<Content> completion) {
+    private enum SavedValidation { VALID, INVALID, CODEC_UNAVAILABLE }
+
+    record SavedRestore(Content content, boolean codecUnavailable) {
+        String failureStatus(String missingStatus) {
+            return codecUnavailable ? "server_codec_unavailable" : missingStatus;
+        }
+    }
+
+    void restoreSaved(ShowcaseSavedLooks.Entry entry, Consumer<SavedRestore> completion) {
         Path path = files.saved.packagePath(entry.blob());
         if (!files.usableSavedPath(path)) {
-            completion.accept(null);
+            completion.accept(new SavedRestore(null, false));
             return;
         }
         Content known = contents.get(entry.body().sha256());
         if (known != null && known.path.equals(path)) {
-            completeRestore(known.descriptor.equals(entry.body()) ? known : null, completion);
+            completeRestore(new SavedRestore(known.descriptor.equals(entry.body()) ? known : null, false), completion);
             return;
         }
         savedReads.merge(path, 1, Integer::sum);
         if (!files.readAsync(() -> {
-            boolean valid;
-            try {
-                valid = LookPackage.validate(path, entry.body().packedBytes(), entry.body().unpackedBytes()).equals(entry.body());
-            } catch (IOException | RuntimeException failure) {
-                valid = false;
-            }
-            boolean checked = valid;
+            SavedValidation checked = validateSaved(path, entry.body());
             files.complete(() -> completeValidation(path, entry, checked, completion));
-        })) completeValidation(path, entry, false, completion);
+        })) completeValidation(path, entry, SavedValidation.INVALID, completion);
     }
 
-    private void completeValidation(Path path, ShowcaseSavedLooks.Entry entry, boolean checked, Consumer<Content> completion) {
+    private static SavedValidation validateSaved(Path path, LookPackage.Descriptor body) {
+        try {
+            return LookPackage.validate(path, body.packedBytes(), body.unpackedBytes()).equals(body)
+                    ? SavedValidation.VALID : SavedValidation.INVALID;
+        } catch (LookPackage.CodecUnavailable unavailable) {
+            ShowcaseFiles.logCodecUnavailable(unavailable);
+            return SavedValidation.CODEC_UNAVAILABLE;
+        } catch (IOException | RuntimeException failure) {
+            return SavedValidation.INVALID;
+        }
+    }
+
+    private void completeValidation(Path path, ShowcaseSavedLooks.Entry entry, SavedValidation checked, Consumer<SavedRestore> completion) {
         savedReads.computeIfPresent(path, (ignored, readers) -> readers == 1 ? null : readers - 1);
         var body = entry.body();
-        Content content = checked && files.retained(path) && files.usableSavedPath(path)
+        Content content = checked == SavedValidation.VALID && files.retained(path) && files.usableSavedPath(path)
                 ? contents.computeIfAbsent(body.sha256(), ignored -> new Content(path, body)) : null;
-        completeRestore(content != null && content.descriptor.equals(body) ? content : null, completion);
+        completeRestore(new SavedRestore(content != null && content.descriptor.equals(body) ? content : null,
+                checked == SavedValidation.CODEC_UNAVAILABLE), completion);
         retireSaved(entry);
     }
 
-    private void completeRestore(Content content, Consumer<Content> completion) {
+    private void completeRestore(SavedRestore restored, Consumer<SavedRestore> completion) {
+        Content content = restored.content();
         if (content != null) content.references++;
         try {
-            completion.accept(content);
+            completion.accept(restored);
         } finally {
             if (content != null) release(content);
         }
@@ -834,16 +854,6 @@ final class ShowcaseTransfers {
         Content(Path path, LookPackage.Descriptor descriptor) {
             this.path = path;
             this.descriptor = descriptor;
-        }
-    }
-
-    private static final class SavedValidation {
-        final ShowcaseSavedLooks.Entry entry;
-        final List<Consumer<Content>> completions = new ArrayList<>();
-
-        SavedValidation(ShowcaseSavedLooks.Entry entry, Consumer<Content> completion) {
-            this.entry = entry;
-            completions.add(completion);
         }
     }
 
