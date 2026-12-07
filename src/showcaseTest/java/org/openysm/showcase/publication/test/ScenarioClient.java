@@ -9,6 +9,7 @@ import org.openysm.showcase.client.entity.GeoEntity;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.client.ClientModelCatalog;
 import org.openysm.showcase.client.ClientModelManager;
+import org.openysm.showcase.client.ClientOnlySelection;
 import org.openysm.showcase.client.gui.button.ModelButton;
 import org.openysm.showcase.client.gui.button.ModIconButton;
 import org.openysm.showcase.client.gui.button.PackIconButton;
@@ -66,6 +67,7 @@ public final class ScenarioClient implements ClientModInitializer {
     private static final String LOOK_MENU = "gui.openysm_showcase.showcase.";
     private static final String ADMIN_BUTTON = LOOK_MENU + "admin.title";
     private static final String LIMITS_TITLE = LOOK_MENU + "limits.title";
+    private static final String LIMITS_DEFAULT_MODE = LOOK_MENU + "limits.default_mode";
     private static final String LIMITS_SAVE = "gui.openysm_showcase.config.save";
     private static final List<String> LIMITS_FIELDS = List.of("size", "uploads_global", "upload_window",
             "pulls_client", "pulls_global");
@@ -170,6 +172,7 @@ public final class ScenarioClient implements ClientModInitializer {
                 ? ClientModelManager.getModelContext(IMPORTED_MODEL).orElse(null) : null;
         var manager = WireTap.manager;
         var acceptedManager = ShowcaseClient.manager();
+        var ownWire = WireTap.ownAppearance;
         var failure = WireTap.failure;
         var upload = WireTap.upload;
         var inspectionReply = WireTap.inspection;
@@ -201,10 +204,14 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("adminEntry=").append(adminEntry).append('\n')
                 .append("adminScreen=").append(screen instanceof ShowcaseAdminScreen).append('\n')
                 .append("sameAdminHome=").append(adminHome != null && screen == adminHome).append('\n')
-                .append("publicConfirm=").append(screen instanceof ConfirmScreen && hasLabel(screen.getTitle().getContents(),
-                        LOOK_MENU + "public.confirm")).append('\n')
+                .append("publicConfirm=").append(screen instanceof ConfirmScreen
+                        && (hasLabel(screen.getTitle().getContents(), LOOK_MENU + "public.confirm")
+                        || hasLabel(screen.getTitle().getContents(), LOOK_MENU + "public.upload_confirm"))).append('\n')
                 .append("modelMenu=").append(modelMenu).append('\n')
                 .append("modelRootCards=").append(rootCards).append('\n')
+                .append("defaultModeDirectoryCard=").append(screen instanceof PlayerModelScreen modelScreen
+                        && modelScreen.children().stream().anyMatch(widget -> widget instanceof ModelButton card
+                                && card.targetModelId().equals("directory-fixture"))).append('\n')
                 .append("refreshCard=").append(screen instanceof PlayerModelScreen modelScreen && modelScreen.children().stream()
                         .anyMatch(widget -> widget instanceof ModelButton button
                                 && button.targetModelId().equals(ClientModelCatalog.localKey("refresh-fixture")))).append('\n')
@@ -231,6 +238,13 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("importedModelReady=").append(imported != null && !imported.getAnimationBundle()
                         .getTextures().getKeys().isEmpty()).append('\n')
                 .append("clientMode=").append(ShowcaseClient.mode()).append('\n')
+                .append("selfWireMode=").append(ownWire == null ? "" : ownWire.mode()).append('\n')
+                .append("selfWireKind=").append(ownWire == null ? "" : ownWire.kind()).append('\n')
+                .append("protocolGeneration=").append(LookProtocol.VERSION).append('\n')
+                .append("retainedLocalChoice=").append(MODEL.equals(ClientOnlySelection.resolveLocalModelId(true))
+                        && TEXTURE.equals(ClientOnlySelection.getTextureId())).append('\n')
+                .append("selfTexture=").append(selfCapability != null && selfCapability.isModelReady()
+                        ? selfCapability.getCurrentTextureName() : "").append('\n')
                 .append("settingsSource=").append(ClientModelManager.hasLocalShowcaseSource(SETTINGS_MODEL)).append('\n')
                 .append("settingsCards=").append(settingsCards).append('\n')
                 .append("settingsTexture=").append(selfCapability != null && selfCapability.isModelReady()
@@ -261,6 +275,7 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("pullsGlobal=").append(limits.pullsGlobal()).append('\n')
                 .append("defaultModel=").append(policy.defaultModel()).append('\n')
                 .append("defaultTexture=").append(policy.defaultTexture()).append('\n')
+                .append("policyDefaultMode=").append(policy.defaultMode()).append('\n')
                 .append("publicSelects=").append(WireTap.PUBLIC_SELECTS.get()).append('\n')
                 .append("offers=").append(WireTap.OFFERS.get()).append('\n')
                 .append("up=").append(WireTap.UP_BYTES.get()).append('\n')
@@ -275,6 +290,7 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("managerAcceptedPage=").append(acceptedManager == null ? -1 : acceptedManager.page()).append('\n')
                 .append("rows=").append(manager == null ? "0" : manager.rows().size()).append('\n')
                 .append("managerStatus=").append(manager == null ? "" : manager.status()).append('\n')
+                .append("managerDefaultMode=").append(manager == null ? "" : manager.defaultMode()).append('\n')
                 .append("inspectionProbeId=").append(inspectionProbeId).append('\n')
                 .append("inspectionWireId=").append(inspectionReply == null ? 0 : inspectionReply.requestId()).append('\n')
                 .append("inspectionWireStatus=").append(inspectionReply == null ? "" : inspectionReply.status()).append('\n')
@@ -340,7 +356,10 @@ public final class ScenarioClient implements ClientModInitializer {
         appendAppearance(state, "viewerB", viewerB);
         appendInspection(state, screen);
         if (isLimitsScreen(screen)) {
+            var defaultMode = limitsMode(screen);
             state.append("limitsViewport=").append(screen.width).append('x').append(screen.height).append('\n')
+                    .append("limitsDefaultMode=").append(defaultMode.getValue()).append('\n')
+                    .append("limitsModeActive=").append(defaultMode.active).append('\n')
                     .append("limitsInputs=").append(String.join(",", limitsFields(screen).stream().map(EditBox::getValue).toList())).append('\n')
                     .append("limitsUploads=").append(limitsToggle(screen).getValue()).append('\n')
                     .append("limitsSaveActive=").append(modelWidget(screen, LIMITS_SAVE).orElseThrow().active).append('\n');
@@ -515,11 +534,41 @@ public final class ScenarioClient implements ClientModInitializer {
     }
 
     private static CycleButton<?> limitsToggle(Screen screen) {
-        var toggles = screen.children().stream().filter(widget -> widget instanceof CycleButton<?>).toList();
-        if (toggles.size() != 1 || !(((CycleButton<?>) toggles.getFirst()).getValue() instanceof Boolean)) {
-            throw new IllegalStateException("Expected one boolean upload switch");
+        return limitsCycle(screen, Boolean.class);
+    }
+
+    private static CycleButton<?> limitsMode(Screen screen) {
+        var cycle = limitsCycle(screen, LookProtocol.Mode.class);
+        if (!hasCycleLabel(cycle.getMessage().getContents(), LIMITS_DEFAULT_MODE)) {
+            throw new IllegalStateException("Expected the default appearance mode label");
         }
-        return (CycleButton<?>) toggles.getFirst();
+        return cycle;
+    }
+
+    private static CycleButton<?> limitsCycle(Screen screen, Class<?> type) {
+        var matches = screen.children().stream().filter(widget -> widget instanceof CycleButton<?> cycle
+                && type.isInstance(cycle.getValue())).toList();
+        if (matches.size() != 1) throw new IllegalStateException("Expected one settings cycle for " + type);
+        return (CycleButton<?>) matches.getFirst();
+    }
+
+    private static boolean hasCycleLabel(net.minecraft.network.chat.ComponentContents contents, String key) {
+        if (!(contents instanceof TranslatableContents text)) return false;
+        if (key.equals(text.getKey())) return true;
+        for (Object argument : text.getArgs()) {
+            if (argument instanceof net.minecraft.network.chat.Component label
+                    && hasCycleLabel(label.getContents(), key)) return true;
+        }
+        return false;
+    }
+
+    private static void editDefaultMode(Screen screen, LookProtocol.Mode requested) {
+        var cycle = limitsMode(screen);
+        for (int i = 0; i < LookProtocol.Mode.values().length; i++) {
+            if (cycle.getValue() == requested) return;
+            click(screen, cycle);
+        }
+        throw new IllegalStateException("Could not choose default appearance mode " + requested);
     }
 
     private static void editLimits(Screen screen, String[] input) {
@@ -675,6 +724,11 @@ public final class ScenarioClient implements ClientModInitializer {
                 screen.resize(240, 160);
             }
             case "limits-edit" -> editLimits(Minecraft.getInstance().gui.screen(), input);
+            case "limits-mode" -> editDefaultMode(Minecraft.getInstance().gui.screen(), LookProtocol.Mode.valueOf(input[1]));
+            case "seed-local-choice" -> {
+                if (!ClientModelManager.hasLocalShowcaseSource(MODEL)) throw new IllegalStateException("Local fixture model is missing");
+                ClientOnlySelection.save(MODEL, TEXTURE);
+            }
             case "limits-save" -> click(Minecraft.getInstance().gui.screen(), LIMITS_SAVE);
             case "limits-try-invalid" -> {
                 var screen = Minecraft.getInstance().gui.screen();
@@ -729,6 +783,7 @@ public final class ScenarioClient implements ClientModInitializer {
             }
             case "look-mode" -> click((ShowcaseModeScreen) Minecraft.getInstance().gui.screen(), LOOK_MENU + "mode." + input[1]);
             case "look-confirm" -> click((ConfirmScreen) Minecraft.getInstance().gui.screen(), LOOK_MENU + "mode.public");
+            case "look-cancel" -> click((ConfirmScreen) Minecraft.getInstance().gui.screen(), "gui.cancel");
             case "menu-close" -> Minecraft.getInstance().gui.setScreen(null);
             case "misc-folder" -> {
                 Screen screen = Minecraft.getInstance().gui.screen();
@@ -825,12 +880,16 @@ public final class ScenarioClient implements ClientModInitializer {
                 ShowcaseClient.abandonManagerRequest(managerProbeId);
             }
             case "clamped-page" -> managerProbeId = ShowcaseClient.manage(99);
-            case "set-cap-raw" -> {
-                var limits = ShowcaseClient.policy().limits();
-                var expected = input.length > 3 ? withUploadCap(limits, Integer.parseInt(input[3])) : limits;
+            case "set-cap-raw", "set-default-mode-raw" -> {
+                var policy = ShowcaseClient.policy();
+                var limits = policy.limits();
+                var mode = policy.defaultMode();
+                boolean cap = input[0].equals("set-cap-raw");
+                var expected = cap && input.length > 3 ? withUploadCap(limits, Integer.parseInt(input[3])) : limits;
                 managerProbeId = nextAdminRequest();
                 send(new LookProtocol.ChangeLimits(managerProbeId, 0, expected,
-                        withUploadCap(limits, Integer.parseInt(input[1]))));
+                        cap ? withUploadCap(limits, Integer.parseInt(input[1])) : limits,
+                        mode, cap ? mode : LookProtocol.Mode.valueOf(input[1])));
             }
             case "inspect-raw" -> {
                 inspectionProbeId = nextAdminRequest();

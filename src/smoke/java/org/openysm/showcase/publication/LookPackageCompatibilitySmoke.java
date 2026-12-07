@@ -238,11 +238,13 @@ public final class LookPackageCompatibilitySmoke {
     }
 
     private static void checkLimits(RawYsmModel model, Path frame) throws Exception {
-        for (int i = 0; i < 12; i++) model.mainEntity.animationFiles.put("custom-" + i, new RawAnimationFile());
-        LookPackage.pack(model, frame, LIMIT, LIMIT);
-        model.mainEntity.animationFiles.put("custom-over-limit", new RawAnimationFile());
-        reject("animation files limit", () -> LookPackage.pack(model, frame, LIMIT, LIMIT));
-        model.mainEntity.animationFiles.remove("custom-over-limit");
+        for (int i = 0; i < 13; i++) model.mainEntity.animationFiles.put("custom-" + i, new RawAnimationFile());
+        var descriptor = LookPackage.pack(model, frame, LIMIT, LIMIT);
+        try (var input = Files.newInputStream(frame)) {
+            var copy = LookPackage.readExact(input, descriptor.packedBytes(), descriptor.unpackedBytes());
+            check(new ArrayList<>(copy.mainEntity.animationFiles.keySet())
+                    .equals(new ArrayList<>(model.mainEntity.animationFiles.keySet())), "15 animation slots retain order");
+        }
         model.mainEntity.mainModel.textureWidth = 65537;
         reject("geometry texture width", () -> LookPackage.pack(model, frame, LIMIT, LIMIT));
         model.mainEntity.mainModel.textureWidth = 4096;
@@ -260,38 +262,26 @@ public final class LookPackageCompatibilitySmoke {
             out.writeByte(1);
             out.writeByte(0xc0);
         });
-        rejectBody("locales limit", out -> out.writeByte(65));
-        rejectBody("translations per locale limit", out -> {
-            out.writeByte(1);
-            text(out, "en_us");
-            out.writeByte(0x81);
-            out.writeByte(32);
-        });
-        rejectBody("total metadata byte limit", out -> {
-            out.writeByte(1);
-            text(out, "en_us");
-            out.writeByte(0x80);
-            out.writeByte(2); // 256 translations, each with an 8 KiB string and a key.
-            byte[] value = new byte[8192];
-            for (int i = 0; i < 256; i++) {
-                text(out, Integer.toString(i));
-                out.writeByte(0x80);
-                out.writeByte(0x40);
-                out.write(value);
-            }
-        });
-        rejectBody("total metadata item limit", out -> {
-            out.writeByte(4);
-            for (int locale = 0; locale < 4; locale++) {
-                text(out, "locale_" + locale);
-                out.writeByte(0x80);
-                out.writeByte(32); // 4096 entries per locale.
-                for (int i = 0; i < 4096; i++) {
-                    text(out, Integer.toString(i));
-                    text(out, "");
+        var expanded = baseModel();
+        String longValue = "x".repeat(8192);
+        for (int locale = 0; locale < 65; locale++) {
+            var language = new RawLanguageFile();
+            if (locale < 4) {
+                for (int i = 0; i < 4097; i++) {
+                    language.data.put("key" + i, locale == 0 && i < 257 ? longValue : "");
                 }
             }
-        });
+            expanded.languageFiles.put("locale_" + locale, language);
+        }
+        var metadata = LookPackage.pack(expanded, frame, LIMIT, LIMIT);
+        check(metadata.equals(LookPackage.validate(frame, LIMIT, LIMIT)), "large metadata streams at the same limits");
+        try (var input = Files.newInputStream(frame)) {
+            var copy = LookPackage.readExact(input, metadata.packedBytes(), metadata.unpackedBytes());
+            check(copy.languageFiles.size() == 65 && copy.languageFiles.get("locale_0").data.size() == 4097
+                    && copy.languageFiles.get("locale_0").data.get("key256").equals(longValue)
+                    && copy.languageFiles.get("locale_3").data.containsKey("key4096"),
+                    "locale count, per-locale translations, and metadata bytes and items exceed former caps");
+        }
     }
 
     /** Replace the empty language section of a synthetic body and exercise both reader modes. */

@@ -3,6 +3,7 @@ package org.openysm.showcase.publication;
 import org.openysm.showcase.resource.pojo.RawYsmModel;
 import org.openysm.showcase.resource.pojo.RawYsmModel.*;
 import org.openysm.showcase.audio.ModelOggTrack;
+import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.publication.LookPackage.Problem;
 
 import java.io.DataInputStream;
@@ -30,33 +31,31 @@ import static org.openysm.showcase.resource.ModelImageDecoder.MAX_DIMENSION;
 /** The current body. Keep the reader and writer on the same field walk. */
 final class LookPackagePayload {
     private static final int MAX_NAME_BYTES = 256;
-    private static final int MAX_BONES = 2048;
     private static final int MAX_BONE_DEPTH = 64;
-    private static final int MAX_CUBES = 16384;
     private static final int MAX_FACES_PER_CUBE = 6;
-    private static final int MAX_FACES = MAX_CUBES * MAX_FACES_PER_CUBE;
     private static final int FACE_BYTES = (3 + 4 * 3 + 2 * 4) * Float.BYTES;
-    private static final int MAX_TEXTURES = 32;
     private static final long MAX_PIXELS = 16L * 1024 * 1024;
-    private static final int MAX_ANIMATIONS = 2048;
-    private static final int MAX_BONE_ANIMATIONS = 32768;
     private static final int MAX_BONE_NAME_REFS = 1024;
-    private static final int MAX_KEYFRAMES = 196_608;
-    private static final int MAX_CONTROLLERS = 256;
-    private static final int MAX_STATES = 2048;
-    private static final int MAX_CONTROLLER_EDGES = 8192;
-    private static final int MAX_EVENTS = 8192;
-    private static final int MAX_ACTION_MAPPINGS = 1024;
     private static final int MAX_SOUND_BYTES = 4 * 1024 * 1024;
     private static final int MAX_TOTAL_SOUND_BYTES = 8 * 1024 * 1024;
-    private static final int MAX_PLAYER_ANIMATION_FILES = 14;
-    private static final int MAX_LOCALES = 64;
     private static final int MAX_LOCALE_BYTES = 128;
-    private static final int MAX_TRANSLATIONS_PER_LOCALE = 4096;
     private static final int MAX_METADATA_KEY_BYTES = 1024;
     private static final int MAX_METADATA_TEXT_BYTES = 8192;
-    private static final int MAX_METADATA_ITEMS = 32_768;
-    private static final int MAX_METADATA_BYTES = 2 * 1024 * 1024;
+
+    // Estimates cover the decoded objects and their runtime copies, including collection storage.
+    // Charge them on all three paths, even when streaming validation discards the corresponding data.
+    private static final long RESOURCE_BYTES = 192L * 1024 * 1024;
+    private static final int MAP_ENTRY_BYTES = 128;
+    private static final int BONE_BYTES = 384;
+    private static final int CUBE_BYTES = 128;
+    // RawFace owns seven float arrays and a vertex array; baking adds quads and native vertex data.
+    private static final int FACE_RESOURCE_BYTES = 576;
+    // RawKeyframe owns two arrays and boxed components. Playback adds a builder, a keyframe,
+    // a vector and its possible constant-pool entry, plus references in three collections.
+    private static final int KEYFRAME_BYTES = 384;
+    private static final int PRE_VECTOR_BYTES = 128;
+    private static final int INITIAL_LIST_CAPACITY = 256;
+
     private static final float MAX_COORDINATE = 65536f;
     private static final float MAX_LOGICAL_ATLAS_DIMENSION = MAX_COORDINATE;
     private static final float MAX_CHANNEL_VALUE = 1_000_000f;
@@ -71,12 +70,14 @@ final class LookPackagePayload {
     private final TextReader textReader;
     private final TextWriter textWriter;
     private final ByteBuffer faceScratch;
+    private final Set<String> structuralNames = new HashSet<>();
+    private int structuralNameChars;
     private final Map<String, Integer> writtenBoneNames;
     private final List<String> readBoneNames;
-    private long pixels, localTextureBytes;
+    private long pixels, localTextureBytes, scanFaces;
+    private long resourceBytes = RESOURCE_BYTES;
+    private int soundBytes;
     private final LookPackageExpression sources = new LookPackageExpression();
-    private int bones, cubes, faces, textureCount, animations, boneAnimations, keyframes, controllers, states, edges;
-    private int events, actionMappings, soundBytes, forms, formOptions, metadataItems, metadataBytes;
 
     private LookPackagePayload(DataInputStream in, DataOutputStream out, IntSupplier remaining, boolean materialize) {
         this.in = in;
@@ -109,11 +110,11 @@ final class LookPackagePayload {
         RawMainEntity entity = model.mainEntity;
         RawGeometry main = geometry(entity.mainModel, 1);
         RawGeometry arm = flag(entity.armModel != null) ? geometry(entity.armModel, 2) : null;
-        Map<String, RawTexture> textures = textures(entity.textures, true);
-        Map<String, RawAnimationFile> files = animationFiles(entity.animationFiles, true);
+        Map<String, RawTexture> textures = textures(entity.textures, true, scanFaces);
+        Map<String, RawAnimationFile> files = animationFiles(entity.animationFiles);
         List<RawAnimationControllerFile> controllerFiles = controllers(entity.animationControllerFiles);
-        List<RawSubEntity> vehicles = list(model.vehicles, 16, 5, "vehicles", this::subEntity);
-        List<RawSubEntity> projectiles = list(model.projectiles, 16, 5, "projectiles", this::subEntity);
+        List<RawSubEntity> vehicles = list(model.vehicles, 5, 512, "vehicles", this::subEntity);
+        List<RawSubEntity> projectiles = list(model.projectiles, 5, 512, "projectiles", this::subEntity);
         dataFiles(model.functionFiles, true);
         dataFiles(model.soundFiles, false);
         languageFiles(model.languageFiles);
@@ -136,20 +137,24 @@ final class LookPackagePayload {
         int displayFlags = choice(bit(properties.renderLayersFirst, 1) | bit(properties.allCutout, 2)
                 | bit(properties.mergeMultilineExpr, 4), 0, 7, "display flags");
         actionMappings(properties.extraAnimations);
-        List<ExtraAnimationClassify> classes = list(properties.extraAnimationClassifies, 64, 3,
+        List<ExtraAnimationClassify> classes = list(properties.extraAnimationClassifies, 3, 160,
                 "action classifications", this::actionClass);
         Set<String> ids = new HashSet<>();
         for (ExtraAnimationClassify actionClass : classes) {
             if (!ids.add(actionClass.id)) throw invalid("duplicate action classification id");
         }
         // Match the installed model's last definition for a repeated button ID.
-        Map<String, ExtraAnimationButton> byId = new LinkedHashMap<>();
+        List<ExtraAnimationButton> definitions = null;
         if (out != null) {
-            if (properties.extraAnimationButtons.size() > LookPackage.MAX_FORM_BUTTONS) throw invalid("form button limit exceeded");
-            for (ExtraAnimationButton button : properties.extraAnimationButtons) byId.put(orEmpty(button.id), button);
+            Map<String, ExtraAnimationButton> byId = new LinkedHashMap<>();
+            for (ExtraAnimationButton button : properties.extraAnimationButtons) {
+                String id = orEmpty(button.id);
+                if (!byId.containsKey(id)) requireResources(256L * (byId.size() + 1), "form buttons");
+                byId.put(id, button);
+            }
+            definitions = new ArrayList<>(byId.values());
         }
-        List<ExtraAnimationButton> buttons = list(new ArrayList<>(byId.values()), LookPackage.MAX_FORM_BUTTONS, 4,
-                "form buttons", this::formButton);
+        List<ExtraAnimationButton> buttons = list(definitions, 4, 256, "form buttons", this::formButton);
         ids.clear();
         for (ExtraAnimationButton button : buttons) {
             if (!ids.add(orEmpty(button.id))) throw invalid("duplicate form button id");
@@ -173,9 +178,9 @@ final class LookPackagePayload {
         String title = metadataText(orEmpty(raw.name), MAX_METADATA_TEXT_BYTES, false);
         String description = metadataText(orEmpty(raw.description), MAX_METADATA_TEXT_BYTES, false);
         List<ConfigForm> recognized = out == null ? List.of() : raw.forms.stream()
-                .filter(form -> formType(form.type) != 0).toList();
-        List<ConfigForm> definitions = list(recognized, LookPackage.MAX_FORMS_PER_BUTTON, 4,
-                "button forms", this::form);
+                .filter(form -> formType(form.type) != 0).limit(LookPackage.MAX_FORMS_PER_BUTTON + 1L).toList();
+        List<ConfigForm> definitions = list(recognized, LookPackage.MAX_FORMS_PER_BUTTON, 4, 256,
+                "button forms", true, this::form);
         if (in != null) {
             raw.id = id;
             raw.name = title;
@@ -186,7 +191,6 @@ final class LookPackagePayload {
     }
 
     private ConfigForm form(ConfigForm raw) throws IOException {
-        if (++forms > 2048) throw invalid("total form limit exceeded");
         if (in != null) raw = new ConfigForm();
         int type = choice(formType(raw.type), 1, 3, "form type");
         String title = metadataText(orEmpty(raw.title), MAX_METADATA_TEXT_BYTES, false);
@@ -199,8 +203,7 @@ final class LookPackagePayload {
             raw.description = description;
         }
         if (type == 2) {
-            int size = count(raw.labels.size(), LookPackage.MAX_FORM_OPTIONS, 2, "radio options");
-            if ((formOptions += size) > 8192) throw invalid("total radio option limit exceeded");
+            int size = items(raw.labels.size(), LookPackage.MAX_FORM_OPTIONS, 2, MAP_ENTRY_BYTES, "radio options");
             if (out != null) {
                 for (var option : raw.labels.entrySet()) {
                     metadataText(option.getKey(), MAX_METADATA_KEY_BYTES, true);
@@ -244,9 +247,7 @@ final class LookPackagePayload {
     }
 
     private void actionMappings(Map<String, String> values) throws IOException {
-        int size = count(values.size(), 256, 2, "action mappings");
-        actionMappings += size;
-        if (actionMappings > MAX_ACTION_MAPPINGS) throw invalid("total action mapping limit exceeded");
+        int size = items(values.size(), 2, MAP_ENTRY_BYTES, "action mappings");
         if (in == null) {
             for (var entry : values.entrySet()) {
                 actionId(entry.getKey());
@@ -266,19 +267,21 @@ final class LookPackagePayload {
 
     private RawSubEntity subEntity(RawSubEntity raw) throws IOException {
         if (in != null) raw = new RawSubEntity();
-        int size = count(raw.matchIds == null ? 0 : raw.matchIds.length, 64, 2, "subentity match ids");
-        if (in != null) raw.matchIds = new String[size];
+        int size = items(raw.matchIds == null ? 0 : raw.matchIds.length, 2, 32, "subentity match ids");
+        List<String> matchIds = in == null ? null : new ArrayList<>(Math.min(size, INITIAL_LIST_CAPACITY));
         for (int i = 0; i < size; i++) {
-            String id = name(raw.matchIds[i], false, "subentity match id");
+            String id = name(in == null ? raw.matchIds[i] : null, false, "subentity match id");
             if (!registryId(id)) throw invalid("invalid subentity registry identifier");
-            if (in != null) raw.matchIds[i] = id;
+            if (in != null) matchIds.add(id);
         }
+        long previousFaces = scanFaces;
         RawGeometry model = flag(raw.model != null) ? geometry(raw.model, 3) : null;
-        Map<String, RawTexture> textures = textures(raw.textures, false);
+        Map<String, RawTexture> textures = textures(raw.textures, false, scanFaces - previousFaces);
         if (model == null || textures.isEmpty()) throw invalid("incomplete attachment model");
-        Map<String, RawAnimationFile> files = animationFiles(raw.animationFiles, false);
+        Map<String, RawAnimationFile> files = animationFiles(raw.animationFiles);
         List<RawAnimationControllerFile> controllerFiles = controllers(raw.animationControllerFiles);
         if (in != null) {
+            raw.matchIds = matchIds.toArray(String[]::new);
             raw.model = model;
             raw.textures = textures;
             raw.animationFiles = files;
@@ -304,7 +307,7 @@ final class LookPackagePayload {
 
     private void dataFiles(Map<String, RawDataFile> values, boolean function) throws IOException {
         String label = function ? "function file" : "sound file";
-        int size = count(values.size(), function ? 128 : 64, function ? 3 : 7, label + " count");
+        int size = items(values.size(), function ? 3 : 7, 176, label + " count");
         if (out != null) {
             for (var entry : values.entrySet()) {
                 name(entry.getKey(), false, label + " name");
@@ -324,7 +327,7 @@ final class LookPackagePayload {
                 function ? LookPackageExpression.MAX_ITEM_BYTES : MAX_SOUND_BYTES, 1,
                 function ? "function source bytes" : "sound bytes");
         if (function) {
-            sources.spend(size);
+            spendText(size, true);
             if (validating) {
                 textReader.read(in, size, false);
                 return null;
@@ -341,6 +344,7 @@ final class LookPackagePayload {
         if (size < 4) throw rejected(Problem.AUDIO, "truncated Ogg asset");
         soundBytes += size;
         if (soundBytes > MAX_TOTAL_SOUND_BYTES) throw invalid("total sound byte limit exceeded");
+        spendResources(2L * size, "sound bytes");
         // The server streams encoded tracks. The clients check Ogg packet bounds before audio use.
         if (out != null) {
             checkSound(data);
@@ -361,7 +365,7 @@ final class LookPackagePayload {
     }
 
     private void languageFiles(Map<String, RawLanguageFile> values) throws IOException {
-        int size = count(values.size(), MAX_LOCALES, 2, "locales");
+        int size = items(values.size(), 2, MAP_ENTRY_BYTES, "locales");
         if (out != null) {
             for (var entry : values.entrySet()) {
                 metadataText(entry.getKey(), MAX_LOCALE_BYTES, true);
@@ -379,7 +383,7 @@ final class LookPackagePayload {
     }
 
     private Map<String, String> translations(Map<String, String> values) throws IOException {
-        int size = count(values.size(), MAX_TRANSLATIONS_PER_LOCALE, 2, "translations per locale");
+        int size = items(values.size(), 2, MAP_ENTRY_BYTES, "translations per locale");
         if (out != null) {
             for (var entry : values.entrySet()) {
                 metadataText(entry.getKey(), MAX_METADATA_KEY_BYTES, true);
@@ -407,7 +411,7 @@ final class LookPackagePayload {
         float boundsHeight = coordinate(raw.visibleBoundsHeight);
         int offsets = count(raw.visibleBoundsOffset == null ? 0 : raw.visibleBoundsOffset.length, 3, 4, "bounds offsets");
         float[] offset = vector(raw.visibleBoundsOffset, offsets);
-        List<RawBone> bones = list(raw.bones, MAX_BONES, 28, "bones", this::bone);
+        List<RawBone> bones = list(raw.bones, 28, BONE_BYTES, "bones", this::bone);
         checkParents(bones);
         if (in != null) {
             raw.modelType = type;
@@ -423,13 +427,12 @@ final class LookPackagePayload {
     }
 
     private RawBone bone(RawBone raw) throws IOException {
-        if (++bones > MAX_BONES) throw invalid("total bone limit exceeded");
         if (in != null) raw = new RawBone();
-        String name = name(raw.name, false, "bone name");
+        String name = structuralName(name(raw.name, false, "bone name"));
         String parent = name(orEmpty(raw.parentName), true, "parent bone");
         float[] pivot = vector(raw.pivot, 3);
         float[] rotation = vector(raw.rotation, 3);
-        List<RawCube> boneCubes = list(raw.cubes, MAX_CUBES, 1, "cubes", !validating, this::cube);
+        List<RawCube> boneCubes = list(raw.cubes, Integer.MAX_VALUE, 1, CUBE_BYTES, "cubes", !validating, this::cube);
         if (in != null) {
             raw.name = name;
             raw.parentName = parent;
@@ -441,9 +444,8 @@ final class LookPackagePayload {
     }
 
     private RawCube cube(RawCube raw) throws IOException {
-        if (++cubes > MAX_CUBES) throw invalid("total cube limit exceeded");
         List<RawFace> cubeFaces = list(raw == null ? null : raw.faces, MAX_FACES_PER_CUBE, FACE_BYTES,
-                "cube faces", !validating, this::face);
+                FACE_RESOURCE_BYTES, "cube faces", !validating, this::face);
         if (in != null) {
             if (validating) return null;
             raw = new RawCube();
@@ -453,7 +455,7 @@ final class LookPackagePayload {
     }
 
     private RawFace face(RawFace raw) throws IOException {
-        if (++faces > MAX_FACES) throw invalid("total face limit exceeded");
+        scanFaces++;
         if (validating) {
             in.readFully(faceScratch.array());
             for (int i = 0; i < FACE_BYTES; i += Float.BYTES) {
@@ -490,39 +492,36 @@ final class LookPackagePayload {
         }
     }
 
-    private Map<String, RawTexture> textures(Map<String, RawTexture> values, boolean required) throws IOException {
+    private Map<String, RawTexture> textures(Map<String, RawTexture> values, boolean required, long geometryFaces) throws IOException {
         // Encounter order affects the fallback texture and texture indices in the mapper.
+        int count = items(values.size(), 9, 384, "textures");
+        if (required && count == 0) throw invalid("missing player texture");
         if (out != null) {
-            if (required && values.isEmpty()) throw invalid("missing player texture");
-            count(values.size(), MAX_TEXTURES, 9, "textures");
             Set<String> names = new HashSet<>();
             for (RawTexture raw : values.values()) {
                 if (!names.add(raw.name)) throw invalid("duplicate texture name");
-                texture(raw);
+                texture(raw, geometryFaces);
             }
             return values;
         }
-        int count = count(0, MAX_TEXTURES, 9, "textures");
-        if (required && count == 0) throw invalid("missing player texture");
         Map<String, RawTexture> result = new LinkedHashMap<>();
         for (int i = 0; i < count; i++) {
-            RawTexture raw = texture(null);
+            RawTexture raw = texture(null, geometryFaces);
             add(result, raw.name, raw, "texture name");
         }
         return result;
     }
 
-    private RawTexture texture(RawTexture raw) throws IOException {
-        if (++textureCount > 64) throw invalid("total texture count exceeded");
+    private RawTexture texture(RawTexture raw, long geometryFaces) throws IOException {
         if (in != null) raw = new RawTexture();
         String name = name(raw.name, false, "texture name");
-        Pixels base = pixels(raw.width, raw.height, raw.imageFormat, raw.data);
+        Pixels base = pixels(raw.width, raw.height, raw.imageFormat, raw.data, geometryFaces);
         Set<Integer> types = new HashSet<>();
-        List<RawTexture.SubTexture> materials = list(raw.subTextures, 2, 7, "material layers", sub -> {
+        List<RawTexture.SubTexture> materials = list(raw.subTextures, 2, 7, 256, "material layers", true, sub -> {
             if (in != null) sub = new RawTexture.SubTexture();
             int type = choice(sub.specularType, 1, 2, "material layer type");
             if (!types.add(type)) throw invalid("duplicate material layer");
-            Pixels material = pixels(sub.width, sub.height, sub.imageFormat, sub.data);
+            Pixels material = pixels(sub.width, sub.height, sub.imageFormat, sub.data, 0);
             if (in != null) {
                 sub.specularType = type;
                 sub.width = material.width();
@@ -547,15 +546,19 @@ final class LookPackagePayload {
 
     private record Pixels(int width, int height, byte[] data) {}
 
-    private Pixels pixels(int width, int height, int format, byte[] data) throws IOException {
+    private Pixels pixels(int width, int height, int format, byte[] data, long geometryFaces) throws IOException {
         width = dimension(width);
         height = dimension(height);
         long area = (long) width * height;
         pixels += area;
         if (pixels > MAX_PIXELS) throw rejected(Problem.TEXTURE, "total texture pixel limit exceeded");
         int bytes = (int) (area * 4);
-        // This body has one texture representation: exactly four RGBA bytes per pixel.
+        // RGBA, the mapper's ARGB image and PNG output, plus alpha flags and tile prefixes.
+        long prefixCells = ((width + 7L) / 8 + 1) * ((height + 7L) / 8 + 1);
+        // The alpha scanner visits each base texture for each face and may walk UV edges.
+        long scanWork = geometryFaces * (8 + (width + height) / 64);
         requireBytes(bytes);
+        spendResources(13 * area + 16 * prefixCells + scanWork + 256, "texture data");
         if (out != null) {
             if (data != null) localTextureBytes += data.length;
             if (localTextureBytes > 96L * 1024 * 1024) throw rejected(Problem.TEXTURE, "total local texture byte limit exceeded");
@@ -581,8 +584,8 @@ final class LookPackagePayload {
         return result;
     }
 
-    private Map<String, RawAnimationFile> animationFiles(Map<String, RawAnimationFile> values, boolean player) throws IOException {
-        int count = count(values.size(), player ? MAX_PLAYER_ANIMATION_FILES : 16, 3, "animation files");
+    private Map<String, RawAnimationFile> animationFiles(Map<String, RawAnimationFile> values) throws IOException {
+        int count = items(values.size(), 3, 224, "animation files");
         if (out != null) {
             for (var entry : values.entrySet()) animationFile(entry.getKey(), entry.getValue());
             return values;
@@ -597,7 +600,7 @@ final class LookPackagePayload {
 
     private Map.Entry<String, RawAnimationFile> animationFile(String key, RawAnimationFile raw) throws IOException {
         key = name(key, false, "animation file slot");
-        int size = count(raw.animations.size(), MAX_ANIMATIONS, 6, "animations");
+        int size = items(raw.animations.size(), 6, 384, "animations");
         if (in == null) {
             Set<String> names = new HashSet<>();
             for (RawAnimation animation : raw.animations.values()) {
@@ -614,7 +617,6 @@ final class LookPackagePayload {
     }
 
     private RawAnimation animation(RawAnimation raw) throws IOException {
-        if (++animations > MAX_ANIMATIONS) throw invalid("total animation limit exceeded");
         if (in != null) raw = new RawAnimation();
         String name = name(raw.name, false, "animation name");
         // Bits 0–1 are the loop mode, bit 2 denotes indefinite duration,
@@ -635,9 +637,10 @@ final class LookPackagePayload {
             case 2 -> expression((String) raw.blendWeight);
             default -> null;
         };
-        List<RawBoneAnimation> channels = list(raw.boneAnimations, MAX_BONES, 2, "animation bones", !validating, this::boneAnimation);
-        List<RawTimelineEvent> timeline = list(raw.timelineEvents, 1024, 5, "timeline events", this::timeline);
-        List<RawSoundEffect> sounds = list(raw.soundEffects, 1024, 5, "animation sounds", this::soundEffect);
+        List<RawBoneAnimation> channels = list(raw.boneAnimations, Integer.MAX_VALUE, 2, 256,
+                "animation bones", !validating, this::boneAnimation);
+        List<RawTimelineEvent> timeline = list(raw.timelineEvents, 5, 128, "timeline events", this::timeline);
+        List<RawSoundEffect> sounds = list(raw.soundEffects, 5, 96, "animation sounds", this::soundEffect);
         if (in != null) {
             raw.name = name;
             raw.length = length;
@@ -651,7 +654,6 @@ final class LookPackagePayload {
     }
 
     private RawTimelineEvent timeline(RawTimelineEvent raw) throws IOException {
-        event();
         if (in != null) raw = new RawTimelineEvent();
         float timestamp = time(raw.timestamp);
         List<String> code = eventSources(raw.events);
@@ -674,20 +676,14 @@ final class LookPackagePayload {
     }
 
     private String soundName(String value) throws IOException {
-        event();
         return name(orEmpty(value), true, "sound effect name");
     }
 
-    private void event() throws IOException {
-        if (++events > MAX_EVENTS) throw invalid("total animation and controller event limit exceeded");
-    }
-
     private List<String> eventSources(List<String> values) throws IOException {
-        return list(values, MAX_EVENTS, 1, "event source items", this::expression);
+        return list(values, 1, 32, "event source items", !validating, this::expression);
     }
 
     private RawBoneAnimation boneAnimation(RawBoneAnimation raw) throws IOException {
-        if (++boneAnimations > MAX_BONE_ANIMATIONS) throw invalid("total animated bone limit exceeded");
         String bone = animatedBoneName(raw == null ? null : raw.boneName);
         int present = choice(raw == null ? 0 : bit(!raw.rotation.isEmpty(), 1)
                 | bit(!raw.position.isEmpty(), 2) | bit(!raw.scale.isEmpty(), 4), 0, 7, "animation channel flags");
@@ -704,6 +700,21 @@ final class LookPackagePayload {
         return raw;
     }
 
+    // These identifiers are interned when the decoded model is assembled. Reject a look that
+    // cannot fit even in an empty published string pool, independently of an observer's history.
+    private String structuralName(String name) throws IOException {
+        if (!name.isEmpty() && !structuralNames.contains(name)) {
+            int chars = structuralNameChars + name.length();
+            if (!StringPool.fitsPublishedBudget(structuralNames.size() + 1, chars)) {
+                throw rejected(Problem.RESOURCE, "decoded model identifiers exceed the renderer's string budget");
+            }
+            spendResources(80, "model identifiers");
+            structuralNames.add(name);
+            structuralNameChars = chars;
+        }
+        return name;
+    }
+
     // Even tokens carry a literal UTF-8 byte count. Odd tokens carry a backward reference.
     // After the table fills, new names are still accepted as literals.
     private String animatedBoneName(String name) throws IOException {
@@ -717,7 +728,8 @@ final class LookPackagePayload {
             int length = token >>> 1;
             if (length > MAX_NAME_BYTES) throw invalid("invalid text length");
             requireBytes(length);
-            name = checkName(textReader.read(in, length, true), false, "animated bone name");
+            spendText(length, false);
+            name = structuralName(checkName(textReader.read(in, length, true), false, "animated bone name"));
             if (readBoneNames.size() < MAX_BONE_NAME_REFS) readBoneNames.add(name);
             return name;
         }
@@ -725,7 +737,7 @@ final class LookPackagePayload {
         if (ref != null) {
             writeVarint((ref << 1) | 1);
         } else {
-            checkName(name, false, "animated bone name");
+            structuralName(checkName(name, false, "animated bone name"));
             writeText(name, MAX_NAME_BYTES, false, true);
             if (writtenBoneNames.size() < MAX_BONE_NAME_REFS) writtenBoneNames.put(name, writtenBoneNames.size());
         }
@@ -733,14 +745,13 @@ final class LookPackagePayload {
     }
 
     private List<RawKeyframe> channel(List<RawKeyframe> values) throws IOException {
-        int size = count(in == null ? values.size() : 0, 4096, 6, "keyframes");
+        int size = items(in == null ? values.size() : 0, 6, KEYFRAME_BYTES, "keyframes");
         if (size == 0) throw invalid("empty marked animation channel");
-        keyframes += size;
-        if (keyframes > MAX_KEYFRAMES) throw rejected(Problem.KEYFRAMES, "total keyframe limit exceeded");
-        List<RawKeyframe> channel = materialize ? new ArrayList<>(size) : values;
+        List<RawKeyframe> channel = materialize ? new ArrayList<>(Math.min(size, INITIAL_LIST_CAPACITY)) : values;
+        var writeFrames = out == null ? null : values.iterator();
         float previous = -1f;
         for (int i = 0; i < size; i++) {
-            RawKeyframe frame = in == null ? values.get(i) : materialize ? new RawKeyframe() : null;
+            RawKeyframe frame = writeFrames != null ? writeFrames.next() : materialize ? new RawKeyframe() : null;
             float timestamp = time(frame == null ? 0 : frame.timestamp);
             if (timestamp < previous) throw invalid("unordered keyframes");
             previous = timestamp;
@@ -761,6 +772,7 @@ final class LookPackagePayload {
             if (flags > 6 || (flags & 3) == 3) throw invalid("invalid keyframe flags");
         }
         boolean hasPre = (flags & 4) != 0;
+        if (hasPre) spendResources(PRE_VECTOR_BYTES, "keyframe pre-vector");
         Object[] post = values(raw == null ? null : raw.postData);
         Object[] pre = hasPre ? values(raw == null ? null : raw.preData) : null;
         if (materialize) {
@@ -813,12 +825,12 @@ final class LookPackagePayload {
     }
 
     private List<RawAnimationControllerFile> controllers(List<RawAnimationControllerFile> values) throws IOException {
-        return list(values, 32, 1, "controller files", this::controllerFile);
+        return list(values, 1, 192, "controller files", this::controllerFile);
     }
 
     private RawAnimationControllerFile controllerFile(RawAnimationControllerFile raw) throws IOException {
         if (in != null) raw = new RawAnimationControllerFile();
-        int count = count(raw.controllers.size(), MAX_CONTROLLERS, 4, "controllers");
+        int count = items(raw.controllers.size(), 4, 256, "controllers");
         if (in == null) {
             Set<String> names = new HashSet<>();
             for (RawAnimationController controller : raw.controllers.values()) {
@@ -835,11 +847,11 @@ final class LookPackagePayload {
     }
 
     private RawAnimationController controller(RawAnimationController raw) throws IOException {
-        if (++controllers > MAX_CONTROLLERS) throw invalid("total controller limit exceeded");
         if (in != null) raw = new RawAnimationController();
         String controllerName = name(raw.animationName, false, "controller name");
         String initial = name(orEmpty(raw.initialState), true, "initial state");
-        List<RawControllerState> list = list(raw.states, 256, 8, "controller states", this::state);
+        structuralName(initial.isEmpty() ? "default" : initial);
+        List<RawControllerState> list = list(raw.states, 8, 384, "controller states", this::state);
         Set<String> names = new HashSet<>();
         for (RawControllerState state : list) {
             if (!names.add(state.name)) throw invalid("duplicate controller state");
@@ -855,19 +867,18 @@ final class LookPackagePayload {
     }
 
     private RawControllerState state(RawControllerState raw) throws IOException {
-        if (++states > MAX_STATES) throw invalid("total controller state limit exceeded");
         if (in != null) raw = new RawControllerState();
-        String name = name(raw.name, false, "controller state name");
-        List<Map.Entry<String, String>> animations = list(raw.animations, 128, 2, "state animations", this::edge);
-        List<Map.Entry<String, String>> transitions = list(raw.transitions, 128, 2, "state transitions", this::edge);
+        String name = structuralName(name(raw.name, false, "controller state name"));
+        List<Map.Entry<String, String>> animations = list(raw.animations, 2, 96, "state animations", !validating, entry -> edge(entry, false));
+        List<Map.Entry<String, String>> transitions = list(raw.transitions, 2, 96, "state transitions", !validating, entry -> edge(entry, true));
         List<String> onEntry = eventSources(raw.onEntry);
         List<String> onExit = eventSources(raw.onExit);
-        List<String> sounds = list(raw.soundEffects, 128, 1, "controller sounds", this::soundName);
+        List<String> sounds = list(raw.soundEffects, 1, 32, "controller sounds", !validating, this::soundName);
         int flags = choice(bit(raw.blendViaShortestPath, 1)
                 | bit(Float.floatToRawIntBits(raw.blendTransitionValue) != 0, 2)
                 | bit(!raw.blendTransitions.isEmpty(), 4), 0, 7, "state blend flags");
         float blend = (flags & 2) != 0 ? time(raw.blendTransitionValue) : 0f;
-        int size = (flags & 4) != 0 ? count(raw.blendTransitions.size(), 256, 8, "state blend curve points") : 0;
+        int size = (flags & 4) != 0 ? items(raw.blendTransitions.size(), 8, 112, "state blend curve points") : 0;
         if ((flags & 4) != 0 && size < 2) throw invalid("a state blend curve requires at least two points");
         if (in == null) {
             float previous = -1f;
@@ -899,10 +910,11 @@ final class LookPackagePayload {
         return value;
     }
 
-    private Map.Entry<String, String> edge(Map.Entry<String, String> entry) throws IOException {
-        if (++edges > MAX_CONTROLLER_EDGES) throw invalid("total controller edge limit exceeded");
+    private Map.Entry<String, String> edge(Map.Entry<String, String> entry, boolean transition) throws IOException {
         String target = name(entry == null ? null : entry.getKey(), true, "controller target");
-        return Map.entry(target, expression(entry == null ? null : entry.getValue()));
+        if (transition) structuralName(target);
+        String condition = expression(entry == null ? null : entry.getValue());
+        return materialize ? Map.entry(target, condition) : entry;
     }
 
     private String expression(String value) throws IOException {
@@ -989,7 +1001,7 @@ final class LookPackagePayload {
     private String text(String value, int max, boolean source) throws IOException {
         if (in != null) {
             int length = count(0, max, 1, "text bytes");
-            if (source) sources.spend(length);
+            spendText(length, source);
             return textReader.read(in, length, !(source && validating));
         }
         writeText(value, max, source, false);
@@ -998,8 +1010,7 @@ final class LookPackagePayload {
 
     private String metadataText(String value, int max, boolean retainForValidation) throws IOException {
         int length = count(out == null ? 0 : encodeText(value, max), max, 1, "metadata text bytes");
-        if (++metadataItems > MAX_METADATA_ITEMS) throw invalid("total metadata item limit exceeded");
-        if ((metadataBytes += length) > MAX_METADATA_BYTES) throw invalid("total metadata byte limit exceeded");
+        spendText(length, false);
         if (in != null) return textReader.read(in, length, materialize || retainForValidation);
         out.write(textWriter.bytes.array(), 0, length);
         return value;
@@ -1018,8 +1029,19 @@ final class LookPackagePayload {
         } else {
             count(length, max, 1, "text bytes");
         }
-        if (source) sources.spend(length);
+        spendText(length, source);
         out.write(textWriter.bytes.array(), 0, length);
+    }
+
+    private void spendText(int length, boolean source) throws IOException {
+        if (source) {
+            // Runtime parsing also builds tokens and values. Empty sources still have a fixed cost.
+            sources.spend(length);
+            spendResources(96L + 16L * length, "expression source");
+        } else if (length != 0) {
+            // Nonempty Strings retain an object header and up to two bytes per UTF-8 byte.
+            spendResources(48L + 2L * length, "text");
+        }
     }
 
     /** Strict UTF-8 encoding with reusable, frame-local scratch storage. */
@@ -1102,22 +1124,45 @@ final class LookPackagePayload {
         if (bytes > remaining.getAsInt()) throw rejected(Problem.SIZE, "unpacked size limit exceeded");
     }
 
-    private <T> List<T> list(List<T> values, int max, int minBytes, String label, Element<T> element) throws IOException {
-        return list(values, max, minBytes, label, true, element);
+    private int items(int value, int minimumElementBytes, int elementResourceBytes, String field) throws IOException {
+        return items(value, Integer.MAX_VALUE, minimumElementBytes, elementResourceBytes, field);
     }
 
-    private <T> List<T> list(List<T> values, int max, int minBytes, String label, boolean retain, Element<T> element) throws IOException {
+    private int items(int value, int max, int minimumElementBytes, int elementResourceBytes, String field) throws IOException {
+        int size = count(value, max, minimumElementBytes, field);
+        spendResources((long) size * elementResourceBytes, field);
+        return size;
+    }
+
+    private void requireResources(long bytes, String field) throws IOException {
+        if (bytes > resourceBytes) throw rejected(Problem.RESOURCE, "decoded resource budget exceeded at " + field);
+    }
+
+    private void spendResources(long bytes, String field) throws IOException {
+        requireResources(bytes, field);
+        resourceBytes -= bytes;
+    }
+
+    private <T> List<T> list(List<T> values, int minBytes, int resourceBytes, String label, Element<T> element) throws IOException {
+        return list(values, minBytes, resourceBytes, label, true, element);
+    }
+
+    private <T> List<T> list(List<T> values, int minBytes, int resourceBytes, String label, boolean retain, Element<T> element) throws IOException {
+        return list(values, Integer.MAX_VALUE, minBytes, resourceBytes, label, retain, element);
+    }
+
+    private <T> List<T> list(List<T> values, int max, int minBytes, int resourceBytes, String label, boolean retain, Element<T> element) throws IOException {
+        int count = items(in == null ? values.size() : 0, max, minBytes, resourceBytes, label);
         if (in == null) {
-            count(values.size(), max, minBytes, label);
             for (T value : values) element.transfer(value);
             return values;
         }
-        int count = count(0, max, minBytes, label);
         if (!retain) {
             for (int i = 0; i < count; i++) element.transfer(null);
             return List.of();
         }
-        List<T> result = new ArrayList<>(count);
+        // The wire budget is a ceiling, not proof that the claimed elements exist in a truncated frame.
+        List<T> result = new ArrayList<>(Math.min(count, INITIAL_LIST_CAPACITY));
         for (int i = 0; i < count; i++) result.add(element.transfer(null));
         return result;
     }

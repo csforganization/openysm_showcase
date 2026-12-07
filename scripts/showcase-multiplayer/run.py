@@ -28,7 +28,7 @@ GAMETEST = "4.0.23+4a7fa0819e"
 MINIMUM_FABRIC = ("0.19.3", "0.154.0+26.2", "4.0.21+4a7fa0819e")
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.19+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.20+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -306,6 +306,7 @@ def main():
     mode.add_argument("--staged-upload", action="store_true", help="Exercise disk staging with a generated package larger than 4 MiB.")
     mode.add_argument("--stress-rounds", type=int, nargs="?", const=6, choices=range(2, 13), metavar="2..12",
                       help="Run six real clients with simultaneous model publication (default six rounds).")
+    mode.add_argument("--default-mode", action="store_true", help="Verify the OP default mode, saved choices and restart.")
     mode.add_argument("--restart-policy", action="store_true",
                       help="Verify the upload cap across restart, restoration and management of a saved offline player.")
     mode.add_argument("--migrate-policy", action="store_true",
@@ -406,7 +407,7 @@ def run(args, work):
     print(f"Fabric Loader {fabric_versions[0]}, Fabric API {fabric_versions[1]}, GameTest {fabric_versions[2]}.", flush=True)
     client, server, api, gametest, natives, assets, asset_index, main_class = launch_inputs(args.gradle_home.resolve(), work, fabric_versions)
     mode = ("smoke" if args.bind_smoke else "actions" if args.actions else "experience" if args.experience
-            else "model-motion" if args.model_motion else "restart-policy" if restart_policy else "current")
+            else "model-motion" if args.model_motion else "restart-policy" if restart_policy or args.default_mode else "current")
     env = sanitized_env()
     processors = 2 if args.stress_rounds else 4
     if args.stress_rounds:
@@ -450,7 +451,7 @@ def run(args, work):
         (directory / "options.txt").write_text("renderDistance:3\nsimulationDistance:5\n"
                                                f"pauseOnLostFocus:false\nenableVsync:false\nmaxFps:{max_fps}\n"
                                                "soundCategory_master:0.0\n"
-                                               + ("guiScale:1\n" if args.experience or restart_policy or args.actions and role == "ViewerA" else ""))
+                                               + ("guiScale:1\n" if args.experience or restart_policy or args.default_mode or args.actions and role == "ViewerA" else ""))
         if args.bind_smoke and role == "ViewerB":
             with (directory / "options.txt").open("a", encoding="utf-8") as settings:
                 settings.write("version:4903\nonboardAccessibility:false\n")  # Minecraft 26.2 saved profile.
@@ -508,8 +509,10 @@ def run(args, work):
         else:
             for role in ("Publisher", "ViewerB"):
                 make_model(client_dirs[role], with_action=args.actions, sound=sound if role == "Publisher" else None)
-        if restart_policy:
+        if restart_policy or args.default_mode:
             make_model(client_dirs["ViewerA"])
+        if args.default_mode:
+            make_model(serv_dir, name="directory-fixture", size=32)
         if args.player_cache:
             for role in ("Publisher", "ViewerB"):
                 make_model(client_dirs[role], name="showcase-shared", seed=1208)
@@ -651,8 +654,8 @@ def run(args, work):
             run_experience(args, work, signals, watch, restart, marker, wait_for)
         elif args.local_model or args.staged_upload:
             run_local_model(args, work, signals, watch, marker, wait_for)
-        elif restart_policy:
-            from scenario import run_restart_policy
+        elif restart_policy or args.default_mode:
+            from scenario import run_default_mode, run_restart_policy
 
             def reboot(while_stopped=None):
                 nonlocal signals, server_process, watch
@@ -676,7 +679,8 @@ def run(args, work):
                 watch.append(("Publisher", boot_client("Publisher", "-restarted")))
                 join_clients(signals, watch)
 
-            run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, restart, marker, wait_for)
+            run_policy_scenario = run_default_mode if args.default_mode else run_restart_policy
+            run_policy_scenario(args, work, signals, watch, reboot, rejoin_publisher, restart, marker, wait_for)
         elif args.stress_rounds:
             from stress import run_stress
             run_stress(args.stress_rounds, STRESS_PUBLISHERS, work, signals, watch, restart, marker, wait_for, args.timeout)

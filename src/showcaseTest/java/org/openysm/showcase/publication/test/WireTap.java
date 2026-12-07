@@ -24,6 +24,7 @@ public final class WireTap {
     static volatile PreviewObservation preview;
     static final AtomicInteger PAGES = new AtomicInteger();
     static volatile LookProtocol.Policy policy;
+    static volatile LookProtocol.Appearance ownAppearance;
     static volatile LookProtocol.ManagerPage manager;
     static volatile LookProtocol.Inspection inspection;
     static volatile LookProtocol.PullFailed failure;
@@ -72,6 +73,8 @@ public final class WireTap {
                 action, graph, main, swing, groundSpeed);
     }
     private static final UUID PUBLISHER = net.minecraft.core.UUIDUtil.createOfflinePlayerUUID("Publisher");
+    private static final UUID SELF = net.minecraft.core.UUIDUtil.createOfflinePlayerUUID(
+            System.getProperty("showcase.test.role", "Publisher"));
 
     public static void actionSeek(UUID owner, String action, long elapsed) {
         if (!owner.equals(PUBLISHER)) return;
@@ -155,6 +158,7 @@ public final class WireTap {
                 trace("receive terminal %d (%s)".formatted(failed.id(), failed.status()));
             }
             case LookProtocol.Appearance look -> {
+                if (SELF.equals(look.player())) ownAppearance = look;
                 if (isPublisher(look.player())) trace("receive appearance %s at revision %d".formatted(look.kind(), look.revision()));
             }
             case LookProtocol.Gone gone -> {

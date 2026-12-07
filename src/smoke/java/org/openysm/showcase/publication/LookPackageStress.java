@@ -39,14 +39,17 @@ public final class LookPackageStress {
         Path scratch = Files.createTempDirectory("openysm-look-stress-");
         try {
             checkStreams(scratch.resolve("streams.pack"));
-            LookPackage.Descriptor limits = checkModelLimits(scratch.resolve("limits.pack"));
+            LookPackage.Descriptor limits = checkLegacyModel(scratch.resolve("legacy.pack"));
+            LookPackage.Descriptor expanded = checkLargerModel(scratch.resolve("expanded.pack"));
+            checkResourceBudget(scratch.resolve("resource.pack"));
+            checkStructuralNames(scratch.resolve("identifiers.pack"));
             LookPackage.Descriptor sources = checkSourceLimits(scratch.resolve("sources.pack"));
             checkFrameLimits();
             checkParallel(scratch);
             System.out.printf("Look package stress passed (%d concurrent pack/validate/read rounds, "
-                            + "%d chunk sizes, model limits %d/%d bytes, expression limits %d/%d bytes)%n",
+                            + "%d chunk sizes, legacy %d/%d bytes, expanded %d/%d bytes, expression limits %d/%d bytes)%n",
                     WORKERS * ROUNDS, CHUNKS.length, limits.packedBytes(), limits.unpackedBytes(),
-                    sources.packedBytes(), sources.unpackedBytes());
+                    expanded.packedBytes(), expanded.unpackedBytes(), sources.packedBytes(), sources.unpackedBytes());
         } finally {
             try (var files = Files.newDirectoryStream(scratch)) {
                 for (Path file : files) Files.delete(file);
@@ -88,7 +91,7 @@ public final class LookPackageStress {
         }
     }
 
-    private static LookPackage.Descriptor checkModelLimits(Path target) throws Exception {
+    private static LookPackage.Descriptor checkLegacyModel(Path target) throws Exception {
         RawYsmModel model = model(2048, 2048, 31);
         var geometry = model.mainEntity.mainModel;
         var face = new RawFace();
@@ -155,18 +158,9 @@ public final class LookPackageStress {
         check(texture.width == 2048 && texture.height == 2048 && texture.imageFormat == -1
                 && Arrays.equals(texture.data, model.mainEntity.textures.get(MAX_NAME).data), "maximum-dimension RGBA");
 
-        var firstChannel = rotation.getFirst();
-        firstChannel.rotation.add(firstChannel.rotation.getLast());
+        cube.faces = Collections.nCopies(7, face);
         reject(() -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT));
-        firstChannel.rotation.removeLast();
-        rotation.getLast().rotation.add(firstChannel.rotation.getFirst());
-        reject(LookPackage.Problem.KEYFRAMES, () -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT));
-        rotation.getLast().rotation.clear();
-
-        model.mainEntity.armModel = new RawGeometry();
-        model.mainEntity.armModel.bones.add(geometry.bones.getFirst());
-        reject(() -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT));
-        model.mainEntity.armModel = null;
+        cube.faces = Collections.nCopies(6, face);
         geometry.bones.get(64).parentName = "bone63";
         reject(() -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT));
         geometry.bones.get(64).parentName = null;
@@ -174,6 +168,139 @@ public final class LookPackageStress {
         model.mainEntity.textures.get(MAX_NAME).width++;
         reject(LookPackage.Problem.TEXTURE, () -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT));
         return descriptor;
+    }
+
+    private static LookPackage.Descriptor checkLargerModel(Path target) throws Exception {
+        RawYsmModel model = model(1, 1, 11);
+        var geometry = model.mainEntity.mainModel;
+        var cube = new RawCube();
+        cube.faces = Collections.nCopies(6, new RawFace());
+        for (int i = 0; i < 2050; i++) {
+            var bone = new RawBone();
+            bone.name = "expanded" + i;
+            if (i == 0) bone.cubes = Collections.nCopies(16_385, cube);
+            geometry.bones.add(bone);
+        }
+        var large = animation(model, "expanded");
+        var track = new RawBoneAnimation();
+        track.boneName = geometry.bones.getFirst().name;
+        var frame = new RawKeyframe();
+        frame.timestamp = 1.5f;
+        frame.postData = new Object[]{0f, 1f, -0f};
+        track.rotation = Collections.nCopies(200_000, frame);
+        large.boneAnimations.add(track);
+        var emptyTrack = new RawBoneAnimation();
+        emptyTrack.boneName = track.boneName;
+        large.boneAnimations.addAll(Collections.nCopies(32_769, emptyTrack));
+        large.timelineEvents = Collections.nCopies(8200, new RawTimelineEvent());
+        var animations = model.mainEntity.animationFiles.get("main").animations;
+        for (int i = 0; i < 2050; i++) {
+            var clip = new RawAnimation();
+            clip.name = "clip" + i;
+            animations.put(clip.name, clip);
+        }
+        for (int i = 0; i < 16; i++) model.mainEntity.animationFiles.put("slot" + i, new RawAnimationFile());
+        for (int i = 0; i < 33; i++) {
+            var texture = new RawTexture();
+            texture.name = "texture" + i;
+            texture.width = texture.height = 1;
+            texture.imageFormat = -1;
+            texture.data = new byte[]{12, 34, 56, -1};
+            model.mainEntity.textures.put(texture.name, texture);
+        }
+        for (int i = 0; i < 33; i++) model.mainEntity.animationControllerFiles.add(new RawAnimationControllerFile());
+        var controllers = model.mainEntity.animationControllerFiles.getFirst().controllers;
+        for (int i = 0; i < 257; i++) {
+            var controller = new RawAnimationController();
+            controller.animationName = "controller" + i;
+            controllers.put(controller.animationName, controller);
+        }
+        var controller = controllers.get("controller0");
+        for (int i = 0; i < 2050; i++) {
+            var state = new RawControllerState();
+            state.name = "state" + i;
+            controller.states.add(state);
+        }
+        controller.states.getFirst().transitions = Collections.nCopies(8200, java.util.Map.entry("state1", ""));
+        var attachment = new RawSubEntity();
+        attachment.model = new RawGeometry();
+        attachment.textures.put(MAX_NAME, model.mainEntity.textures.get(MAX_NAME));
+        attachment.textures.put("texture0", model.mainEntity.textures.get("texture0"));
+        model.vehicles.addAll(Collections.nCopies(17, attachment));
+        for (int i = 0; i < 65; i++) model.languageFiles.put("locale" + i, new RawLanguageFile());
+
+        var descriptor = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
+        check(descriptor.equals(LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT)), "stream validation accepts expanded model");
+        try (var input = Files.newInputStream(target)) {
+            var copy = LookPackage.readExact(input, descriptor.packedBytes(), descriptor.unpackedBytes());
+            var entity = copy.mainEntity;
+            var bones = entity.mainModel.bones;
+            check(bones.size() == 2050 && bones.getFirst().cubes.size() == 16_385
+                    && bones.getFirst().cubes.stream().mapToInt(c -> c.faces.size()).sum() == 98_310, "expanded geometry");
+            var clip = entity.animationFiles.get("main").animations.get("expanded");
+            var frames = clip.boneAnimations.getFirst().rotation;
+            check(frames.size() == 200_000 && frames.getLast().timestamp == 1.5f
+                    && Arrays.equals(frames.getLast().postData, frame.postData), "200000 frames in one channel");
+            check(entity.animationFiles.size() == 17 && entity.animationFiles.get("main").animations.size() == 2051
+                    && clip.boneAnimations.size() == 32_770 && clip.timelineEvents.size() == 8200,
+                    "expanded animation files, clips, tracks and events");
+            var file = entity.animationControllerFiles.getFirst();
+            var states = file.controllers.get("controller0").states;
+            check(entity.animationControllerFiles.size() == 33 && file.controllers.size() == 257
+                    && states.size() == 2050 && states.getFirst().transitions.size() == 8200,
+                    "expanded controller files, controllers, states and edges");
+            int attachmentTextures = copy.vehicles.stream().mapToInt(vehicle -> vehicle.textures.size()).sum();
+            check(entity.textures.size() == 34 && attachmentTextures + entity.textures.size() == 68
+                    && copy.vehicles.size() == 17 && copy.languageFiles.size() == 65, "expanded textures, attachments and locales");
+        }
+        reject(LookPackage.Problem.PACKED_SIZE,
+                () -> LookPackage.pack(model, target, descriptor.packedBytes() - 1, BODY_LIMIT));
+        return descriptor;
+    }
+
+    private static void checkStructuralNames(Path target) throws Exception {
+        var model = model(1, 1, 17);
+        var file = new RawAnimationControllerFile();
+        var controller = new RawAnimationController();
+        controller.animationName = "test";
+        controller.initialState = "initial";
+        file.controllers.put(controller.animationName, controller);
+        model.mainEntity.animationControllerFiles.add(file);
+        var state = new RawControllerState();
+        state.name = controller.initialState;
+        controller.states.add(state);
+        // Repeated usages of the same identifiers cost collection storage but only two pool entries.
+        state.transitions = new ArrayList<>(Collections.nCopies(65_536, java.util.Map.entry("next", "")));
+        var descriptor = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
+        check(descriptor.equals(LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT)), "shared identifiers use one pool entry each");
+        for (int i = 0; i < state.transitions.size(); i++) {
+            state.transitions.set(i, java.util.Map.entry("target" + i, ""));
+        }
+        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT));
+    }
+
+    private static void checkResourceBudget(Path target) throws Exception {
+        var model = model(1, 1, 3);
+        var animation = animation(model, "resource");
+        var track = new RawBoneAnimation();
+        track.boneName = "bone";
+        var frame = new RawKeyframe();
+        frame.postData = new Object[]{0f, 0f, 0f};
+        track.rotation = Collections.nCopies(265_000, frame);
+        animation.boneAnimations.add(track);
+        var oneTrack = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
+        check(oneTrack.equals(LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT)), "one large channel fits the budget");
+        track.position = track.rotation;
+        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT));
+
+        // The writer emits the second channel's count before checking it. Wrap that prefix as
+        // a frame to require a resource decision before consuming nonexistent frame entries.
+        var raw = new ByteArrayOutputStream();
+        reject(LookPackage.Problem.RESOURCE,
+                () -> LookPackagePayload.write(new DataOutputStream(raw), () -> BODY_LIMIT - raw.size(), model));
+        byte[] truncated = frame(raw.toByteArray(), 20, false);
+        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.validate(new ByteArrayInputStream(truncated), truncated.length, BODY_LIMIT));
+        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.read(new ByteArrayInputStream(truncated), truncated.length, BODY_LIMIT));
     }
 
     private static LookPackage.Descriptor checkSourceLimits(Path target) throws Exception {
@@ -195,7 +322,8 @@ public final class LookPackageStress {
                     && SOURCE_128.equals(events.getLast().events.getLast()), "exact expression source materialized");
         }
         animation.blendWeight = "";
-        reject(LookPackage.Problem.EXPRESSION, () -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT));
+        var moreItems = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
+        check(moreItems.equals(LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT)), "65537 sources at the same byte budget");
         animation.blendWeight = MAX_SOURCE;
         animation.timelineEvents.getLast().events = Collections.nCopies(1023, SOURCE_128);
         reject(LookPackage.Problem.EXPRESSION, () -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT));

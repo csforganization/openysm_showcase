@@ -9,6 +9,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import org.openysm.showcase.publication.LookProtocol.Limits;
+import org.openysm.showcase.publication.LookProtocol.Mode;
 import org.openysm.showcase.publication.client.ShowcaseClient;
 
 import java.math.BigDecimal;
@@ -16,6 +17,7 @@ import java.math.RoundingMode;
 import java.util.regex.Pattern;
 
 import static org.openysm.showcase.client.gui.ShowcaseModeScreen.canManage;
+import static org.openysm.showcase.client.gui.ShowcaseModeScreen.modeKey;
 import static org.openysm.showcase.client.gui.ShowcaseModeScreen.status;
 import static org.openysm.showcase.client.gui.ShowcaseModeScreen.text;
 import static org.openysm.showcase.publication.LookProtocol.*;
@@ -31,6 +33,9 @@ final class ShowcaseLimitsScreen extends Screen {
     private final EditBox[] fields = new EditBox[KEYS.length];
     private final String[] values;
     private Limits saved;
+    private Mode savedMode;
+    private Mode defaultMode;
+    private CycleButton<Mode> defaultModeToggle;
     private boolean uploads;
     private CycleButton<Boolean> uploadToggle;
     private Button saveButton;
@@ -40,16 +45,17 @@ final class ShowcaseLimitsScreen extends Screen {
     private int left;
     private int panelWidth;
 
-    ShowcaseLimitsScreen(Screen parent, int page, Limits limits) {
+    ShowcaseLimitsScreen(Screen parent, int page, Limits limits, Mode defaultMode) {
         super(text("limits.title"));
         this.parent = parent;
         this.page = page;
         values = new String[KEYS.length];
-        loadLimits(limits);
+        loadSettings(limits, defaultMode);
     }
 
-    private void loadLimits(Limits limits) {
+    private void loadSettings(Limits limits, Mode mode) {
         saved = limits;
+        defaultMode = savedMode = mode;
         uploads = limits.uploads();
         values[0] = BigDecimal.valueOf(limits.maxUploadBytes()).divide(MB).stripTrailingZeros().toPlainString();
         values[1] = Integer.toString(limits.uploadsGlobal());
@@ -62,7 +68,13 @@ final class ShowcaseLimitsScreen extends Screen {
     protected void init() {
         panelWidth = Math.min(362, Math.max(1, width - 20));
         left = (width - panelWidth) / 2;
-        uploadToggle = addRenderableWidget(CycleButton.onOffBuilder(uploads).create(left, 25, panelWidth, 16,
+        defaultModeToggle = addRenderableWidget(CycleButton.builder((Mode mode) -> text(modeKey(mode)), defaultMode)
+                .withValues(Mode.values()).withTooltip(value -> Tooltip.create(text("limits.default_mode_hint")))
+                .create(left, 22, panelWidth, 16, text("limits.default_mode"), (button, value) -> {
+                    defaultMode = value;
+                    changed();
+                }));
+        uploadToggle = addRenderableWidget(CycleButton.onOffBuilder(uploads).create(left, 40, panelWidth, 16,
                 text("limits.uploads"), (button, value) -> {
                     uploads = value;
                     changed();
@@ -73,7 +85,7 @@ final class ShowcaseLimitsScreen extends Screen {
             int x = labelX(i);
             int rowWidth = i == 0 ? panelWidth : columnWidth;
             int inputWidth = Math.min(rowWidth / 2, i == 0 ? 72 : 27);
-            int y = i == 0 ? 45 : 65 + (i - 1) / 2 * 20;
+            int y = i == 0 ? 58 : 76 + (i - 1) / 2 * 18;
             EditBox field = new EditBox(font, x + rowWidth - inputWidth, y, inputWidth, 16, text("limits." + KEYS[i]));
             field.setMaxLength(i == 0 ? 24 : 2);
             field.setValue(values[i]);
@@ -117,8 +129,10 @@ final class ShowcaseLimitsScreen extends Screen {
                 deadline = 0;
                 if ("updated".equals(reply.status())) {
                     saved = reply.limits();
+                    savedMode = reply.defaultMode();
                 } else if ("limits_changed".equals(reply.status())) {
-                    loadLimits(reply.limits());
+                    loadSettings(reply.limits(), reply.defaultMode());
+                    defaultModeToggle.setValue(defaultMode);
                     uploadToggle.setValue(uploads);
                     for (int i = 0; i < fields.length; i++) fields[i].setValue(values[i]);
                 }
@@ -135,10 +149,11 @@ final class ShowcaseLimitsScreen extends Screen {
 
     private void updateControls() {
         boolean editable = canManage() && deadline == 0;
+        defaultModeToggle.active = editable;
         uploadToggle.active = editable;
         for (EditBox field : fields) field.setEditable(editable);
         Limits requested = readLimits();
-        saveButton.active = editable && requested != null && !saved.equals(requested);
+        saveButton.active = editable && requested != null && (savedMode != defaultMode || !saved.equals(requested));
     }
 
     private Limits readLimits() {
@@ -159,8 +174,8 @@ final class ShowcaseLimitsScreen extends Screen {
     private void save() {
         if (!canManage() || deadline != 0) return;
         Limits requested = readLimits();
-        if (requested == null || saved.equals(requested)) return;
-        activeRequestId = ShowcaseClient.changeLimits(page, saved, requested);
+        if (requested == null || savedMode == defaultMode && saved.equals(requested)) return;
+        activeRequestId = ShowcaseClient.changeLimits(page, saved, requested, savedMode, defaultMode);
         deadline = activeRequestId == 0 ? 0 : System.nanoTime() + ShowcaseAdminScreen.RESPONSE_TIMEOUT;
         message = activeRequestId == 0 ? "unavailable" : "waiting";
         updateControls();
@@ -180,7 +195,7 @@ final class ShowcaseLimitsScreen extends Screen {
                 : readLimits() == null ? status("invalid_limits") : text("limits.hint");
         int y = fields[fields.length - 1].getBottom() + 5;
         for (var line : font.split(feedback, panelWidth)) {
-            if (y + font.lineHeight >= saveButton.getY()) break;
+            if (y + font.lineHeight > saveButton.getY()) break;
             graphics.text(font, line, left, y, 0xFFE5E5E5);
             y += font.lineHeight + 1;
         }

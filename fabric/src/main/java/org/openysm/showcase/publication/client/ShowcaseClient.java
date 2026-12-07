@@ -15,6 +15,9 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.networking.v1.PacketSender;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ConfirmScreen;
+import net.minecraft.network.chat.CommonComponents;
+import net.minecraft.network.chat.Component;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
@@ -93,6 +96,7 @@ public final class ShowcaseClient {
 
     public static Mode mode() { return current == null ? Mode.LOCAL : current.mode; }
     public static boolean available() { return policy() != null; }
+    public static boolean inheritsDefaultMode() { return current != null && current.inheritsDefaultMode(); }
     public static boolean isRestoringAppearance() { return current != null && current.toRestore != null; }
     public static boolean isLocalVanilla() {
         if (current == null) return false;
@@ -203,11 +207,12 @@ public final class ShowcaseClient {
         return session.sendManagerRequest(requestId, new Manager(requestId, page));
     }
 
-    public static long changeLimits(int page, Limits expected, Limits limits) {
+    public static long changeLimits(int page, Limits expected, Limits limits, Mode expectedMode, Mode defaultMode) {
         Session session = current;
-        if (session == null || session.policy == null || page < 0 || limits == null || !limits.valid()) return 0;
+        if (session == null || session.policy == null || page < 0 || limits == null || !limits.valid()
+                || expectedMode == null || defaultMode == null) return 0;
         long requestId = session.beginManagerRequest();
-        return session.sendManagerRequest(requestId, new ChangeLimits(requestId, page, expected, limits));
+        return session.sendManagerRequest(requestId, new ChangeLimits(requestId, page, expected, limits, expectedMode, defaultMode));
     }
 
     public static long revoke(int page, UUID owner, long revision) {
@@ -399,7 +404,8 @@ public final class ShowcaseClient {
         private long restoreDeadline;
         private boolean localCatalogReady;
         private boolean userChoseAppearance;
-        private boolean restoredPublicMode;
+        private boolean automaticMode;
+        private boolean confirmFirstPublicUpload;
 
         Session(ClientPacketListener listener, PacketSender sender, Minecraft client) {
             this.listener = listener;
@@ -485,7 +491,7 @@ public final class ShowcaseClient {
         }
 
         private void hello() {
-            if (!remote || policy != null || clock < nextHello || !send(new Hello())) return;
+            if (!remote || policy != null || clock < nextHello || !send(new Hello(ClientOnlyMode.isForced()))) return;
             helloAttempts++;
             if (helloAttempts == HELLO_FAST_ATTEMPTS + 1) {
                 OpenYsmShowcase.LOGGER.warn("[Showcase] No policy received on appearance_v{} yet. Retrying at a lower rate.", VERSION);
@@ -493,10 +499,16 @@ public final class ShowcaseClient {
             nextHello = clock + (helloAttempts < HELLO_FAST_ATTEMPTS ? HELLO_FAST_INTERVAL : HELLO_RETRY_INTERVAL);
         }
 
+        private boolean inheritsDefaultMode() {
+            return policy != null && !userChoseAppearance && toRestore == null && !forced();
+        }
+
         private void setMode(Mode next) {
-            if (mode == next && toRestore == null || remote && next == Mode.PUBLIC && policy == null) return;
+            if (mode == next && toRestore == null && !inheritsDefaultMode()
+                    || remote && next == Mode.PUBLIC && policy == null) return;
             markUserChoice();
-            if (mode != next) switchMode(next);
+            if (next == Mode.PUBLIC) confirmFirstPublicUpload = false;
+            if (mode != next || remote && own == null && policy != null && intent == 0) switchMode(next);
             savePreference(mode == Mode.LOCAL ? localDirectoryChoice() : null);
         }
 
@@ -513,7 +525,7 @@ public final class ShowcaseClient {
 
         private void markUserChoice() {
             userChoseAppearance = true;
-            restoredPublicMode = false;
+            automaticMode = false;
             toRestore = null;
         }
 
@@ -544,16 +556,17 @@ public final class ShowcaseClient {
             boolean waitForSource = choice != null && choice.custom() && choice.sourceHash() != null;
             if (waitForSource && !localCatalogReady && clock < restoreDeadline) return;
             toRestore = null;
+            userChoseAppearance = true;
+            automaticMode = saved.mode() != Mode.LOCAL;
             if (saved.mode() == Mode.LOCAL && choice != null) {
                 retainedLocalModel = choice.model();
                 retainedLocalTexture = choice.texture();
-                applyLocalSelection();
+                if (mode != Mode.LOCAL) switchMode(Mode.LOCAL);
+                else applyLocalSelection();
                 return;
             }
-            if (saved.mode() == mode) return;
-            restoredPublicMode = saved.mode() == Mode.PUBLIC;
             if (choice == null) {
-                switchMode(saved.mode());
+                if (saved.mode() != mode) switchMode(saved.mode());
                 return;
             }
             mode = Mode.PUBLIC;
@@ -712,10 +725,27 @@ public final class ShowcaseClient {
                 status = "uploads_disabled";
                 return true;
             }
+            if (trusted && confirmFirstPublicUpload) {
+                confirmPublicUpload(model, texture);
+                return true;
+            }
             markUserChoice();
             savePreference(null);
             selectPublic(model, texture, trusted, sourceHash);
             return true;
+        }
+
+        private void confirmPublicUpload(String model, String texture) {
+            var parent = client.gui.screen();
+            client.gui.setScreen(new ConfirmScreen(confirmed -> {
+                client.gui.setScreen(parent);
+                if (confirmed && live() && mode == Mode.PUBLIC && !forced()) {
+                    confirmFirstPublicUpload = false;
+                    select(model, texture);
+                }
+            }, Component.translatable("gui.openysm_showcase.showcase.public.upload_confirm"),
+                    Component.translatable("gui.openysm_showcase.showcase.public.upload_privacy"),
+                    Component.translatable("gui.openysm_showcase.showcase.mode.public"), CommonComponents.GUI_CANCEL));
         }
 
         private void selectPublic(String model, String texture, boolean trusted, String sourceHash) {
@@ -869,16 +899,13 @@ public final class ShowcaseClient {
             UUID account = client.getUser().getProfileId();
             if (scope != null && account != null) {
                 preferences = new ShowcasePreferences(ServerModelManager.FOLDER.resolve("server-appearances"), scope, account, self);
-                if (userChoseAppearance) savePreference(null);
+                if (userChoseAppearance) savePreference(mode == Mode.LOCAL ? localDirectoryChoice() : null);
                 else {
-                    var saved = preferences.read();
-                    if (saved != null && (saved.mode() != Mode.LOCAL || saved.choice() != null)) {
-                        toRestore = saved;
-                        restoreDeadline = clock + RESTORE_CATALOG_TICKS;
-                    }
+                    toRestore = preferences.read();
+                    restoreDeadline = clock + RESTORE_CATALOG_TICKS;
                 }
             }
-            if (mode == Mode.VANILLA) {
+            if (userChoseAppearance) {
                 changeIntent();
                 requestSelection("", "");
             }
@@ -906,6 +933,12 @@ public final class ShowcaseClient {
         }
 
         private void acceptOwn(Appearance incoming) {
+            if (!userChoseAppearance && own == null && intent == 0 && incoming.intent() == 0) {
+                // The server seeds the connection. Inheriting this mode sends no selection or local file.
+                mode = incoming.mode();
+                automaticMode = mode != Mode.LOCAL;
+                confirmFirstPublicUpload = mode == Mode.PUBLIC && (toRestore == null || toRestore.mode() != Mode.PUBLIC);
+            }
             if (preview && incoming.kind() == Kind.CUSTOM && (!incoming.sha256().equals(submittedPackageHash)
                     || !incoming.model().equals(ClientModelCatalog.displayPath(previewModel)))) return;
             if (incoming.intent() == intent && incoming.mode() == mode) {
@@ -1106,8 +1139,8 @@ public final class ShowcaseClient {
             syncLevel();
             rebindLocalPlayer();
             if (policy == null || level == null) return;
-            if (restoredPublicMode && ClientOnlyMode.isForced()) {
-                restoredPublicMode = false;
+            if (automaticMode && ClientOnlyMode.isForced()) {
+                automaticMode = false;
                 switchMode(Mode.LOCAL);
             }
             restoreAppearance();

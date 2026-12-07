@@ -18,6 +18,7 @@ import org.openysm.showcase.model.format.ServerModelInfo;
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.network.message.C2SModelSyncPayload;
 import org.openysm.showcase.network.message.S2CCatalogPart;
+import org.openysm.showcase.publication.LookProtocol.Mode;
 import org.openysm.showcase.publication.client.ShowcaseClient;
 import org.openysm.showcase.resource.YSMBinaryDeserializer;
 import org.openysm.showcase.resource.YSMClientMapper;
@@ -536,7 +537,9 @@ public class ClientModelManager {
     }
 
     public static void applyClientOnlySelection() {
-        if (!ClientOnlyMode.isActive() || ShowcaseClient.isServerForced() || !ClientOnlySelection.hasSelection()) return;
+        if (!ClientOnlyMode.isActive() || ShowcaseClient.isServerForced()
+                || ShowcaseClient.mode() != Mode.LOCAL
+                || !ClientOnlySelection.hasSelection()) return;
         LocalPlayer player = Minecraft.getInstance().player;
         if (player == null) return;
         boolean separated = !Minecraft.getInstance().isLocalServer();

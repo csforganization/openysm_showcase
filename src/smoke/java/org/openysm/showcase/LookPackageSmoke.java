@@ -156,7 +156,12 @@ public final class LookPackageSmoke {
         check(raw[8] == 4 && raw[displayFlags] == 7 && raw[actions] == 2, "shortest property/count encoding");
         rejectedByBoth(read, replace(raw, 8, 1, 0x84, 0)); // noncanonical length
         rejectedByBoth(read, replace(raw, actions, 1, 0x82, 0)); // noncanonical count
-        rejectedByBoth(read, replace(raw, actions, 1, 0xff, 0xff, 0xff, 0xff, 7)); // integer limit
+        for (boolean materialize : new boolean[]{false, true}) {
+            // Integer.MAX_VALUE must fail the minimum-wire-size check without overflowing.
+            rejected(Problem.SIZE, () -> readCountOnly(read, raw, actions, materialize, 0xff, 0xff, 0xff, 0xff, 7));
+            // Two million map entries fit the advertised wire budget, but cannot fit the resource budget.
+            rejected(Problem.RESOURCE, () -> readCountOnly(read, raw, actions, materialize, 0x80, 0x89, 0x7a));
+        }
         rejectedByBoth(read, replace(raw, actions, 1, 0xff, 0xff, 0xff, 0xff, 8)); // overflow
         rejectedByBoth(read, replace(raw, actions, 1, 0x80, 0x80, 0x80, 0x80, 0x80, 0)); // sixth byte
         rejectedByBoth(read, replace(Arrays.copyOf(raw, actions + 1), actions, 1, 0x80)); // EOF in varint
@@ -210,6 +215,12 @@ public final class LookPackageSmoke {
         for (int value : replacement) bytes.write(value);
         bytes.write(input, offset + removed, input.length - offset - removed);
         return bytes.toByteArray();
+    }
+
+    private static void readCountOnly(Method read, byte[] raw, int offset, boolean materialize, int... count) throws Exception {
+        byte[] prefix = replace(Arrays.copyOf(raw, offset + 1), offset, 1, count);
+        var data = new ByteArrayInputStream(prefix);
+        invoke(read, new DataInputStream(data), (IntSupplier) () -> (256 << 20) - prefix.length + data.available(), materialize);
     }
 
     private static RawYsmModel readBody(Method read, byte[] body, boolean materialize) throws Exception {

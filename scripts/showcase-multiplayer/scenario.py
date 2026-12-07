@@ -1485,7 +1485,8 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
         print(message, flush=True)
 
     def check_config(mb, allow, knobs):
-        expected = dict(zip(config_fields, knobs), AllowUploads=allow, MaxUploadMB=mb)
+        expected = dict(zip(config_fields, knobs), AllowUploads=allow, MaxUploadMB=mb,
+                        DefaultAppearanceMode="LOCAL")
         actual = tomllib.loads(config.read_text()).get("showcase")
         require(actual == expected, f"Expected persisted transfer settings {expected}, got {actual}")
 
@@ -1794,3 +1795,233 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
     require(get(PUBLISHER, "offers") == get(PUBLISHER, "up") == "0" and not server_bodies(),
             "A stale preference republished the revoked appearance")
     note("The OP revoked the model while its owner was offline. The owner's next login kept Public mode and returned to the default with zero offers or upload bytes.")
+
+
+def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, restart, marker, wait_for):
+    editor, staff = VIEWERS
+    roles = (PUBLISHER, *VIEWERS)
+    owners = dict(zip(roles, ("publisher", "viewerA", "viewerB")))
+    config = work / "server/config/openysm_showcase-server.toml"
+
+    def state(role):
+        path = signals / f"state-{role}"
+        return dict(line.split("=", 1) for line in path.read_text().splitlines()) if path.is_file() else {}
+
+    def get(role, key):
+        return state(role).get(key, "")
+
+    def wait(description, predicate):
+        wait_for(description, predicate, watch, args.timeout)
+
+    def action(command, role=None):
+        signal, ack = (f"action-{role}", f"applied-{role}") if role else ("server-action", "server-applied")
+        marker(signals, signal, command)
+        path = signals / ack
+        wait(command, lambda: path.is_file() and path.read_text() == command)
+
+    def note(message):
+        with (work / "scenario.txt").open("a", encoding="utf-8") as evidence:
+            evidence.write(message + "\n")
+        print(message, flush=True)
+
+    def settings(mode, cap, peers=roles):
+        wait(f"default {mode} and {cap} MB in all policies", lambda: all(
+            get(role, "policyDefaultMode") == mode and get(role, "maxUploadBytes") == str(cap << 20)
+            for role in peers))
+        actual = tomllib.loads(config.read_text())["showcase"]
+        require(actual == dict(DefaultAppearanceMode=mode, AllowUploads=True, MaxUploadMB=cap,
+                               UploadsGlobal=4, UploadWindow=4, PullsPerClient=2, PullsGlobal=16),
+                f"Unexpected TOML settings: {actual}")
+
+    def mode_is(role, mode, kind="VANILLA"):
+        report = state(role)
+        owner = owners[role]
+        return (report.get("clientMode") == report.get("selfWireMode") == mode
+                and report.get("selfWireKind") == kind
+                and (mode != "PUBLIC" or (report.get(owner + "Mode") == mode and report.get(owner + "Kind") == kind)))
+
+    def read_preference(role):
+        directory = work / role / "config/openysm_showcase/server-appearances"
+        files = list(directory.glob("*.json"))
+        require(len(files) <= 1, f"Unexpected extra preferences for {role}: {files}")
+        return json.loads(files[0].read_text()) if files else None
+
+    def no_publication(role):
+        report = state(role)
+        require(report["offers"] == report["up"] == "0", f"{role} sent a model offer or upload")
+
+    def wait_default_public():
+        wait("untoggled publisher uses the server model and texture", lambda:
+             mode_is(PUBLISHER, "PUBLIC", "DEFAULT") and get(PUBLISHER, "retainedLocalChoice") == "true"
+             and get(PUBLISHER, "publisherModel") == get(PUBLISHER, "defaultModel") == get(PUBLISHER, "selfModel")
+             and get(PUBLISHER, "publisherTexture") == get(PUBLISHER, "defaultTexture") == get(PUBLISHER, "selfTexture"))
+        no_publication(PUBLISHER)
+        require(read_preference(PUBLISHER) is None and get(PUBLISHER, "publicSelects") == "0",
+                "Automatic Public wrote a scoped preference or sent an explicit Public selection")
+
+    def open_limits(role, stage, mode, cap):
+        action(f"model-menu {stage}", role)
+        wait(f"OP {role} sees management", lambda: get(role, "adminEntry") == "true")
+        previous = int(get(role, "managerAcceptedId"))
+        action(f"admin-open {stage}", role)
+        wait(f"{role} receives the current settings baseline", lambda:
+             int(get(role, "managerAcceptedId")) > previous and get(role, "managerDefaultMode") == mode)
+        action(f"admin-cap {stage}", role)
+        wait(f"{role} sees the settings controls at 240x160", lambda:
+             get(role, "limitsViewport") == "240x160" and get(role, "limitsDefaultMode") == mode
+             and get(role, "limitsInputs") == f"{cap},4,4,2,16" and get(role, "limitsModeActive") == "true"
+             and get(role, "limitsSaveActive") == "false")
+
+    def save(role, stage, status, mode, cap):
+        before = int(get(role, "pages"))
+        action(f"limits-save {stage}", role)
+        wait(f"{role} receives {status} and displays the settings baseline", lambda:
+             int(get(role, "pages")) == before + 1 and get(role, "managerStatus") == status
+             and get(role, "managerDefaultMode") == mode and get(role, "limitsDefaultMode") == mode
+             and get(role, "limitsInputs") == f"{cap},4,4,2,16" and get(role, "limitsSaveActive") == "false")
+
+    wait("generation 9 peers start in Local", lambda: all(
+        get(role, "protocolGeneration") == "9" and mode_is(role, "LOCAL") for role in roles))
+    settings("LOCAL", 8)
+    wait("the retained local source is indexed", lambda: get(PUBLISHER, "localSource") == "true")
+    action("seed-local-choice", PUBLISHER)
+    wait("validated retained local source and texture", lambda: get(PUBLISHER, "retainedLocalChoice") == "true")
+    require(all(read_preference(role) is None for role in roles), "Automatic Local wrote a scoped preference")
+
+    action("model-menu ordinary", PUBLISHER)
+    wait("ordinary player opens the real model menu", lambda: get(PUBLISHER, "modelMenu") == "without-auth")
+    require(get(PUBLISHER, "adminEntry") == "false", "An ordinary player saw the OP settings entry")
+    action("set-default-mode-raw VANILLA ordinary", PUBLISHER)
+    wait("ordinary setter is denied on the wire", lambda: get(PUBLISHER, "managerStatus") == "denied"
+         and get(PUBLISHER, "managerWireId") == get(PUBLISHER, "managerProbeId"))
+    require(get(PUBLISHER, "rows") == "0", "The denied request exposed management rows")
+    action("menu-close ordinary", PUBLISHER)
+    settings("LOCAL", 8)
+    note("Generation 9 defaults to Local. An ordinary client saw no operator entry and its wire edit was denied.")
+
+    action("op")
+    action("op-viewer-a")
+    open_limits(staff, "first-editor", "LOCAL", 8)
+    open_limits(editor, "second-editor", "LOCAL", 8)
+    action("limits-edit true 10 4 4 2 16 stale-cap", editor)
+    action("limits-mode PUBLIC first-default", staff)
+    save(staff, "first-default", "updated", "PUBLIC", 8)
+    settings("PUBLIC", 8)
+    unchanged = config.read_bytes()
+    save(editor, "stale-cap", "limits_changed", "PUBLIC", 8)
+    require(config.read_bytes() == unchanged and all(mode_is(role, "LOCAL") for role in roles),
+            "A stale transfer edit overwrote the mode, or a live session changed modes")
+
+    restart(PUBLISHER, suffix="-public-default")
+    wait_default_public()
+    action("stage")
+    action("near public-default")
+    wait("both observers receive the server's default appearance", lambda: all(
+        get(role, "publisherMode") == "PUBLIC" and get(role, "publisherKind") == "DEFAULT"
+        and get(role, "publisherModel") == get(role, "defaultModel")
+        and get(role, "publisherTexture") == get(role, "defaultTexture") for role in VIEWERS))
+    action("model-menu implicit-public", PUBLISHER)
+    wait("the retained local model card can be picked", lambda: get(PUBLISHER, "modelRootCards") == "1")
+    action("experience-pick local implicit-public", PUBLISHER)
+    wait("first custom card requests consent", lambda: get(PUBLISHER, "publicConfirm") == "true")
+    wait_default_public()
+    action("look-cancel implicit-public", PUBLISHER)
+    wait("discarded consent prompt closes", lambda: get(PUBLISHER, "publicConfirm") == "false")
+    wait_default_public()
+    action("menu-close implicit-public", PUBLISHER)
+    note("A reconnect with no saved mode used the server's Public model despite a valid retained local model. Picking the local card and cancelling consent sent zero offers and zero upload bytes.")
+
+    # The dimension changes used for tracking close the editor screens.
+    open_limits(editor, "transfer-editor", "PUBLIC", 8)
+    open_limits(staff, "mode-editor", "PUBLIC", 8)
+    action("limits-edit true 12 4 4 2 16 new-cap", editor)
+    action("limits-mode VANILLA stale-mode", staff)
+    save(editor, "new-cap", "updated", "PUBLIC", 12)
+    settings("PUBLIC", 12)
+    unchanged = config.read_bytes()
+    save(staff, "stale-mode", "limits_changed", "PUBLIC", 12)
+    require(config.read_bytes() == unchanged, "A stale mode edit rewrote transfer settings")
+    note("Two simultaneous operator screens proved that a change to either field invalidates the full stale draft and reloads both controls.")
+
+    action("limits-back explicit-vanilla", editor)
+    action("look-menu explicit-vanilla", editor)
+    action("look-mode vanilla explicit-vanilla", editor)
+    wait("explicit Vanilla was saved", lambda: mode_is(editor, "VANILLA"))
+    require(read_preference(editor) == {"mode": "VANILLA"}, "Explicit Vanilla did not persist")
+    action("deop-viewer-a")
+    wait("the second operator is demoted", lambda: get(editor, "operator") == "false")
+    restart(editor, suffix="-saved-vanilla")
+    wait("saved Vanilla overrides the Public server default", lambda:
+         get(editor, "policyDefaultMode") == "PUBLIC" and mode_is(editor, "VANILLA"))
+    no_publication(editor)
+
+    action("look-menu explicit-public", editor)
+    action("look-mode public explicit-public", editor)
+    action("look-confirm explicit-public", editor)
+    wait("explicit Public is acknowledged", lambda: mode_is(editor, "PUBLIC", "DEFAULT"))
+    action("model-menu saved-directory", editor)
+    wait("server directory card is in the model menu", lambda: get(editor, "defaultModeDirectoryCard") == "true")
+    action("experience-pick directory saved-directory", editor)
+    wait("ordinary player selected a server folder", lambda:
+         mode_is(editor, "PUBLIC", "DIRECTORY") and get(editor, "viewerAModel") == "directory-fixture")
+    folder = read_preference(editor)
+    require(folder is not None and folder["mode"] == "PUBLIC" and folder["choice"]["model"] == "directory-fixture",
+            "Public server-folder choice was not saved")
+    no_publication(editor)
+
+    action("limits-mode VANILLA combined-edit", staff)
+    action("limits-edit true 6 4 4 2 16 combined-edit", staff)
+    save(staff, "combined-edit", "updated", "VANILLA", 6)
+    settings("VANILLA", 6)
+    require(mode_is(editor, "PUBLIC", "DIRECTORY") and mode_is(staff, "LOCAL"), "Combined save changed an active mode")
+    wait_default_public()
+    action("limits-back explicit-local", staff)
+    action("look-menu explicit-local", staff)
+    action("look-mode vanilla explicit-local", staff)
+    wait("staff selects a different mode", lambda: mode_is(staff, "VANILLA"))
+    action("look-mode local explicit-local", staff)
+    wait("staff explicitly selects Local", lambda: mode_is(staff, "LOCAL"))
+    require(read_preference(staff) == {"mode": "LOCAL"}, "Explicit Local did not persist")
+
+    restart(PUBLISHER, suffix="-vanilla-default")
+    wait("untoggled publisher picks up Vanilla on the next connection", lambda:
+         mode_is(PUBLISHER, "VANILLA") and get(PUBLISHER, "selfVanilla") == "true"
+         and get(PUBLISHER, "retainedLocalChoice") == "true")
+    no_publication(PUBLISHER)
+    require(read_preference(PUBLISHER) is None, "Automatic Vanilla wrote a scoped preference")
+    restart(editor, suffix="-saved-directory")
+    wait("saved Public overrides Vanilla and restores the same server folder and texture", lambda:
+         mode_is(editor, "PUBLIC", "DIRECTORY") and get(editor, "viewerAModel") == get(editor, "selfModel") == "directory-fixture"
+         and get(editor, "viewerATexture") == get(editor, "selfTexture") == folder["choice"]["texture"])
+    no_publication(editor)
+
+    action("model-menu saved-custom", editor)
+    wait("ordinary player's local card is in the model menu", lambda: get(editor, "modelRootCards") == "1")
+    action("experience-pick local saved-custom", editor)
+    wait("ordinary player explicitly publishes the local folder", lambda:
+         mode_is(editor, "PUBLIC", "CUSTOM") and get(editor, "viewerAModel") == "showcase-fixture")
+    digest, texture, packed = (get(editor, "viewerA" + key) for key in ("Sha", "Texture", "Bytes"))
+    custom = read_preference(editor)
+    require(custom is not None and custom["choice"]["packageHash"] == digest and len(digest) == 64
+            and int(packed) > 0 and get(editor, "up") == packed and get(editor, "offers") == "1",
+            "Explicit Public did not save and upload exactly one approved custom body")
+    note("Saved Vanilla overrode Public. Saved Public overrode Vanilla and restored the server folder and texture before the ordinary player explicitly published a custom model.")
+
+    action("deop")
+    wait("staff is demoted before the dedicated reboot", lambda: get(staff, "operator") == "false")
+    scope = get(PUBLISHER, "serverScope")
+    signals, watch = reboot()
+    settings("VANILLA", 6, VIEWERS)
+    rejoin_publisher()
+    settings("VANILLA", 6)
+    wait("all three modes resolve from the restarted world and saved personal choices", lambda:
+         mode_is(PUBLISHER, "VANILLA") and get(PUBLISHER, "selfVanilla") == "true" and mode_is(staff, "LOCAL")
+         and mode_is(editor, "PUBLIC", "CUSTOM") and get(editor, "viewerASha") == digest
+         and get(editor, "selfModel") == "showcase-fixture"
+         and get(editor, "viewerATexture") == get(editor, "selfTexture") == texture)
+    require(all(get(role, "serverScope") == scope for role in roles)
+            and read_preference(PUBLISHER) is None and read_preference(staff) == {"mode": "LOCAL"}
+            and read_preference(editor) == custom, "Dedicated restart changed the world identity or a saved preference")
+    for role in roles:
+        no_publication(role)
+    note("The dedicated JVM reopened the same world with Vanilla and the 6 MB limit from TOML. The untoggled player followed Vanilla, the saved Local player stayed Local, and the saved Public custom model restored with zero reupload.")

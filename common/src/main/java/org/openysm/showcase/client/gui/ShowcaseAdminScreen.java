@@ -114,9 +114,9 @@ public final class ShowcaseAdminScreen extends Screen {
         int gap = 4;
         int navWidth = 18;
         int actionSpace = panelWidth - 5 * gap - 2 * navWidth;
-        int refreshWidth = actionSpace * 44 / 168;
-        int limitsWidth = actionSpace * 37 / 168;
-        int revokeWidth = actionSpace * 47 / 168;
+        int refreshWidth = actionSpace * 42 / 168;
+        int limitsWidth = actionSpace * 45 / 168;
+        int revokeWidth = actionSpace * 43 / 168;
         previous = addRenderableWidget(Button.builder(Component.literal("<"), b -> navigate(false))
                 .bounds(x, footerY, navWidth, 20).tooltip(Tooltip.create(text("admin.previous")))
                 .createNarration(ignored -> Button.wrapDefaultNarrationMessage(text("admin.previous"))).build());
@@ -382,7 +382,8 @@ public final class ShowcaseAdminScreen extends Screen {
 
     private void openLimits() {
         if (permitted() && deadline == 0 && page != null) {
-            minecraft.gui.setScreen(new ShowcaseLimitsScreen(this, page.page(), ShowcaseClient.policy().limits()));
+            var policy = ShowcaseClient.policy();
+            minecraft.gui.setScreen(new ShowcaseLimitsScreen(this, page.page(), policy.limits(), policy.defaultMode()));
         }
     }
 

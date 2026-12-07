@@ -17,7 +17,7 @@ import java.util.UUID;
 
 /** Versioned independently of Showcase’s directory transport and runtime package. */
 public final class LookProtocol {
-    public static final int VERSION = 8;
+    public static final int VERSION = 9;
     public static final int CHUNK_BYTES = 24 * 1024;
     public static final int PULL_WINDOW = 8;
     public static final int BYTES_PER_MB = 1 << 20;
@@ -62,7 +62,7 @@ public final class LookProtocol {
 
     public sealed interface Request permits Hello, Select, Offer, UploadPart, Pull, PullAck, CancelPull,
             Cosmetics, Manager, ChangeLimits, Revoke, RunModelEvent, RunFormAction, Inspect, Restore {}
-    public record Hello() implements Request {}
+    public record Hello(boolean localOnly) implements Request {}
     public record Select(long intent, Mode mode, String directory, String texture) implements Request {}
     /** Requests the caller's previously accepted appearance, identified by its confirmed digest. */
     public record Restore(long intent, String model, String hash) implements Request {}
@@ -89,7 +89,8 @@ public final class LookProtocol {
         }
     }
     public record Manager(long requestId, int page) implements Request {}
-    public record ChangeLimits(long requestId, int page, Limits expected, Limits limits) implements Request {}
+    public record ChangeLimits(long requestId, int page, Limits expected, Limits limits,
+                               Mode expectedMode, Mode defaultMode) implements Request {}
     public record Revoke(long requestId, int page, UUID owner, long revision) implements Request {}
     /** A null target closes the matching inspection. */
     public record Inspect(long requestId, UUID target, long revision) implements Request {}
@@ -97,7 +98,7 @@ public final class LookProtocol {
     public sealed interface Reply permits Policy, Appearance, Gone, UploadPermit, UploadResult, PullPart,
             PullFailed, ManagerPage, AppearanceState, ModelEvent, FormAction, Inspection {}
     public record Policy(UUID serverScope, Limits limits, String defaultModel, String defaultTexture,
-                         boolean operator) implements Reply {}
+                         boolean operator, Mode defaultMode) implements Reply {}
     public record Appearance(UUID player, long revision, long intent, Mode mode, Kind kind,
                              String model, String texture, String sha256, int packedBytes, int unpackedBytes,
                              String action, long actionStart, long actionEnd, Map<String, Float> values) implements Reply {}
@@ -107,7 +108,8 @@ public final class LookProtocol {
     public record PullPart(long id, int offset, byte[] bytes) implements Reply {}
     public record PullFailed(long id, String status) implements Reply {}
     public record Row(UUID player, String name, long revision, Kind kind, String model, int bytes, boolean online) {}
-    public record ManagerPage(long requestId, int page, boolean more, Limits limits, String status, List<Row> rows) implements Reply {}
+    public record ManagerPage(long requestId, int page, boolean more, Limits limits, Mode defaultMode,
+                              String status, List<Row> rows) implements Reply {}
     /** A scoped view of one player's effective appearance, kept outside the world render state. */
     public record Inspection(long requestId, Appearance look, String status) implements Reply {}
     public record AppearanceState(UUID player, long revision, String texture, boolean setAction, String action,
@@ -131,7 +133,7 @@ public final class LookProtocol {
 
     private static void writeRequest(FriendlyByteBuf b, Request request) {
         switch (request) {
-            case Hello ignored -> b.writeByte(0);
+            case Hello m -> { b.writeByte(0); b.writeBoolean(m.localOnly); }
             case Select m -> {
                 b.writeByte(1); b.writeVarLong(m.intent); b.writeEnum(m.mode); text(b, m.directory); text(b, m.texture);
             }
@@ -154,6 +156,7 @@ public final class LookProtocol {
             case Manager m -> { b.writeByte(8); b.writeVarLong(m.requestId); b.writeVarInt(m.page); }
             case ChangeLimits m -> {
                 b.writeByte(9); b.writeVarLong(m.requestId); b.writeVarInt(m.page); limits(b, m.expected); limits(b, m.limits);
+                b.writeEnum(m.expectedMode); b.writeEnum(m.defaultMode);
             }
             case Revoke m -> {
                 b.writeByte(10); b.writeVarLong(m.requestId); b.writeVarInt(m.page); b.writeUUID(m.owner); b.writeVarLong(m.revision);
@@ -178,7 +181,7 @@ public final class LookProtocol {
 
     private static Request readRequest(FriendlyByteBuf b) {
         Request result = switch (b.readUnsignedByte()) {
-            case 0 -> new Hello();
+            case 0 -> new Hello(b.readBoolean());
             case 1 -> new Select(b.readVarLong(), b.readEnum(Mode.class), text(b), text(b));
             case 2 -> new Offer(b.readVarLong(), text(b), hash(b), b.readVarInt(), b.readVarInt(), text(b));
             case 3 -> new UploadPart(b.readVarLong(), b.readVarInt(), b.readByteArray(CHUNK_BYTES));
@@ -187,7 +190,8 @@ public final class LookProtocol {
             case 6 -> new CancelPull(b.readVarLong());
             case 7 -> readCosmetics(b);
             case 8 -> new Manager(b.readVarLong(), b.readVarInt());
-            case 9 -> new ChangeLimits(b.readVarLong(), b.readVarInt(), limits(b), limits(b));
+            case 9 -> new ChangeLimits(b.readVarLong(), b.readVarInt(), limits(b), limits(b),
+                    b.readEnum(Mode.class), b.readEnum(Mode.class));
             case 10 -> new Revoke(b.readVarLong(), b.readVarInt(), b.readUUID(), b.readVarLong());
             case 11 -> new RunModelEvent(b.readVarLong(), b.readVarLong(), arguments(b));
             case 12 -> new RunFormAction(b.readVarLong(), b.readVarLong(), form(b));
@@ -203,7 +207,7 @@ public final class LookProtocol {
         switch (reply) {
             case Policy m -> {
                 b.writeByte(0); b.writeUUID(m.serverScope); limits(b, m.limits);
-                text(b, m.defaultModel); text(b, m.defaultTexture); b.writeBoolean(m.operator);
+                text(b, m.defaultModel); text(b, m.defaultTexture); b.writeBoolean(m.operator); b.writeEnum(m.defaultMode);
             }
             case Appearance m -> { b.writeByte(1); writeAppearance(b, m); }
             case Gone m -> { b.writeByte(2); b.writeUUID(m.player); b.writeVarLong(m.revision); }
@@ -214,7 +218,8 @@ public final class LookProtocol {
             case PullPart m -> { b.writeByte(5); part(b, m.id, m.offset, m.bytes); }
             case PullFailed m -> { b.writeByte(6); b.writeVarLong(m.id); text(b, m.status); }
             case ManagerPage m -> {
-                b.writeByte(7); b.writeVarLong(m.requestId); b.writeVarInt(m.page); b.writeBoolean(m.more); limits(b, m.limits); text(b, m.status);
+                b.writeByte(7); b.writeVarLong(m.requestId); b.writeVarInt(m.page); b.writeBoolean(m.more);
+                limits(b, m.limits); b.writeEnum(m.defaultMode); text(b, m.status);
                 b.writeVarInt(m.rows.size());
                 for (Row row : m.rows) {
                     b.writeUUID(row.player); text(b, row.name); b.writeVarLong(row.revision); b.writeEnum(row.kind);
@@ -243,7 +248,7 @@ public final class LookProtocol {
 
     private static Reply readReply(FriendlyByteBuf b) {
         Reply result = switch (b.readUnsignedByte()) {
-            case 0 -> new Policy(b.readUUID(), limits(b), text(b), text(b), b.readBoolean());
+            case 0 -> new Policy(b.readUUID(), limits(b), text(b), text(b), b.readBoolean(), b.readEnum(Mode.class));
             case 1 -> readAppearance(b);
             case 2 -> new Gone(b.readUUID(), b.readVarLong());
             case 3 -> new UploadPermit(b.readVarLong(), b.readVarInt(), b.readVarInt());
@@ -364,6 +369,7 @@ public final class LookProtocol {
         int page = b.readVarInt();
         boolean more = b.readBoolean();
         Limits limits = limits(b);
+        Mode defaultMode = b.readEnum(Mode.class);
         String status = text(b);
         int count = b.readVarInt();
         if (count < 0 || count > PAGE_ROWS) throw new IllegalArgumentException("Invalid management page length");
@@ -372,7 +378,7 @@ public final class LookProtocol {
             rows.add(new Row(b.readUUID(), text(b), b.readVarLong(), b.readEnum(Kind.class),
                     text(b), b.readVarInt(), b.readBoolean()));
         }
-        return new ManagerPage(requestId, page, more, limits, status, List.copyOf(rows));
+        return new ManagerPage(requestId, page, more, limits, defaultMode, status, List.copyOf(rows));
     }
 
     private static void part(FriendlyByteBuf b, long id, int offset, byte[] bytes) {

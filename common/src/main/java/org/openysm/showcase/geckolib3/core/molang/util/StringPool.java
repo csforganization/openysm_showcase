@@ -31,11 +31,16 @@ public class StringPool {
         return new PublishedScope(outermost);
     }
 
+    /** Upper bound per decoded look and for the strings interned by published models in this JVM. */
+    public static boolean fitsPublishedBudget(int names, long chars) {
+        return names <= MAX_PUBLISHED_NAMES && chars <= MAX_PUBLISHED_CHARS;
+    }
+
     public static int computeIfAbsent(String str) {
         return POOL.computeIfAbsent(str, k -> {
             if (PUBLISHED.get() != null) {
                 synchronized (PUBLISHED_LOCK) {
-                    if (publishedNames >= MAX_PUBLISHED_NAMES || k.length() > MAX_PUBLISHED_CHARS - publishedChars) {
+                    if (!fitsPublishedBudget(publishedNames + 1, (long) publishedChars + k.length())) {
                         throw new IllegalStateException("Published MoLang string pool limit exceeded");
                     }
                     publishedNames++;

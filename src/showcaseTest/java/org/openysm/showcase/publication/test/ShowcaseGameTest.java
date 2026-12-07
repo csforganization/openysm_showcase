@@ -224,16 +224,16 @@ public final class ShowcaseGameTest {
                 }
             }
             case "far" -> command(server, "execute in minecraft:the_nether run tp ViewerA 352 140 352 0 0");
-            case "op" -> {
-                ServerPlayer player = server.getPlayerList().getPlayer("ViewerB");
+            case "op", "op-viewer-a" -> {
+                ServerPlayer player = server.getPlayerList().getPlayer(action.equals("op") ? "ViewerB" : "ViewerA");
                 server.getPlayerList().op(new NameAndId(player.getGameProfile()),
                         Optional.of(LevelBasedPermissionSet.OWNER), Optional.empty());
                 if (!Commands.LEVEL_ADMINS.check(player.permissions())) {
                     throw new IllegalStateException("Fixture OP promotion failed");
                 }
             }
-            case "deop" -> {
-                ServerPlayer player = server.getPlayerList().getPlayer("ViewerB");
+            case "deop", "deop-viewer-a" -> {
+                ServerPlayer player = server.getPlayerList().getPlayer(action.equals("deop") ? "ViewerB" : "ViewerA");
                 server.getPlayerList().deop(new NameAndId(player.getGameProfile()));
                 if (Commands.LEVEL_ADMINS.check(player.permissions())) {
                     throw new IllegalStateException("Fixture OP removal failed");

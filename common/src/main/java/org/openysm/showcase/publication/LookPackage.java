@@ -25,7 +25,6 @@ import java.util.Objects;
 /** Versioned, render-only player assets. No legacy serialization or client assembly runs here. */
 public final class LookPackage {
     public static final int VERSION = 5;
-    static final int MAX_FORM_BUTTONS = 256;
     static final int MAX_FORM_ID_BYTES = 256;
     static final int MAX_FORMS_PER_BUTTON = 256;
     public static final int MAX_FORM_OPTIONS = 256;
@@ -39,7 +38,7 @@ public final class LookPackage {
     public record Descriptor(String sha256, int packedBytes, int unpackedBytes) {}
 
     /** Stable diagnostic categories; they do not change the runtime package format. */
-    public enum Problem { AUDIO, EXPRESSION, KEYFRAMES, TEXTURE, SIZE, PACKED_SIZE }
+    public enum Problem { AUDIO, EXPRESSION, RESOURCE, TEXTURE, SIZE, PACKED_SIZE }
 
     public static final class Rejected extends IOException {
         @java.io.Serial

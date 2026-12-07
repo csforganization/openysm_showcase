@@ -41,6 +41,7 @@ public class ServerConfig {
     private static final String UPLOAD_COMMENT = "Maximum uploaded model package size in MB (1 MB = 1048576 bytes, 0 disables the file size limit)";
     private static final int LEGACY_MIN_BYTES = 64 * 1024;
     private static ModConfigSpec showcaseSpec;
+    private static ModConfigSpec.EnumValue<Mode> showcaseDefaultMode;
     private static ModConfigSpec.BooleanValue showcaseUploads;
     private static ModConfigSpec.DoubleValue showcaseUploadMb;
     private static ModConfigSpec.IntValue showcaseUploadsGlobal;
@@ -52,6 +53,8 @@ public class ServerConfig {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
         defineOptions(builder);
         builder.push("showcase");
+        showcaseDefaultMode = builder.comment("Initial appearance mode for players without a saved choice (VANILLA, LOCAL, PUBLIC)")
+                .defineEnum("DefaultAppearanceMode", Mode.LOCAL);
         showcaseUploads = builder.comment("Allow players to upload new public model packages")
                 .define("AllowUploads", DEFAULT_LIMITS.uploads());
         showcaseUploadMb = builder.comment(UPLOAD_COMMENT).defineInRange(UPLOAD_KEY,
@@ -77,18 +80,23 @@ public class ServerConfig {
                 showcaseUploadWindow.get(), showcasePullsPerClient.get(), showcasePullsGlobal.get());
     }
 
-    public static void saveShowcaseLimits(LookProtocol.Limits limits) {
-        if (!limits.valid() || showcaseSpec == null || !showcaseSpec.isLoaded()) {
-            throw new IllegalStateException("Invalid transfer settings or server config unavailable");
+    public static Mode getShowcaseDefaultMode() {
+        return showcaseSpec == null || !showcaseSpec.isLoaded() ? Mode.LOCAL : showcaseDefaultMode.get();
+    }
+
+    public static void saveShowcaseSettings(LookProtocol.Limits limits, Mode defaultMode) {
+        if (!limits.valid() || defaultMode == null || showcaseSpec == null || !showcaseSpec.isLoaded()) {
+            throw new IllegalStateException("Invalid Showcase settings or server config unavailable");
         }
         LookProtocol.Limits previous = getShowcaseLimits();
+        Mode previousMode = getShowcaseDefaultMode();
         double previousMb = showcaseUploadMb.get();
         try {
-            setShowcaseLimits(limits, (double) limits.maxUploadBytes() / BYTES_PER_MB);
+            setShowcaseSettings(limits, (double) limits.maxUploadBytes() / BYTES_PER_MB, defaultMode);
             showcaseSpec.save();
         } catch (RuntimeException failure) {
             try {
-                setShowcaseLimits(previous, previousMb);
+                setShowcaseSettings(previous, previousMb, previousMode);
             } catch (RuntimeException rollbackFailure) {
                 failure.addSuppressed(rollbackFailure);
             }
@@ -96,7 +104,8 @@ public class ServerConfig {
         }
     }
 
-    private static void setShowcaseLimits(LookProtocol.Limits limits, double uploadMb) {
+    private static void setShowcaseSettings(LookProtocol.Limits limits, double uploadMb, Mode defaultMode) {
+        showcaseDefaultMode.set(defaultMode);
         showcaseUploads.set(limits.uploads());
         showcaseUploadMb.set(uploadMb);
         showcaseUploadsGlobal.set(limits.uploadsGlobal());

@@ -47,7 +47,7 @@ public final class ShowcaseModeScreen extends Screen {
         return policy != null && policy.operator();
     }
 
-    private static String modeKey(Mode mode) {
+    static String modeKey(Mode mode) {
         return "mode." + mode.name().toLowerCase(Locale.ROOT);
     }
 
@@ -85,7 +85,8 @@ public final class ShowcaseModeScreen extends Screen {
             Mode mode = entry.getKey();
             Button button = entry.getValue();
             boolean canStayLocal = mode == Mode.LOCAL && ShowcaseClient.isRestoringAppearance();
-            button.active = (mode != current || canStayLocal) && (mode != Mode.PUBLIC || nextStatus.isEmpty());
+            button.active = (mode != current || canStayLocal || ShowcaseClient.inheritsDefaultMode())
+                    && (mode != Mode.PUBLIC || nextStatus.isEmpty());
             if (mode == Mode.PUBLIC && !connectionStatus.equals(nextStatus)) button.setTooltip(modeTooltip(mode, nextStatus));
         }
         connectionStatus = nextStatus;

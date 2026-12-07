@@ -53,6 +53,7 @@ public final class ShowcaseServer {
     private final LinkedHashSet<Peer> pendingSelects = new LinkedHashSet<>();
     private final Map<Peer, ActiveInspection> inspections = new LinkedHashMap<>();
     private Limits limits = ServerConfig.getShowcaseLimits();
+    private Mode defaultMode = ServerConfig.getShowcaseDefaultMode();
     private Defaults defaults = currentDefaults();
     private int untilPolicyPoll = POLICY_POLL_TICKS;
 
@@ -165,8 +166,8 @@ public final class ShowcaseServer {
         if (!available() || !canSend(player) || player.connection.player != player
                 || server.getPlayerList().getPlayer(player.getUUID()) != player) return;
         Peer peer = peers.get(player.getUUID());
-        if (request instanceof Hello) {
-            hello(player, peer);
+        if (request instanceof Hello hello) {
+            hello(player, peer, hello.localOnly());
             return;
         }
         if (peer == null || peer.connection != player.connection || peer.player() != player) return;
@@ -176,7 +177,7 @@ public final class ShowcaseServer {
             case Restore restore -> restore(peer, restore, now);
             case Offer offer -> {
                 if (peer.offerRate.take(now)) {
-                    refreshLimits();
+                    refreshSettings();
                     transfers.offer(peer, offer, now);
                 }
             }
@@ -195,13 +196,16 @@ public final class ShowcaseServer {
         }
     }
 
-    private void hello(ServerPlayer player, Peer previous) {
+    private void hello(ServerPlayer player, Peer previous, boolean localOnly) {
         if (previous != null && previous.connection == player.connection) {
             if (previous.helloRate.take(System.nanoTime())) sendPolicy(previous);
             return;
         }
         if (previous != null) disconnect(previous.connection);
+        refreshSettings();
         Peer peer = new Peer(player, files.saved.nextRevision());
+        peer.mode = localOnly ? Mode.LOCAL : defaultMode;
+        peer.kind = peer.mode == Mode.PUBLIC ? Kind.DEFAULT : Kind.VANILLA;
         peer.helloRate.take(System.nanoTime());
         applyLegacyOverride(peer);
         peers.put(peer.id, peer);
@@ -576,7 +580,7 @@ public final class ShowcaseServer {
                 untilPolicyPoll = POLICY_POLL_TICKS;
                 refreshPolicy();
             } else if (transfers.hasActiveTransfers()) {
-                refreshLimits();
+                refreshSettings();
             }
             flushSelects();
         }
@@ -586,7 +590,7 @@ public final class ShowcaseServer {
     }
 
     private void refreshPolicy() {
-        refreshLimits();
+        refreshSettings();
         Defaults currentDefaults = currentDefaults();
         if (!defaults.equals(currentDefaults)) {
             defaults = currentDefaults;
@@ -600,49 +604,53 @@ public final class ShowcaseServer {
         }
     }
 
-    private void refreshLimits() {
+    private void refreshSettings() {
         Limits current = ServerConfig.getShowcaseLimits();
-        if (!limits.equals(current)) applyLimits(current);
+        Mode initial = ServerConfig.getShowcaseDefaultMode();
+        if (!limits.equals(current) || defaultMode != initial) applySettings(current, initial);
     }
 
     private void manage(Peer peer, int page, long requestId, Request request, long now) {
         if (requestId <= 0 || !peer.managerRate.take(now)) return;
         if (!operator(peer)) {
             sendPolicy(peer);
-            send(peer, new ManagerPage(requestId, 0, false, limits, "denied", List.of()));
+            send(peer, new ManagerPage(requestId, 0, false, limits, defaultMode, "denied", List.of()));
             return;
         }
         String status = switch (request) {
-            case ChangeLimits change -> changeLimits(peer, change.expected(), change.limits());
+            case ChangeLimits change -> changeSettings(peer, change);
             case Revoke revoke -> revoke(peer, revoke);
             default -> "ok";
         };
         managerPage(peer, page, requestId, status);
     }
 
-    private String changeLimits(Peer actor, Limits expected, Limits requested) {
+    private String changeSettings(Peer actor, ChangeLimits change) {
+        Limits requested = change.limits();
         if (!requested.valid()) {
             OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} requested invalid limits {}", actor.id, requested);
             return "invalid_limits";
         }
-        refreshLimits();
-        if (!limits.equals(expected)) return "limits_changed";
+        refreshSettings();
+        if (!limits.equals(change.expected()) || defaultMode != change.expectedMode()) return "limits_changed";
         try {
-            ServerConfig.saveShowcaseLimits(requested);
+            ServerConfig.saveShowcaseSettings(requested, change.defaultMode());
         } catch (RuntimeException e) {
-            OpenYsmShowcase.LOGGER.warn("[Showcase] Operator {} could not save limits {}", actor.id, requested, e);
+            OpenYsmShowcase.LOGGER.warn("[Showcase] Operator {} could not save Showcase settings", actor.id, e);
             return "save_failed";
         }
-        Limits previous = limits;
-        applyLimits(requested);
-        OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} updated limits from {} to {}", actor.id, previous, requested);
+        OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} updated default mode from {} to {} and limits from {} to {}",
+                actor.id, defaultMode, change.defaultMode(), limits, requested);
+        applySettings(requested, change.defaultMode());
         return "updated";
     }
 
-    private void applyLimits(Limits next) {
+    private void applySettings(Limits next, Mode initial) {
+        boolean limitsChanged = !limits.equals(next);
         limits = next;
+        defaultMode = initial;
         for (Peer peer : peers.values()) {
-            transfers.enforceUploadPolicy(peer);
+            if (limitsChanged) transfers.enforceUploadPolicy(peer);
             sendPolicy(peer);
         }
     }
@@ -671,7 +679,7 @@ public final class ShowcaseServer {
         int page = Math.clamp(requestedPage, 0, Math.max(0, (rows.size() - 1) / PAGE_ROWS));
         int from = page * PAGE_ROWS;
         int to = Math.min(rows.size(), from + PAGE_ROWS);
-        send(actor, new ManagerPage(requestId, page, to < rows.size(), limits, status, rows.subList(from, to)));
+        send(actor, new ManagerPage(requestId, page, to < rows.size(), limits, defaultMode, status, rows.subList(from, to)));
     }
 
     private Row savedRow(UUID owner, ShowcaseSavedLooks.Snapshot snapshot) {
@@ -765,7 +773,7 @@ public final class ShowcaseServer {
     }
 
     private void sendPolicy(Peer peer) {
-        send(peer, new Policy(files.scope, limits, defaults.model, defaults.texture, operator(peer)));
+        send(peer, new Policy(files.scope, limits, defaults.model, defaults.texture, operator(peer), defaultMode));
     }
 
     private Appearance appearance(Peer peer) {
