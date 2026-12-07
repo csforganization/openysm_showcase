@@ -25,9 +25,10 @@ MC = "26.2"
 LOADER = "0.19.5"
 API = "0.161.1+26.2"
 GAMETEST = "4.0.23+4a7fa0819e"
+MINIMUM_FABRIC = ("0.19.3", "0.154.0+26.2", "4.0.21+4a7fa0819e")
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.15+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.16+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -66,14 +67,15 @@ def write_if_matches(archive, entry, target, sha256):
     target.write_bytes(data)
 
 
-def launch_inputs(home, work):
+def launch_inputs(home, work, versions=(LOADER, API, GAMETEST)):
+    loader_version, api_version, gametest_version = versions
     loom = home / "caches/fabric-loom"
     cache = home / "caches/modules-2/files-2.1"
     minecraft = loom / MC
     version = json.loads((minecraft / "mojang_minecraft_info.json").read_text())
-    loader = artifact(cache, f"net.fabricmc:fabric-loader:{LOADER}")
-    api = artifact(cache, f"net.fabricmc.fabric-api:fabric-api:{API}")
-    gametest = artifact(cache, f"net.fabricmc.fabric-api:fabric-gametest-api-v1:{GAMETEST}")
+    loader = artifact(cache, f"net.fabricmc:fabric-loader:{loader_version}")
+    api = artifact(cache, f"net.fabricmc.fabric-api:fabric-api:{api_version}")
+    gametest = artifact(cache, f"net.fabricmc.fabric-api:fabric-gametest-api-v1:{gametest_version}")
     with zipfile.ZipFile(loader) as archive:
         fabric = json.loads(archive.read("fabric-installer.json"))
     libraries = fabric["libraries"]
@@ -312,6 +314,7 @@ def main():
     parser.add_argument("--model-motion", action="store_true", help="Check observed animation state for an isolated imported model.")
     parser.add_argument("--motion-walk", type=int, metavar="ACTION_SLOT", help="Walk after playing the given zero-based imported-model action slot.")
     parser.add_argument("--model-id", help="Authored ID when the chosen archive contains wrapped or grouped models.")
+    parser.add_argument("--minimum-fabric", action="store_true", help="Run on the minimum supported Fabric Loader and API.")
     parser.add_argument("--native", action="store_true", help="Use the packaged OpenYSM native renderer and require it to load on all clients.")
     parser.add_argument("--wan", action="store_true", help="Apply seeded delay and loss to the isolated loopback only.")
     parser.add_argument("--timeout", type=int, default=240, help="Seconds allowed per stage.")
@@ -372,7 +375,9 @@ def export_evidence(work, destination):
     destination.mkdir(parents=True, exist_ok=False)
     for source in (work / "scenario.txt", work / "gametest.xml", work / "gametest-restarted.xml",
                    work / "signals/server-io-stats", work / "signals/inspection-custom.png",
-                   work / "signals-restarted/inspection-offline.png"):
+                   work / "signals/inspection-renderer-version.png", work / "signals/inspection-transfer-limits.png",
+                   work / "signals-restarted/inspection-offline.png",
+                   *sorted((work / "signals").glob("key-bindings-*"))):
         if source.is_file():
             shutil.copyfile(source, destination / source.name)
     print(f"Showcase evidence: {destination}", flush=True)
@@ -393,7 +398,9 @@ def run(args, work):
     java_home = args.jdk or os.environ.get("JAVA_HOME")
     java = str(Path(java_home).resolve() / "bin/java") if java_home else "java"
     javac = str(Path(java_home).resolve() / "bin/javac") if java_home else "javac"
-    client, server, api, gametest, natives, assets, asset_index, main_class = launch_inputs(args.gradle_home.resolve(), work)
+    fabric_versions = MINIMUM_FABRIC if args.minimum_fabric else (LOADER, API, GAMETEST)
+    print(f"Fabric Loader {fabric_versions[0]}, Fabric API {fabric_versions[1]}, GameTest {fabric_versions[2]}.", flush=True)
+    client, server, api, gametest, natives, assets, asset_index, main_class = launch_inputs(args.gradle_home.resolve(), work, fabric_versions)
     mode = ("smoke" if args.bind_smoke else "actions" if args.actions else "experience" if args.experience
             else "model-motion" if args.model_motion else "restart-policy" if restart_policy else "current")
     env = sanitized_env()
@@ -440,6 +447,11 @@ def run(args, work):
                                                f"pauseOnLostFocus:false\nenableVsync:false\nmaxFps:{max_fps}\n"
                                                "soundCategory_master:0.0\n"
                                                + ("guiScale:1\n" if args.experience or restart_policy or args.actions and role == "ViewerA" else ""))
+        if args.bind_smoke and role == "ViewerB":
+            with (directory / "options.txt").open("a", encoding="utf-8") as settings:
+                settings.write("version:4903\nonboardAccessibility:false\n")  # Minecraft 26.2 saved profile.
+                for action, key in (("lock_roulette", "f6"), ("debug_animation", "f7"), ("open_extra_player_render", "f8")):
+                    settings.write(f"key_key.openysm_showcase.{action}.desc:key.keyboard.{key}\n")
 
     imported_id = "showcase-fixture.ysm"
     action_id = "showcase-fixture"
@@ -568,6 +580,7 @@ def run(args, work):
             return start(stack, [*java_for(directory, signals, port), "-Xms256m", "-Xmx1536m",
                                  f"-Dorg.lwjgl.librarypath={natives}",
                                  f"-Dshowcase.test.role={role}", f"-Dshowcase.test.model={imported_id}",
+                                 f"-Dshowcase.test.verifyBindings={str(args.bind_smoke).lower()}",
                                  "-cp", classpath(client),
                                  main_class["client"], "--assetIndex", asset_index, "--assetsDir", str(assets),
                                  "--username", role, "--graphicsBackend", "opengl", "--width", "640",
@@ -591,6 +604,11 @@ def run(args, work):
             wait_for(f"{role} reconnect", (signals / f"joined-{role}").is_file, watch, args.timeout)
         join_clients(signals, watch)
         if args.bind_smoke:
+            for role in roles:
+                proof = (signals / f"key-bindings-{role}").read_text()
+                if not proof.startswith("true "):
+                    raise RuntimeError(f"Unexpected key defaults or saved bindings for {role}: {proof}")
+                print(f"{role} key bindings: {proof.removeprefix('true ')}.", flush=True)
             for action in ("stage", "op", "near", "deop"):
                 marker(signals, "server-action", action)
                 acknowledgement = signals / "server-applied"

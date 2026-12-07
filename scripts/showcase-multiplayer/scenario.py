@@ -1445,8 +1445,17 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
         path = signals / ack
         await_state(command, lambda: path.is_file() and path.read_text() == command)
 
-    def policy_matches(peers, packed):
-        return all(get(role, "maxPacked") == str(packed) for role in peers)
+    mib = 1 << 20
+    hard_cap = 256 * mib
+    fields = ("uploadsGlobal", "uploadWindow", "pullsPerClient", "pullsGlobal")
+    config_fields = ("UploadsGlobal", "UploadWindow", "PullsPerClient", "PullsGlobal")
+    defaults, migrated, edited = (4, 4, 2, 16), (3, 2, 1, 5), (6, 5, 3, 24)
+
+    def policy_matches(peers, packed, allow, knobs):
+        expected = dict(zip(fields, map(str, knobs)))
+        expected.update(maxUploadBytes=str(packed), maxPacked=str(packed or hard_cap), uploadsAllowed=str(allow).lower())
+        return all(all(report.get(key) == value for key, value in expected.items())
+                   for report in map(state, peers))
 
     def server_bodies():
         return list((work / "server").glob("**/openysm_showcase/saved-looks/*.look"))
@@ -1459,9 +1468,52 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
             evidence.write(message + "\n")
         print(message, flush=True)
 
-    def check_config(mb, allow):
-        require(tomllib.loads(config.read_text()).get("showcase") == {"AllowUploads": allow, "MaxUploadMB": mb},
-                "Server config did not retain the upload switch and numeric MB cap")
+    def check_config(mb, allow, knobs):
+        expected = dict(zip(config_fields, knobs), AllowUploads=allow, MaxUploadMB=mb)
+        actual = tomllib.loads(config.read_text()).get("showcase")
+        require(actual == expected, f"Expected persisted transfer settings {expected}, got {actual}")
+
+    def check_policy(stage, mb, allow, knobs, peers=roles):
+        await_state(f"{stage}: transfer policy on {', '.join(peers)}", lambda:
+                    policy_matches(peers, round(mb * mib), allow, knobs))
+        check_config(mb, allow, knobs)
+        for role in peers:
+            report = state(role)
+            note(f"{stage} {role}: " + ", ".join(f"{key}={report[key]}" for key in
+                 ("operator", "uploadsAllowed", "maxUploadBytes", "maxPacked", *fields)))
+
+    def screenshot(name):
+        action(f"inspect-screenshot {name}", staff)
+        result = signals / f"screenshot-{staff}"
+        await_state(f"{name} screenshot", lambda: result.is_file() and result.read_text() == name)
+
+    def open_limits(stage, mb, allow, knobs):
+        action(f"admin-cap {stage}", staff)
+        await_state("transfer settings show the current values at 240x160", lambda:
+                    get(staff, "limitsViewport") == "240x160"
+                    and get(staff, "limitsInputs") == ",".join(map(str, (mb, *knobs)))
+                    and get(staff, "limitsUploads") == str(allow).lower()
+                    and get(staff, "limitsSaveActive") == "false")
+
+    def edit_limits(stage, mb, allow, knobs):
+        action(f"limits-edit {str(allow).lower()} {mb} {' '.join(map(str, knobs))} {stage}", staff)
+
+    def save_limits(stage, mb, allow, knobs):
+        before = int(get(staff, "pages"))
+        edit_limits(stage, mb, allow, knobs)
+        action(f"limits-save {stage}", staff)
+        await_state(f"{stage}: OP save acknowledged", lambda:
+                    int(get(staff, "pages")) == before + 1 and get(staff, "managerStatus") == "updated"
+                    and get(staff, "limitsSaveActive") == "false")
+        check_policy(stage, mb, allow, knobs)
+
+    def raw_cap_probe(role, stage, target, status, expected_cap=None):
+        before = int(get(role, "pages"))
+        baseline = "" if expected_cap is None else f" {expected_cap}"
+        action(f"set-cap-raw {target} {stage}{baseline}", role)
+        await_state(f"{stage}: wire change request returned {status}", lambda:
+                    int(get(role, "pages")) == before + 1 and get(role, "managerStatus") == status
+                    and get(role, "managerProbeId") == get(role, "managerWireId"))
 
     def uploads_active(allow):
         marker_file = signals / "server-uploads-allowed"
@@ -1481,32 +1533,29 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
     def upload_denied(stage):
         action(f"public {stage}", staff)
         await_state("ordinary test peer can enter Public", lambda: get(staff, "viewerBKind") == "DEFAULT")
-        offer_count = int(get(staff, "offers"))
+        before = state(staff)
         action(f"select {stage}", staff)
-        await_state("disabled server rejects a valid client offer", lambda:
-                    get(staff, "uploadStatus") == "uploads_disabled" and int(get(staff, "offers")) > offer_count)
-        require(get(staff, "up") == "0" and get(staff, "operator") == "false",
-                "Disabled ordinary upload sent model bytes")
+        await_state("disabled policy blocks a new selection", lambda: get(staff, "clientStatus") == "uploads_disabled")
+        require(get(staff, "offers") == before["offers"] and get(staff, "up") == before["up"]
+                and get(staff, "operator") == "false", "Disabled selection sent a new offer or model bytes")
         action(f"local {stage}", staff)
         await_state("ordinary test peer returned to Local", lambda: get(staff, "clientMode") == "LOCAL")
 
-    await_state("initial Showcase policy on all three peers", lambda:
-                all(get(role, "ready") == "1" for role in roles))
-    initial_cap = 786_432 if args.migrate_policy else DEFAULT_UPLOAD_BYTES
-    require(policy_matches(roles, initial_cap), "Expected the initial upload cap in the negotiated policy")
-    initial_allow = not args.migrate_policy
-    check_config(initial_cap / (1 << 20), initial_allow)
+    initial_mb, initial_allow, initial_knobs = (0.75, False, migrated) if args.migrate_policy else (8, True, defaults)
+    check_policy("initial", initial_mb, initial_allow, initial_knobs)
     await_state("server reads the default or explicitly migrated upload switch", lambda: uploads_active(initial_allow))
     scope, address = (get(PUBLISHER, key) for key in ("serverScope", "serverAddress"))
     action("stage")
     if args.migrate_policy:
         fallback = tomllib.loads(global_config.read_text())["showcase"]
-        require(fallback["MaxUploadMB"] == 1.0 and fallback["AllowUploads"] is False,
-                "Global fallback cap and explicit false were not preserved")
+        require(fallback["MaxUploadMB"] == 1.0 and fallback["AllowUploads"] is False
+                and tuple(fallback[key] for key in config_fields) == migrated,
+                "Global fallback cap, upload switch or transfer knobs were not preserved")
         upload_denied("migrated-switch")
         require(not server_bodies(), "An upload was saved despite the closed switch")
         set_uploads(True)
-        note("The legacy world override took precedence, converted from 786432 bytes to 0.75 MB, and retained AllowUploads=false. Turning it on was applied on the same server.")
+        check_policy("migrated-reload", initial_mb, True, initial_knobs)
+        note("The legacy world override took precedence, converted 786432 bytes to 0.75 MB, and retained the upload switch and four non-default transfer settings.")
     action("public", PUBLISHER)
     await_state("ordinary publisher starts with public default", lambda: get(PUBLISHER, "publisherKind") == "DEFAULT")
     action("select pre-restart", PUBLISHER)
@@ -1520,22 +1569,47 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
             "Ordinary publisher did not send the full fixture above the forthcoming cap")
 
     set_uploads(False)
+    check_policy("closed-reload", initial_mb, False, initial_knobs)
     upload_denied("closed-switch")
-    require(server_bodies() == [old_body], "Closing the upload switch changed an approved body")
-    note("Ordinary publication succeeded with the switch on. Switching it off rejected another valid offer with zero model bytes and preserved the approved body.")
+    require(server_bodies() == [old_body] and get(PUBLISHER, "publisherSha") == digest,
+            "Closing the upload switch changed the approved appearance")
+    note("Ordinary publication succeeded with uploads enabled. Reloading the closed switch blocked a new selection and preserved the approved appearance.")
 
     action("op")
     await_state("ViewerB can manage saved looks", lambda: get(staff, "operator") == "true")
     action("model-menu cap", staff)
+    await_state("home panel is loaded", lambda: get(staff, "adminEntry") == "true")
+    screenshot("renderer-version")
     action("admin-open cap", staff)
-    await_state("cap editor belongs to a loaded administration page", lambda:
+    await_state("transfer settings belong to a loaded administration page", lambda:
                 get(staff, "roster") == f"Publisher:true:CUSTOM:{model}")
-    action("admin-cap", staff)
-    action("save-cap-mb 0.125", staff)
-    await_state("operator's 0.125 MB cap is acknowledged on all peers", lambda:
-                policy_matches(roles, LOW_UPLOAD_BYTES) and get(staff, "managerStatus") == "updated")
-    check_config(0.125, False)
-    action("menu-close cap", staff)
+    open_limits("before-edit", initial_mb, False, initial_knobs)
+    screenshot("transfer-limits")
+    save_limits("max-cap", 128, True, edited)
+    save_limits("disabled-cap", 0, True, edited)
+
+    wire_pages = int(get(staff, "pages"))
+    unchanged_config = config.read_bytes()
+    invalid = (("over-cap", "128.125", edited), ("negative-cap", "-1", edited),
+               ("nonnumeric-cap", "NaN", edited), ("uploads-global", 0, (33, *edited[1:])),
+               ("upload-window", 0, (edited[0], 0, *edited[2:])),
+               ("pulls-per-client", 0, (*edited[:2], 9, edited[3])),
+               ("pulls-global", 0, (*edited[:3], 65)))
+    for stage, mb, knobs in invalid:
+        # Flip the toggle in the draft so Save would be enabled if the invalid field were ignored.
+        edit_limits(stage, mb, False, knobs)
+        action(f"limits-try-invalid {stage}", staff)
+    # A reply to this later request fences any earlier replies on the same connection.
+    raw_cap_probe(staff, "stale-baseline", LOW_UPLOAD_BYTES, "limits_changed", 128 * mib)
+    require(int(get(staff, "pages")) == wire_pages + 1 and config.read_bytes() == unchanged_config
+            and policy_matches(roles, 0, True, edited), "An invalid or stale edit changed the policy or config")
+
+    raw_cap_probe(ordinary, "ordinary-limit-change", LOW_UPLOAD_BYTES, "denied")
+    require(get(ordinary, "rows") == "0" and config.read_bytes() == unchanged_config
+            and policy_matches(roles, 0, True, edited), "Ordinary wire change exposed the roster or changed the policy")
+    note("At 240x160 the OP edited each control. Invalid drafts disabled Save and left the policy and config unchanged. The server denied an ordinary wire change and rejected a stale OP baseline.")
+
+    save_limits("fractional-cap", 0.125, True, edited)
 
     action("public", ordinary)
     await_state("second ordinary player starts with public default", lambda: get(ordinary, "viewerAKind") == "DEFAULT")
@@ -1546,6 +1620,11 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
             f"Oversized selection sent {rejected.get('offers')} offers and {rejected.get('up')} bytes. "
             f"Saved files after rejection: {server_bodies()}")
 
+
+    save_limits("uploads-off", 0.125, False, edited)
+    action("limits-back before-reboot", staff)
+    await_state("Back returns to server management", lambda: get(staff, "adminScreen") == "true")
+    action("menu-close cap", staff)
 
     def matches_original(role):
         report = state(role)
@@ -1579,8 +1658,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
         owner_record.write_text(json.dumps(record), encoding="utf-8")
 
     signals, watch = reboot(remove_record_name if args.migrate_policy else None)
-    await_state("only the two observers negotiate the persisted cap", lambda: policy_matches(VIEWERS, LOW_UPLOAD_BYTES))
-    check_config(0.125, False)
+    check_policy("restarted", 0.125, False, edited, VIEWERS)
     await_state("disabled upload switch persists across server restart", lambda: uploads_active(False))
     require(all(get(role, "serverScope") == scope for role in VIEWERS) and world_scope.read_text() == scope,
             "Restart did not reopen the same dedicated world identity")
@@ -1596,6 +1674,9 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
     action("admin-open offline", staff)
     await_state("OP sees the sole saved player while offline", offline_row_name)
     row_name = offline_row_name()
+    open_limits("after-restart", 0.125, False, edited)
+    action("limits-back after-restart", staff)
+    await_state("Back returns to the loaded offline roster", lambda: get(staff, "adminScreen") == "true")
     saved_revision = int(get(staff, "managerCustomRevision"))
     require(saved_revision > 0 and get(staff, "down") == "0", "Roster had an invalid version or preloaded an unselected body")
 
@@ -1624,15 +1705,15 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
     require(owner_offline() and get(staff, "inLevel") == "false" and get(staff, "publisherKind") == "NONE"
             and get(staff, "down") == str(size) and get(staff, "pulls") == get(staff, "inspectionPulls"),
             "Offline preview was served through ordinary world tracking or did not download exactly its selected body")
-    action("inspect-screenshot offline", staff)
-    await_state("offline preview screenshot", lambda: (signals / f"screenshot-{staff}").is_file())
+    screenshot("offline")
     action("admin-close offline", staff)
     action("menu-close offline", staff)
     note("After restart the OP found the offline saved owner and rendered its exact model through inspection from the Nether. An ordinary player was denied listing, inspection, pull, and revoke.")
 
     rejoin_publisher()
+    check_policy("owner-rejoined", 0.125, False, edited, (PUBLISHER,))
     await_state("owner restores the retained appearance above the current cap", lambda:
-                policy_matches((PUBLISHER,), LOW_UPLOAD_BYTES) and get(PUBLISHER, "clientMode") == "PUBLIC"
+                policy_matches((PUBLISHER,), LOW_UPLOAD_BYTES, False, edited) and get(PUBLISHER, "clientMode") == "PUBLIC"
                 and matches_original(PUBLISHER))
     require((get(PUBLISHER, "serverScope"), get(PUBLISHER, "serverAddress")) == (scope, address),
             "Publisher rejoined a different world or address")
@@ -1661,7 +1742,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
 
     restart(PUBLISHER, revoke_while_offline, suffix="-revoked-reconnect")
     await_state("cold owner with stale saved preference falls back to Public default", lambda:
-                policy_matches((PUBLISHER,), LOW_UPLOAD_BYTES) and get(PUBLISHER, "clientMode") == "PUBLIC"
+                policy_matches((PUBLISHER,), LOW_UPLOAD_BYTES, False, edited) and get(PUBLISHER, "clientMode") == "PUBLIC"
                 and get(PUBLISHER, "publisherKind") == "DEFAULT" and get(PUBLISHER, "localSource") == "true"
                 and get(PUBLISHER, "clientStatus") == "restore_unavailable"
                 and get(PUBLISHER, "selfModel") == get(PUBLISHER, "publisherModel"))

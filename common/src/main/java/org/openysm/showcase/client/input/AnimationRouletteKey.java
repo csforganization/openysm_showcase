@@ -22,7 +22,7 @@ public final class AnimationRouletteKey {
 
     public static final KeyMapping KEY_ROULETTE = KeyMappingFactory.createInGameNone("key.openysm_showcase.animation_roulette.desc", InputConstants.Type.KEYSYM, 90, KeyMappingFactory.YSM_CATEGORY);
 
-    public static final KeyMapping KEY_LOCK = KeyMappingFactory.createInGameAlt("key.openysm_showcase.lock_roulette.desc", InputConstants.Type.KEYSYM, 76, KeyMappingFactory.YSM_CATEGORY);
+    public static final KeyMapping KEY_LOCK = KeyMappingFactory.createInGameAlt("key.openysm_showcase.lock_roulette.desc", InputConstants.Type.KEYSYM, InputConstants.UNKNOWN.getValue(), KeyMappingFactory.YSM_CATEGORY);
 
     private AnimationRouletteKey() {
     }

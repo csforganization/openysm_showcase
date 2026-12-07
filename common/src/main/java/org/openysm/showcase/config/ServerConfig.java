@@ -15,7 +15,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.List;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
-import static org.openysm.showcase.publication.LookProtocol.BYTES_PER_MB;
+import static org.openysm.showcase.publication.LookProtocol.*;
 
 public class ServerConfig {
 
@@ -37,51 +37,72 @@ public class ServerConfig {
 
     public static ModConfigSpec.ConfigValue<List<String>> CLIENT_NOT_DISPLAY_MODELS;
 
-    private static final double DEFAULT_UPLOAD_MB = 8;
     private static final String UPLOAD_KEY = "MaxUploadMB";
-    private static final String UPLOAD_COMMENT = "Maximum uploaded model package size in MB (1 MB = 1048576 bytes)";
+    private static final String UPLOAD_COMMENT = "Maximum uploaded model package size in MB (1 MB = 1048576 bytes, 0 disables the file size limit)";
+    private static final int LEGACY_MIN_BYTES = 64 * 1024;
     private static ModConfigSpec showcaseSpec;
     private static ModConfigSpec.BooleanValue showcaseUploads;
     private static ModConfigSpec.DoubleValue showcaseUploadMb;
+    private static ModConfigSpec.IntValue showcaseUploadsGlobal;
+    private static ModConfigSpec.IntValue showcaseUploadWindow;
+    private static ModConfigSpec.IntValue showcasePullsPerClient;
+    private static ModConfigSpec.IntValue showcasePullsGlobal;
 
     public static ModConfigSpec buildSpec() {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
         defineOptions(builder);
         builder.push("showcase");
         showcaseUploads = builder.comment("Allow players to upload new public model packages")
-                .define("AllowUploads", true);
-        showcaseUploadMb = builder.comment(UPLOAD_COMMENT).defineInRange(UPLOAD_KEY, DEFAULT_UPLOAD_MB,
-                (double) LookProtocol.MIN_PACKED / BYTES_PER_MB, (double) LookProtocol.MAX_PACKED / BYTES_PER_MB);
+                .define("AllowUploads", DEFAULT_LIMITS.uploads());
+        showcaseUploadMb = builder.comment(UPLOAD_COMMENT).defineInRange(UPLOAD_KEY,
+                (double) DEFAULT_LIMITS.maxUploadBytes() / BYTES_PER_MB, 0.0, MAX_UPLOAD_MB);
+        showcaseUploadsGlobal = builder.comment("Maximum simultaneous uploads across the server")
+                .defineInRange("UploadsGlobal", DEFAULT_LIMITS.uploadsGlobal(), 1, MAX_UPLOADS_GLOBAL);
+        showcaseUploadWindow = builder.comment("Maximum chunks granted per upload window")
+                .defineInRange("UploadWindow", DEFAULT_LIMITS.uploadWindow(), 1, MAX_UPLOAD_WINDOW);
+        showcasePullsPerClient = builder.comment("Maximum simultaneous downloads per player")
+                .defineInRange("PullsPerClient", DEFAULT_LIMITS.pullsPerClient(), 1, MAX_PULLS_PER_CLIENT);
+        showcasePullsGlobal = builder.comment("Maximum simultaneous downloads across the server")
+                .defineInRange("PullsGlobal", DEFAULT_LIMITS.pullsGlobal(), 1, MAX_PULLS_GLOBAL);
         builder.pop();
         showcaseSpec = builder.build();
         return showcaseSpec;
     }
 
-    public static boolean allowShowcaseUploads() {
-        return showcaseSpec == null || !showcaseSpec.isLoaded() || showcaseUploads.get();
-    }
-
     public static LookProtocol.Limits getShowcaseLimits() {
-        double mb = showcaseSpec != null && showcaseSpec.isLoaded() ? showcaseUploadMb.get() : DEFAULT_UPLOAD_MB;
-        return new LookProtocol.Limits((int) Math.round(mb * BYTES_PER_MB));
+        if (showcaseSpec == null || !showcaseSpec.isLoaded()) return DEFAULT_LIMITS;
+        double mb = showcaseUploadMb.get();
+        int bytes = mb == 0 ? 0 : Math.max(1, (int) Math.round(mb * BYTES_PER_MB));
+        return new LookProtocol.Limits(showcaseUploads.get(), bytes, showcaseUploadsGlobal.get(),
+                showcaseUploadWindow.get(), showcasePullsPerClient.get(), showcasePullsGlobal.get());
     }
 
     public static void saveShowcaseLimits(LookProtocol.Limits limits) {
         if (!limits.valid() || showcaseSpec == null || !showcaseSpec.isLoaded()) {
-            throw new IllegalStateException("Invalid upload size or server config unavailable");
+            throw new IllegalStateException("Invalid transfer settings or server config unavailable");
         }
-        double previous = showcaseUploadMb.get();
+        LookProtocol.Limits previous = getShowcaseLimits();
+        double previousMb = showcaseUploadMb.get();
         try {
-            showcaseUploadMb.set((double) limits.maxPacked() / BYTES_PER_MB);
+            setShowcaseLimits(limits, (double) limits.maxUploadBytes() / BYTES_PER_MB);
             showcaseSpec.save();
         } catch (RuntimeException failure) {
             try {
-                showcaseUploadMb.set(previous);
+                setShowcaseLimits(previous, previousMb);
             } catch (RuntimeException rollbackFailure) {
                 failure.addSuppressed(rollbackFailure);
             }
             throw failure;
         }
+    }
+
+    private static void setShowcaseLimits(LookProtocol.Limits limits, double uploadMb) {
+        showcaseUploads.set(limits.uploads());
+        showcaseUploadMb.set(uploadMb);
+        showcaseUploadsGlobal.set(limits.uploadsGlobal());
+        showcaseUploadWindow.set(limits.uploadWindow());
+        showcasePullsPerClient.set(limits.pullsPerClient());
+        showcasePullsGlobal.set(limits.pullsGlobal());
     }
 
     /** Run before config loading removes obsolete fields. The source may be a default template. */
@@ -94,8 +115,8 @@ public class ServerConfig {
             }
             if (config.contains("showcase." + UPLOAD_KEY)
                     || !config.contains("showcase.MaxPackedBytes") && !config.contains("showcase.MaxUnpackedBytes")) return;
-            int packed = oldBytes(config, "showcase.MaxPackedBytes", 8 * BYTES_PER_MB, LookProtocol.MAX_PACKED);
-            int unpacked = oldBytes(config, "showcase.MaxUnpackedBytes", 32 * BYTES_PER_MB, LookProtocol.MAX_UNPACKED);
+            int packed = oldBytes(config, "showcase.MaxPackedBytes", DEFAULT_LIMITS.maxUploadBytes(), 32 * BYTES_PER_MB);
+            int unpacked = oldBytes(config, "showcase.MaxUnpackedBytes", 32 * BYTES_PER_MB, 64 * BYTES_PER_MB);
             config.set("showcase." + UPLOAD_KEY, (double) Math.min(packed, unpacked) / BYTES_PER_MB);
             config.setComment("showcase." + UPLOAD_KEY, UPLOAD_COMMENT);
             Path directory = destination.getParent();
@@ -116,7 +137,7 @@ public class ServerConfig {
 
     private static int oldBytes(CommentedConfig config, String key, int fallback, int max) {
         Object value = config.get(key);
-        if (value instanceof Number number && number.longValue() >= LookProtocol.MIN_PACKED && number.longValue() <= max) {
+        if (value instanceof Number number && number.longValue() >= LEGACY_MIN_BYTES && number.longValue() <= max) {
             return number.intValue();
         }
         return fallback;

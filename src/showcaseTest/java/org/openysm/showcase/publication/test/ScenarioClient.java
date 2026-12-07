@@ -1,5 +1,6 @@
 package org.openysm.showcase.publication.test;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import org.openysm.showcase.capability.PlayerCapability;
 import org.openysm.showcase.capability.ProjectileCapability;
 import org.openysm.showcase.capability.StarModelsCapability;
@@ -14,6 +15,7 @@ import org.openysm.showcase.client.gui.button.PackIconButton;
 import org.openysm.showcase.client.gui.PlayerModelScreen;
 import org.openysm.showcase.client.gui.ShowcaseAdminScreen;
 import org.openysm.showcase.client.gui.ShowcaseModeScreen;
+import org.openysm.showcase.client.input.AnimationRouletteKey;
 import org.openysm.showcase.config.ExtraPlayerRenderConfig;
 import org.openysm.showcase.internal.gui.ModernPlayerTextureScreen;
 import org.openysm.showcase.internal.gui.OptionScreen;
@@ -32,11 +34,15 @@ import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.CycleButton;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.gui.screens.DeathScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.input.CharacterEvent;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.client.multiplayer.ClientPacketListener;
@@ -59,6 +65,10 @@ public final class ScenarioClient implements ClientModInitializer {
     private static final String TEXTURE = "surface";
     private static final String LOOK_MENU = "gui.openysm_showcase.showcase.";
     private static final String ADMIN_BUTTON = LOOK_MENU + "admin.title";
+    private static final String LIMITS_TITLE = LOOK_MENU + "limits.title";
+    private static final String LIMITS_SAVE = "gui.openysm_showcase.config.save";
+    private static final List<String> LIMITS_FIELDS = List.of("size", "uploads_global", "upload_window",
+            "pulls_client", "pulls_global");
     private static final UUID PUBLISHER = UUIDUtil.createOfflinePlayerUUID("Publisher");
     private static final UUID VIEWER_A = UUIDUtil.createOfflinePlayerUUID("ViewerA");
     private static final UUID VIEWER_B = UUIDUtil.createOfflinePlayerUUID("ViewerB");
@@ -171,6 +181,7 @@ public final class ScenarioClient implements ClientModInitializer {
             syntheticLocalFolder = modelScreen.children().stream().anyMatch(widget -> widget instanceof PackIconButton pack
                     && pack.packPath().equals("local/"));
         }
+        var limits = policy.limits();
         var state = new StringBuilder()
                 .append("ready=1\n")
                 .append("connections=").append(connections).append('\n')
@@ -229,7 +240,13 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("publisherBoundModel=").append(publisherCapability == null ? "" : publisherCapability.getModelId()).append('\n')
                 .append("operator=").append(policy.operator()).append('\n')
                 .append("serverScope=").append(policy.serverScope()).append('\n')
-                .append("maxPacked=").append(policy.limits().maxPacked()).append('\n')
+                .append("maxPacked=").append(limits.packedLimit()).append('\n')
+                .append("maxUploadBytes=").append(limits.maxUploadBytes()).append('\n')
+                .append("uploadsAllowed=").append(limits.uploads()).append('\n')
+                .append("uploadsGlobal=").append(limits.uploadsGlobal()).append('\n')
+                .append("uploadWindow=").append(limits.uploadWindow()).append('\n')
+                .append("pullsPerClient=").append(limits.pullsPerClient()).append('\n')
+                .append("pullsGlobal=").append(limits.pullsGlobal()).append('\n')
                 .append("defaultModel=").append(policy.defaultModel()).append('\n')
                 .append("defaultTexture=").append(policy.defaultTexture()).append('\n')
                 .append("publicSelects=").append(WireTap.PUBLIC_SELECTS.get()).append('\n')
@@ -310,6 +327,12 @@ public final class ScenarioClient implements ClientModInitializer {
         appendAppearance(state, "viewerA", viewerA);
         appendAppearance(state, "viewerB", viewerB);
         appendInspection(state, screen);
+        if (isLimitsScreen(screen)) {
+            state.append("limitsViewport=").append(screen.width).append('x').append(screen.height).append('\n')
+                    .append("limitsInputs=").append(String.join(",", limitsFields(screen).stream().map(EditBox::getValue).toList())).append('\n')
+                    .append("limitsUploads=").append(limitsToggle(screen).getValue()).append('\n')
+                    .append("limitsSaveActive=").append(modelWidget(screen, LIMITS_SAVE).orElseThrow().active).append('\n');
+        }
         if (experience) {
             var draw = WireTap.world;
             state.append("publisherEntityInView=").append(publisherInLevel != null && !publisherInLevel.isRemoved()).append('\n');
@@ -463,6 +486,46 @@ public final class ScenarioClient implements ClientModInitializer {
         screen.mouseReleased(event);
     }
 
+    private static boolean isLimitsScreen(Screen screen) {
+        return screen != null && hasLabel(screen.getTitle().getContents(), LIMITS_TITLE);
+    }
+
+    private static List<EditBox> limitsFields(Screen screen) {
+        if (!isLimitsScreen(screen)) throw new IllegalStateException("Expected the transfer settings screen");
+        var fields = screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast).toList();
+        if (fields.size() != LIMITS_FIELDS.size()) throw new IllegalStateException("Expected five transfer settings fields");
+        for (int i = 0; i < fields.size(); i++) {
+            if (!hasLabel(fields.get(i).getMessage().getContents(), LOOK_MENU + "limits." + LIMITS_FIELDS.get(i))) {
+                throw new IllegalStateException("Unexpected transfer settings field at index " + i);
+            }
+        }
+        return fields;
+    }
+
+    private static CycleButton<?> limitsToggle(Screen screen) {
+        var toggles = screen.children().stream().filter(widget -> widget instanceof CycleButton<?>).toList();
+        if (toggles.size() != 1 || !(((CycleButton<?>) toggles.getFirst()).getValue() instanceof Boolean)) {
+            throw new IllegalStateException("Expected one boolean upload switch");
+        }
+        return (CycleButton<?>) toggles.getFirst();
+    }
+
+    private static void editLimits(Screen screen, String[] input) {
+        var fields = limitsFields(screen);
+        boolean uploads = Boolean.parseBoolean(input[1]);
+        var toggle = limitsToggle(screen);
+        if (!toggle.getValue().equals(uploads)) click(screen, toggle);
+        for (int i = 0; i < fields.size(); i++) {
+            var field = fields.get(i);
+            String value = input[i + 2];
+            if (field.getValue().equals(value)) continue;
+            click(screen, field);
+            screen.keyPressed(new KeyEvent(org.lwjgl.glfw.GLFW.GLFW_KEY_A, 0, org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL));
+            for (int point : value.codePoints().toArray()) screen.charTyped(new CharacterEvent(point));
+            if (!value.equals(field.getValue())) throw new IllegalStateException("Could not edit " + LIMITS_FIELDS.get(i));
+        }
+    }
+
     private static void chooseTexture(ModernPlayerTextureScreen screen, String name) {
         try {
             var rows = OptionScreen.class.getDeclaredField("activeRows");
@@ -507,16 +570,21 @@ public final class ScenarioClient implements ClientModInitializer {
             case "motion-camera" -> Minecraft.getInstance().options.setCameraType(CameraType.THIRD_PERSON_BACK);
             case "motion-chat-key" -> {
                 var client = Minecraft.getInstance();
+                var lock = AnimationRouletteKey.KEY_LOCK;
+                var original = InputConstants.getKey(lock.saveString());
+                int keyCode = org.lwjgl.glfw.GLFW.GLFW_KEY_L;
                 client.gui.setScreen(new net.minecraft.client.gui.screens.ChatScreen("", true));
                 try {
+                    lock.setKey(InputConstants.Type.KEYSYM.getOrCreate(keyCode));
                     var key = net.minecraft.client.KeyboardHandler.class.getDeclaredMethod("keyPress", long.class,
                             int.class, net.minecraft.client.input.KeyEvent.class);
                     key.setAccessible(true);
                     key.invoke(client.keyboardHandler, client.getWindow().handle(), 1,
-                            new net.minecraft.client.input.KeyEvent(76, 0, 0));
+                            new KeyEvent(keyCode, 0, 0));
                 } catch (ReflectiveOperationException failure) {
                     throw new IllegalStateException("Could not dispatch the lock key through chat", failure);
                 } finally {
+                    lock.setKey(original);
                     client.gui.setScreen(null);
                 }
             }
@@ -585,15 +653,27 @@ public final class ScenarioClient implements ClientModInitializer {
             }
             case "admin-refresh" -> click(Minecraft.getInstance().gui.screen(), LOOK_MENU + "admin.refresh");
             case "admin-revoke" -> click(Minecraft.getInstance().gui.screen(), LOOK_MENU + "admin.revoke_short");
-            case "admin-cap" -> click(Minecraft.getInstance().gui.screen(), LOOK_MENU + "limits.title");
-            case "save-cap-mb" -> {
-                var screen = Minecraft.getInstance().gui.screen();
-                var fields = screen.children().stream().filter(net.minecraft.client.gui.components.EditBox.class::isInstance)
-                        .map(net.minecraft.client.gui.components.EditBox.class::cast).toList();
-                if (fields.size() != 1) throw new IllegalStateException("Expected one upload size field");
-                fields.getFirst().setValue(input[1]);
-                click(screen, "gui.openysm_showcase.config.save");
+            case "admin-cap" -> {
+                var client = Minecraft.getInstance();
+                var screen = client.gui.screen();
+                screen.resize(240, 160);
+                click(screen, LIMITS_TITLE);
+                screen = client.gui.screen();
+                if (!isLimitsScreen(screen)) throw new IllegalStateException("Manager did not open transfer settings");
+                screen.resize(240, 160);
             }
+            case "limits-edit" -> editLimits(Minecraft.getInstance().gui.screen(), input);
+            case "limits-save" -> click(Minecraft.getInstance().gui.screen(), LIMITS_SAVE);
+            case "limits-try-invalid" -> {
+                var screen = Minecraft.getInstance().gui.screen();
+                var save = modelWidget(screen, LIMITS_SAVE).orElseThrow();
+                if (save.active || !save.visible) throw new IllegalStateException("Invalid limits did not disable Save");
+                var event = new MouseButtonEvent(save.getX() + save.getWidth() / 2.0,
+                        save.getY() + save.getHeight() / 2.0, new MouseButtonInfo(0, 0));
+                screen.mouseClicked(event, false);
+                screen.mouseReleased(event);
+            }
+            case "limits-back" -> click(Minecraft.getInstance().gui.screen(), "gui.back");
             case "admin-close" -> ((ShowcaseAdminScreen) Minecraft.getInstance().gui.screen()).onClose();
             case "inspect-row", "inspect-cancel-on-pull" -> {
                 var screen = (ShowcaseAdminScreen) Minecraft.getInstance().gui.screen();
@@ -704,15 +784,23 @@ public final class ScenarioClient implements ClientModInitializer {
             }
             case "manage" -> {
                 if (input[1].equals("operator")) ShowcaseClient.manage(0);
-                else send(new LookProtocol.Manager(nextAdminRequest(), 0));
+                else {
+                    managerProbeId = nextAdminRequest();
+                    send(new LookProtocol.Manager(managerProbeId, 0));
+                }
             }
             case "abandon-page" -> {
                 managerProbeId = ShowcaseClient.manage(0);
                 ShowcaseClient.abandonManagerRequest(managerProbeId);
             }
             case "clamped-page" -> managerProbeId = ShowcaseClient.manage(99);
-            case "set-cap-raw" -> send(new LookProtocol.ChangeLimits(nextAdminRequest(), 0,
-                    new LookProtocol.Limits(Integer.parseInt(input[1]))));
+            case "set-cap-raw" -> {
+                var limits = ShowcaseClient.policy().limits();
+                var expected = input.length > 3 ? withUploadCap(limits, Integer.parseInt(input[3])) : limits;
+                managerProbeId = nextAdminRequest();
+                send(new LookProtocol.ChangeLimits(managerProbeId, 0, expected,
+                        withUploadCap(limits, Integer.parseInt(input[1]))));
+            }
             case "inspect-raw" -> {
                 inspectionProbeId = nextAdminRequest();
                 send(new LookProtocol.Inspect(inspectionProbeId, PUBLISHER, 0));
@@ -730,6 +818,11 @@ public final class ScenarioClient implements ClientModInitializer {
             case "ack" -> send(new LookProtocol.PullAck(WireTap.CANCEL_TEST_PULL, Integer.parseInt(input[1])));
             default -> throw new IllegalStateException("Unknown scenario input: " + input[0]);
         }
+    }
+
+    private static LookProtocol.Limits withUploadCap(LookProtocol.Limits limits, int bytes) {
+        return new LookProtocol.Limits(limits.uploads(), bytes, limits.uploadsGlobal(), limits.uploadWindow(),
+                limits.pullsPerClient(), limits.pullsGlobal());
     }
 
     private static long nextAdminRequest() {

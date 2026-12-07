@@ -72,7 +72,7 @@ public final class ShowcaseGameTest {
                 Signals.write("server-presence", current);
             }
             if (Boolean.getBoolean("showcase.test.uploadPolicy")) {
-                boolean currentUploads = ServerConfig.allowShowcaseUploads();
+                boolean currentUploads = ServerConfig.getShowcaseLimits().uploads();
                 if (uploadsAllowed == null || currentUploads != uploadsAllowed) {
                     uploadsAllowed = currentUploads;
                     Signals.write("server-uploads-allowed", Boolean.toString(currentUploads));

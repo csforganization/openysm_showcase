@@ -189,11 +189,11 @@ public final class ShowcaseClient {
         return session.sendManagerRequest(requestId, new Manager(requestId, page));
     }
 
-    public static long changeLimits(int page, Limits limits) {
+    public static long changeLimits(int page, Limits expected, Limits limits) {
         Session session = current;
         if (session == null || session.policy == null || page < 0 || limits == null || !limits.valid()) return 0;
         long requestId = session.beginManagerRequest();
-        return session.sendManagerRequest(requestId, new ChangeLimits(requestId, page, limits));
+        return session.sendManagerRequest(requestId, new ChangeLimits(requestId, page, expected, limits));
     }
 
     public static long revoke(int page, UUID owner, long revision) {
@@ -685,6 +685,10 @@ public final class ShowcaseClient {
             if (sourceHash != null && sourceHash.equals(previewSourceHash) && previewModel.equals(model)
                     && (preview ? TRANSFERS.isUploading(this, intent) : selfUsesSource && canCosmetics())) {
                 // A model tile carries its default preview texture. Only the texture picker changes the current choice.
+                return true;
+            }
+            if (trusted && !policy.limits().uploads()) {
+                status = "uploads_disabled";
                 return true;
             }
             markUserChoice();

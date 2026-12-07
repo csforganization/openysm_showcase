@@ -555,9 +555,13 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
         }
         String page = String.format("%d/%d", getCurrentPage() + 1, maxPage + 1);
         guiGraphics.centeredText(this.font, page, this.guiLeft + 138 + 141, this.guiTop + 219, 0xFFF3EEE0);
-        String renderer = NativeLibLoader.isLoaded() && !GeneralConfig.USE_COMPATIBILITY_RENDERER.get() ? "SIMD" : "Java fallback";
+        boolean useSimd = NativeLibLoader.isLoaded() && !GeneralConfig.USE_COMPATIBILITY_RENDERER.get();
         String version = Platform.getMod(OpenYsmShowcase.MOD_ID).getVersion();
-        guiGraphics.text(this.font, version + " (" + renderer + ")", this.guiLeft + 2, this.guiTop + 226, 0xFF555555);
+        Component versionLabel = Component.literal(version + " (")
+                .append(Component.literal(useSimd ? "SIMD" : "Java")
+                        .withStyle(useSimd ? ChatFormatting.GREEN : ChatFormatting.YELLOW))
+                .append(useSimd ? ")" : " fallback)");
+        guiGraphics.text(this.font, versionLabel, this.guiLeft + 2, this.guiTop + 226, 0xFF555555);
         renderBreadcrumb(guiGraphics, mouseX, mouseY);
         if (this.refreshStatus != ClientModelManager.LocalRefreshStatus.IDLE) {
             guiGraphics.enableScissor(this.guiLeft + 362, this.guiTop + 215, this.guiLeft + 418, this.guiTop + 229);

@@ -23,10 +23,6 @@ import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 import static org.openysm.showcase.publication.LookProtocol.CHUNK_BYTES;
-import static org.openysm.showcase.publication.LookProtocol.DEFAULT_PULLS_GLOBAL;
-import static org.openysm.showcase.publication.LookProtocol.DEFAULT_PULLS_PER_CLIENT;
-import static org.openysm.showcase.publication.LookProtocol.DEFAULT_UPLOADS_GLOBAL;
-import static org.openysm.showcase.publication.LookProtocol.DEFAULT_UPLOAD_WINDOW;
 import static org.openysm.showcase.publication.LookProtocol.MAX_UNPACKED;
 import static org.openysm.showcase.publication.LookProtocol.PULL_WINDOW;
 
@@ -45,11 +41,6 @@ final class ShowcaseTransfers {
 
     interface Host {
         Limits limits();
-        boolean uploadsAllowed();
-        default int uploadsGlobal() { return DEFAULT_UPLOADS_GLOBAL; }
-        default int uploadWindow() { return DEFAULT_UPLOAD_WINDOW; }
-        default int pullsPerClient() { return DEFAULT_PULLS_PER_CLIENT; }
-        default int pullsGlobal() { return DEFAULT_PULLS_GLOBAL; }
         long now();
         int bandwidthMbps();
         boolean canChoose(Peer peer);
@@ -104,13 +95,13 @@ final class ShowcaseTransfers {
         if (offer.intent() != peer.intent || peer.mode != Mode.PUBLIC) reason = "stale";
         else if (!server.canChoose(peer)) reason = "switch_denied";
         else if (!peer.offerAllowed) reason = "stale";
-        else if (!server.uploadsAllowed()) reason = "uploads_disabled";
+        else if (!limits.uploads()) reason = "uploads_disabled";
         else if (offer.packedBytes() <= 8 || offer.unpackedBytes() <= 0) reason = "invalid_offer";
-        else if (offer.packedBytes() > limits.maxPacked()) reason = "size_limit";
+        else if (offer.packedBytes() > limits.packedLimit()) reason = "size_limit";
         else if (offer.unpackedBytes() > MAX_UNPACKED) reason = "pack_unpacked";
         else if (!SHA256.matcher(offer.sha256()).matches() || !ShowcaseServer.safeText(offer.label(), false)
                 || !ShowcaseServer.safeText(offer.texture(), true)) reason = "invalid_offer";
-        else if (uploads.size() >= server.uploadsGlobal()) reason = "busy";
+        else if (uploads.size() >= limits.uploadsGlobal()) reason = "busy";
         if (reason != null) {
             server.send(peer, new UploadResult(offer.intent(), false, reason));
             return;
@@ -162,7 +153,7 @@ final class ShowcaseTransfers {
 
     private void permit(Upload upload) {
         int chunksLeft = Math.ceilDiv(upload.offer.packedBytes() - upload.offset, CHUNK_BYTES);
-        upload.window = Math.min(chunksLeft, server.uploadWindow());
+        upload.window = Math.min(chunksLeft, server.limits().uploadWindow());
         if (!server.send(upload.owner, new UploadPermit(upload.offer.intent(), upload.offset, upload.window))) {
             stopUpload(upload.owner, null);
         }
@@ -260,8 +251,8 @@ final class ShowcaseTransfers {
         if (upload == null) return;
         Limits limits = server.limits();
         if (!server.canChoose(peer)) stopUpload(peer, "switch_denied");
-        else if (!server.uploadsAllowed()) stopUpload(peer, "uploads_disabled");
-        else if (upload.offer.packedBytes() > limits.maxPacked()) stopUpload(peer, "size_limit");
+        else if (!limits.uploads()) stopUpload(peer, "uploads_disabled");
+        else if (upload.offer.packedBytes() > limits.packedLimit()) stopUpload(peer, "size_limit");
     }
 
     void stopUpload(Peer peer, String status) {
@@ -346,7 +337,8 @@ final class ShowcaseTransfers {
     }
 
     private boolean pullLimitReached(Peer viewer, LookPackage.Descriptor wanted) {
-        if (downloads.size() >= server.pullsGlobal() || viewer.activeDownloads >= server.pullsPerClient()) return true;
+        Limits limits = server.limits();
+        if (downloads.size() >= limits.pullsGlobal() || viewer.activeDownloads >= limits.pullsPerClient()) return true;
         for (Download active : viewer.downloads.values()) {
             var descriptor = active.saved == null ? active.content.descriptor : active.saved.body();
             if (descriptor.equals(wanted)) return true;
@@ -385,7 +377,7 @@ final class ShowcaseTransfers {
             // pulls become ready together. Wire acknowledgements still cover eight chunks.
             int chunks = PULL_WINDOW;
             long bytesPerSecond = bytesPerSecond();
-            while (chunks > 1 && (long) chunks * CHUNK_BYTES * server.pullsGlobal()
+            while (chunks > 1 && (long) chunks * CHUNK_BYTES * server.limits().pullsGlobal()
                     > READ_AHEAD_SECONDS * bytesPerSecond) chunks /= 2;
             int untilAck = PULL_WINDOW - (download.sent / CHUNK_BYTES) % PULL_WINDOW;
             int remaining = download.content.descriptor.packedBytes() - download.sent;

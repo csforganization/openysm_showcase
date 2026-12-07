@@ -589,18 +589,20 @@ public final class ShowcaseServer {
             return;
         }
         String status = switch (request) {
-            case ChangeLimits change -> changeLimits(peer, change.limits());
+            case ChangeLimits change -> changeLimits(peer, change.expected(), change.limits());
             case Revoke revoke -> revoke(peer, revoke);
             default -> "ok";
         };
         managerPage(peer, page, requestId, status);
     }
 
-    private String changeLimits(Peer actor, Limits requested) {
+    private String changeLimits(Peer actor, Limits expected, Limits requested) {
         if (!requested.valid()) {
             OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} requested invalid limits {}", actor.id, requested);
             return "invalid_limits";
         }
+        refreshLimits();
+        if (!limits.equals(expected)) return "limits_changed";
         try {
             ServerConfig.saveShowcaseLimits(requested);
         } catch (RuntimeException e) {
@@ -795,7 +797,6 @@ public final class ShowcaseServer {
 
     private final class TransferHost implements ShowcaseTransfers.Host {
         @Override public Limits limits() { return ShowcaseServer.this.limits; }
-        @Override public boolean uploadsAllowed() { return ServerConfig.allowShowcaseUploads(); }
         @Override public long now() { return System.nanoTime(); }
         @Override public int bandwidthMbps() { return ServerConfig.BANDWIDTH_LIMIT.get(); }
         @Override public boolean canChoose(Peer peer) { return ShowcaseServer.this.canChoose(peer); }

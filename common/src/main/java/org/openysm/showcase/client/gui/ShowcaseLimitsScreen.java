@@ -2,7 +2,9 @@ package org.openysm.showcase.client.gui;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
@@ -11,19 +13,26 @@ import org.openysm.showcase.publication.client.ShowcaseClient;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.regex.Pattern;
 
 import static org.openysm.showcase.client.gui.ShowcaseModeScreen.canManage;
 import static org.openysm.showcase.client.gui.ShowcaseModeScreen.status;
 import static org.openysm.showcase.client.gui.ShowcaseModeScreen.text;
-import static org.openysm.showcase.publication.LookProtocol.BYTES_PER_MB;
+import static org.openysm.showcase.publication.LookProtocol.*;
 
 final class ShowcaseLimitsScreen extends Screen {
     private static final BigDecimal MB = BigDecimal.valueOf(BYTES_PER_MB);
+    private static final BigDecimal MAX_MB = BigDecimal.valueOf(MAX_UPLOAD_MB);
+    private static final Pattern DECIMAL = Pattern.compile("[0-9]+(?:\\.[0-9]*)?");
+    private static final String[] KEYS = {"size", "uploads_global", "upload_window", "pulls_client", "pulls_global"};
+    private static final int[] MAX_COUNTS = {MAX_UPLOADS_GLOBAL, MAX_UPLOAD_WINDOW, MAX_PULLS_PER_CLIENT, MAX_PULLS_GLOBAL};
     private final Screen parent;
     private final int page;
+    private final EditBox[] fields = new EditBox[KEYS.length];
+    private final String[] values;
     private Limits saved;
-    private String input;
-    private EditBox field;
+    private boolean uploads;
+    private CycleButton<Boolean> uploadToggle;
     private Button saveButton;
     private long deadline;
     private long activeRequestId;
@@ -35,29 +44,62 @@ final class ShowcaseLimitsScreen extends Screen {
         super(text("limits.title"));
         this.parent = parent;
         this.page = page;
+        values = new String[KEYS.length];
+        loadLimits(limits);
+    }
+
+    private void loadLimits(Limits limits) {
         saved = limits;
-        input = BigDecimal.valueOf(limits.maxPacked()).divide(MB).stripTrailingZeros().toPlainString();
+        uploads = limits.uploads();
+        values[0] = BigDecimal.valueOf(limits.maxUploadBytes()).divide(MB).stripTrailingZeros().toPlainString();
+        values[1] = Integer.toString(limits.uploadsGlobal());
+        values[2] = Integer.toString(limits.uploadWindow());
+        values[3] = Integer.toString(limits.pullsPerClient());
+        values[4] = Integer.toString(limits.pullsGlobal());
     }
 
     @Override
     protected void init() {
-        panelWidth = Math.min(272, Math.max(1, width - 20));
+        panelWidth = Math.min(362, Math.max(1, width - 20));
         left = (width - panelWidth) / 2;
-        field = new EditBox(font, left, 42, panelWidth, 20, text("limits.size"));
-        field.setMaxLength(24);
-        field.setValue(input);
-        field.setResponder(value -> {
-            input = value;
-            if (deadline == 0) message = "";
-            updateControls();
-        });
-        addRenderableWidget(field);
+        uploadToggle = addRenderableWidget(CycleButton.onOffBuilder(uploads).create(left, 25, panelWidth, 16,
+                text("limits.uploads"), (button, value) -> {
+                    uploads = value;
+                    changed();
+                }));
+        int columnWidth = (panelWidth - 8) / 2;
+        for (int i = 0; i < fields.length; i++) {
+            final int index = i;
+            int x = labelX(i);
+            int rowWidth = i == 0 ? panelWidth : columnWidth;
+            int inputWidth = Math.min(rowWidth / 2, i == 0 ? 72 : 27);
+            int y = i == 0 ? 45 : 65 + (i - 1) / 2 * 20;
+            EditBox field = new EditBox(font, x + rowWidth - inputWidth, y, inputWidth, 16, text("limits." + KEYS[i]));
+            field.setMaxLength(i == 0 ? 24 : 2);
+            field.setValue(values[i]);
+            field.setTooltip(Tooltip.create(i == 0 ? text("limits.hint")
+                    : text("limits." + KEYS[i] + "_hint", MAX_COUNTS[i - 1])));
+            field.setResponder(value -> {
+                values[index] = value;
+                changed();
+            });
+            fields[i] = addRenderableWidget(field);
+        }
         int buttonWidth = (panelWidth - 4) / 2;
-        int bottom = height - 26;
+        int bottom = Math.max(134, height - 26);
         saveButton = addRenderableWidget(Button.builder(Component.translatable("gui.openysm_showcase.config.save"), b -> save())
                 .bounds(left, bottom, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(CommonComponents.GUI_BACK, b -> onClose())
                 .bounds(left + buttonWidth + 4, bottom, buttonWidth, 20).build());
+        updateControls();
+    }
+
+    private int labelX(int index) {
+        return index > 0 && (index - 1) % 2 != 0 ? left + (panelWidth - 8) / 2 + 8 : left;
+    }
+
+    private void changed() {
+        if (deadline == 0) message = "";
         updateControls();
     }
 
@@ -73,8 +115,14 @@ final class ShowcaseLimitsScreen extends Screen {
             if (reply != null && reply.requestId() == activeRequestId) {
                 activeRequestId = 0;
                 deadline = 0;
+                if ("updated".equals(reply.status())) {
+                    saved = reply.limits();
+                } else if ("limits_changed".equals(reply.status())) {
+                    loadLimits(reply.limits());
+                    uploadToggle.setValue(uploads);
+                    for (int i = 0; i < fields.length; i++) fields[i].setValue(values[i]);
+                }
                 message = reply.status();
-                if ("updated".equals(message)) saved = reply.limits();
             } else if (System.nanoTime() - deadline >= 0) {
                 ShowcaseClient.abandonManagerRequest(activeRequestId);
                 activeRequestId = 0;
@@ -87,27 +135,32 @@ final class ShowcaseLimitsScreen extends Screen {
 
     private void updateControls() {
         boolean editable = canManage() && deadline == 0;
-        field.setEditable(editable);
-        var requested = readLimit();
+        uploadToggle.active = editable;
+        for (EditBox field : fields) field.setEditable(editable);
+        Limits requested = readLimits();
         saveButton.active = editable && requested != null && !saved.equals(requested);
     }
 
-    private Limits readLimit() {
-        if (!input.matches("[0-9]+(?:\\.[0-9]*)?")) return null;
+    private Limits readLimits() {
+        if (!DECIMAL.matcher(values[0]).matches()) return null;
         try {
-            var bytes = new BigDecimal(input).multiply(MB);
-            var limit = new Limits(bytes.setScale(0, RoundingMode.HALF_UP).intValueExact());
-            return limit.valid() ? limit : null;
-        } catch (ArithmeticException ignored) {
+            BigDecimal size = new BigDecimal(values[0]);
+            if (size.compareTo(MAX_MB) > 0) return null;
+            int bytes = size.multiply(MB).setScale(0, RoundingMode.HALF_UP).intValueExact();
+            if (size.signum() > 0) bytes = Math.max(1, bytes);
+            Limits result = new Limits(uploads, bytes, Integer.parseInt(values[1]), Integer.parseInt(values[2]),
+                    Integer.parseInt(values[3]), Integer.parseInt(values[4]));
+            return result.valid() ? result : null;
+        } catch (ArithmeticException | NumberFormatException ignored) {
             return null;
         }
     }
 
     private void save() {
         if (!canManage() || deadline != 0) return;
-        var requested = readLimit();
+        Limits requested = readLimits();
         if (requested == null || saved.equals(requested)) return;
-        activeRequestId = ShowcaseClient.changeLimits(page, requested);
+        activeRequestId = ShowcaseClient.changeLimits(page, saved, requested);
         deadline = activeRequestId == 0 ? 0 : System.nanoTime() + ShowcaseAdminScreen.RESPONSE_TIMEOUT;
         message = activeRequestId == 0 ? "unavailable" : "waiting";
         updateControls();
@@ -116,10 +169,16 @@ final class ShowcaseLimitsScreen extends Screen {
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         graphics.centeredText(font, title, width / 2, 9, 0xFFFFFFFF);
-        graphics.text(font, text("limits.size"), left, 29, 0xFFE5E5E5);
+        for (int i = 0; i < fields.length; i++) {
+            EditBox field = fields[i];
+            int x = labelX(i);
+            int y = field.getY() + (field.getHeight() - font.lineHeight) / 2;
+            String label = font.plainSubstrByWidth(field.getMessage().getString(), Math.max(1, field.getX() - x - 4));
+            graphics.text(font, label, x, y, 0xFFE5E5E5);
+        }
         Component feedback = !message.isEmpty() ? status(message)
-                : readLimit() == null && !input.isEmpty() ? status("invalid_limits") : text("limits.hint");
-        int y = field.getBottom() + 6;
+                : readLimits() == null ? status("invalid_limits") : text("limits.hint");
+        int y = fields[fields.length - 1].getBottom() + 5;
         for (var line : font.split(feedback, panelWidth)) {
             if (y + font.lineHeight >= saveButton.getY()) break;
             graphics.text(font, line, left, y, 0xFFE5E5E5);

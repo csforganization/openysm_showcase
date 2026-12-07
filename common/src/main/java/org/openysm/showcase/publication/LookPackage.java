@@ -59,6 +59,7 @@ public final class LookPackage {
     /** Writes to the caller's target, which can contain a partial package if writing fails. */
     public static Descriptor pack(RawYsmModel model, Path target, int maxPacked, int maxUnpacked) throws IOException {
         Objects.requireNonNull(model);
+        if (maxPacked <= HEADER_BYTES) throw rejected(Problem.PACKED_SIZE, "packed byte limit is smaller than a frame");
         checkLimits(maxPacked, maxUnpacked);
         MessageDigest sha256 = digest();
         try (var file = new BufferedOutputStream(Files.newOutputStream(target), BUFFER_BYTES)) {

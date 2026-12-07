@@ -13,7 +13,7 @@ import org.openysm.showcase.internal.api.client.KeyMappingFactory;
 
 public final class ExtraPlayerRenderKey {
 
-    public static final KeyMapping KEY_MAPPING = KeyMappingFactory.createInGameAlt("key.openysm_showcase.open_extra_player_render.desc", InputConstants.Type.KEYSYM, 80, KeyMappingFactory.YSM_CATEGORY);
+    public static final KeyMapping KEY_MAPPING = KeyMappingFactory.createInGameAlt("key.openysm_showcase.open_extra_player_render.desc", InputConstants.Type.KEYSYM, InputConstants.UNKNOWN.getValue(), KeyMappingFactory.YSM_CATEGORY);
 
     private ExtraPlayerRenderKey() {
     }

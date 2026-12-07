@@ -33,7 +33,9 @@ public final class ShowcaseTransferPressureSmoke {
     private static final int WIRE_WINDOW_BYTES = CHUNK_BYTES * PULL_WINDOW;
     private static final int PULL_COUNT = 64;
     private static final int MEMORY_BUDGET = 16 << 20;
-    private static final Limits LIMITS = new Limits(MAX_PACKED);
+    private static final int POLICY_MAX_BYTES = 128 << 20;
+    private static final int WORLD_STORAGE_BYTES = 256 << 20;
+    private static final Limits PRESSURE_LIMITS = new Limits(true, POLICY_MAX_BYTES, 32, 8, 8, PULL_COUNT);
 
     public static void main(String[] args) throws Exception {
         try (var logging = Configurator.initialize(new DefaultConfiguration())) {
@@ -51,6 +53,8 @@ public final class ShowcaseTransferPressureSmoke {
                 fixture.storageAndUpload(cycle);
                 if (cycle == 0) {
                     fixture.uploadThreshold();
+                    fixture.concurrentAdmission();
+                    fixture.uploadCredits();
                     fixture.partialSavedIndex();
                 }
             }
@@ -66,8 +70,7 @@ public final class ShowcaseTransferPressureSmoke {
         final Map<Peer, ArrayDeque<Reply>> replies = new HashMap<>();
         final Map<Peer, Long> inspectionIds = new HashMap<>();
         final Map<Peer, Peer> inspectionTargets = new HashMap<>();
-        Limits limits = LIMITS;
-        boolean uploadsAllowed = true;
+        Limits limits = PRESSURE_LIMITS;
         long now = SECOND;
         long id;
 
@@ -86,11 +89,6 @@ public final class ShowcaseTransferPressureSmoke {
         }
 
         @Override public Limits limits() { return limits; }
-        @Override public boolean uploadsAllowed() { return uploadsAllowed; }
-        @Override public int uploadsGlobal() { return 32; }
-        @Override public int uploadWindow() { return 8; }
-        @Override public int pullsPerClient() { return 8; }
-        @Override public int pullsGlobal() { return PULL_COUNT; }
         @Override public long now() { return now; }
         @Override public int bandwidthMbps() { return 1; }
         @Override public boolean canChoose(Peer peer) { return connected(peer); }
@@ -292,12 +290,12 @@ public final class ShowcaseTransferPressureSmoke {
         }
 
         void storageAndUpload(int cycle) throws Exception {
-            // Exercise the disk stage with a valid, nearly 32 MiB compressed package.
-            Model large = pack(1000 + cycle, 2048, 2048, 2044);
-            check(large.bytes().length >= MAX_PACKED - 64 * 1024, "near-maximum package fixture");
+            // Three raw textures stay within 16 Mi pixels and cross the former packed cap.
+            Model large = pack(1000 + cycle, 2048, 2048, 2048, 32);
+            check(large.bytes().length > 32 * BYTES_PER_MB, "fixture exceeds the former 32 MiB packed cap");
             Peer owner = addPeer();
             upload(owner, large);
-            check(transfers.ioStats().stagedValidations() == 1, "maximum-sized upload validates from disk");
+            check(transfers.ioStats().stagedValidations() == 1, "upload above 32 MiB validates from disk");
             check(Files.size(owner.content.path) == large.bytes().length, "staged file has exact length");
             Path packagePath = owner.content.path;
             withdraw(owner);
@@ -307,13 +305,14 @@ public final class ShowcaseTransferPressureSmoke {
             var reservations = new ArrayList<Path>();
             await(() -> {
                 while (reservations.size() < 8) {
-                    Path path = files.reservePackage(MAX_PACKED);
+                    Path path = files.reservePackage(WORLD_STORAGE_BYTES / 8);
                     if (path == null) return false;
                     reservations.add(path);
                 }
                 return true;
             });
-            check(files.reservePackage(1) == null, "256 MiB disk reservation cap");
+            check(files.reservedBytes() == WORLD_STORAGE_BYTES && files.reservePackage(1) == null,
+                    "256 MiB disk reservation cap");
             reservations.forEach(files::releasePackage);
             await(() -> files.reservedBytes() == 0);
             checkDeleteRetry();
@@ -337,7 +336,7 @@ public final class ShowcaseTransferPressureSmoke {
             check(transfers.ioStats().bufferedUploadBytes() == 0, "canceled upload memory reclaimed");
             await(() -> files.reservedBytes() == 0);
             System.out.printf("cycle=%d stagedBytes=%d peakUploadBuffer=%d reservedLimit=%d%n",
-                    cycle, large.bytes().length, transfers.ioStats().peakBufferedUploadBytes(), 8L * MAX_PACKED);
+                    cycle, large.bytes().length, transfers.ioStats().peakBufferedUploadBytes(), WORLD_STORAGE_BYTES);
         }
 
         void checkDeleteRetry() throws Exception {
@@ -374,7 +373,7 @@ public final class ShowcaseTransferPressureSmoke {
                 var permit = (UploadPermit) replies.get(owner).remove();
                 sendUploadParts(owner, model, permit, 0);
                 check(owner.upload.working, "one staged window queued after receiving normal data");
-                uploadsAllowed = false;
+                setUploadPolicy(false, POLICY_MAX_BYTES);
                 transfers.tick(now);
                 check(replies.get(owner).remove().equals(new UploadResult(owner.intent, false, "uploads_disabled")),
                         "disabled uploads stop a queued transfer");
@@ -384,7 +383,7 @@ public final class ShowcaseTransferPressureSmoke {
                 await(() -> !transfers.hasActiveTransfers() && files.reservedBytes() == 0);
                 check(!Files.exists(reserved) && replies.get(owner).isEmpty(), "no new file or stale permit after cancel");
             } finally {
-                uploadsAllowed = true;
+                limits = PRESSURE_LIMITS;
                 releaseWriters.countDown();
             }
         }
@@ -426,23 +425,29 @@ public final class ShowcaseTransferPressureSmoke {
         }
 
         int sendUploadParts(Peer peer, Model model, UploadPermit permit, int offset) {
-            check(permit.offset() == offset, "upload grant is contiguous");
+            int expectedWindow = Math.min(limits.uploadWindow(), Math.ceilDiv(model.bytes().length - offset, CHUNK_BYTES));
+            check(permit.equals(new UploadPermit(peer.intent, offset, expectedWindow)),
+                    "contiguous grant at offset " + offset + " has expected credit " + expectedWindow + ": " + permit);
             for (int i = 0; i < permit.window(); i++) {
                 int end = Math.min(offset + CHUNK_BYTES, model.bytes().length);
                 transfers.uploadPart(peer, new UploadPart(peer.intent, offset,
                         Arrays.copyOfRange(model.bytes(), offset, end)), now);
                 offset = end;
+                if (i + 1 < permit.window()) check(replies.get(peer).isEmpty(), "no next grant before credit is used");
             }
             return offset;
         }
 
         void offer(Peer peer, Model model) {
+            var descriptor = model.descriptor();
+            offer(peer, descriptor.sha256(), descriptor.packedBytes(), descriptor.unpackedBytes());
+        }
+
+        void offer(Peer peer, String sha256, int packedBytes, int unpackedBytes) {
             peer.mode = Mode.PUBLIC;
             peer.intent = 1;
             peer.offerAllowed = true;
-            var descriptor = model.descriptor();
-            transfers.offer(peer, new Offer(peer.intent, "fixture", descriptor.sha256(), descriptor.packedBytes(),
-                    descriptor.unpackedBytes(), "skin0"), now);
+            transfers.offer(peer, new Offer(peer.intent, "fixture", sha256, packedBytes, unpackedBytes, "skin0"), now);
         }
 
         void withdraw(Peer owner) {
@@ -452,30 +457,145 @@ public final class ShowcaseTransferPressureSmoke {
             owner.revision++;
         }
 
+        void setUploadPolicy(boolean enabled, int maxBytes) {
+            limits = new Limits(enabled, maxBytes, limits.uploadsGlobal(), limits.uploadWindow(),
+                    limits.pullsPerClient(), limits.pullsGlobal());
+        }
+
         void uploadThreshold() throws Exception {
             Model model = pack(10_000, 256, 220);
             int bytes = model.bytes().length;
+            String sha256 = model.descriptor().sha256();
+            int absoluteBytes = 256 << 20;
             Peer owner = addPeer();
+            var inbox = replies.get(owner);
             try {
-                uploadsAllowed = false;
+                setUploadPolicy(false, POLICY_MAX_BYTES);
                 offer(owner, model);
-                check(replies.get(owner).remove().equals(new UploadResult(1, false, "uploads_disabled")),
-                        "disabled uploads reject a valid offer");
-                check(owner.upload == null && files.reservedBytes() == 0, "disabled offer reserves no storage");
-                uploadsAllowed = true;
-                limits = new Limits(bytes - 1);
+                checkRejectedOffer(owner, "uploads_disabled");
+
+                setUploadPolicy(true, bytes - 1);
                 offer(owner, model);
-                check(replies.get(owner).remove().equals(new UploadResult(1, false, "size_limit")),
-                        "one byte over the cap is rejected before admission");
-                check(owner.upload == null && files.reservedBytes() == 0, "failed offer reserves no storage");
-                limits = new Limits(bytes);
+                checkRejectedOffer(owner, "size_limit");
+                setUploadPolicy(true, bytes);
                 upload(owner, model);
                 check(owner.content.descriptor.equals(model.descriptor()), "equal to the cap is accepted and validated");
                 withdraw(owner);
                 await(() -> files.reservedBytes() == 0);
+
+                // Large declarations exercise admission without sending or validating a body.
+                setUploadPolicy(true, POLICY_MAX_BYTES);
+                checkDeclaredAdmission(owner, sha256, POLICY_MAX_BYTES, absoluteBytes);
+                transfers.stopUpload(owner, null);
+                await(() -> files.reservedBytes() == 0);
+                offer(owner, sha256, POLICY_MAX_BYTES + 1, absoluteBytes);
+                checkRejectedOffer(owner, "size_limit");
+
+                setUploadPolicy(true, 0);
+                offer(owner, sha256, absoluteBytes + 1, absoluteBytes);
+                checkRejectedOffer(owner, "size_limit");
+                offer(owner, sha256, POLICY_MAX_BYTES + 1, absoluteBytes + 1);
+                checkRejectedOffer(owner, "pack_unpacked");
+                checkDeclaredAdmission(owner, sha256, absoluteBytes, absoluteBytes);
+
+                setUploadPolicy(true, POLICY_MAX_BYTES);
+                transfers.tick(now);
+                check(owner.upload == null && inbox.remove().equals(new UploadResult(1, false, "size_limit")),
+                        "lowering the configured cap cancels an active oversized upload");
+                transfers.uploadPart(owner, new UploadPart(1, 0, new byte[CHUNK_BYTES]), now);
+                await(() -> files.reservedBytes() == 0);
+                check(inbox.isEmpty() && owner.content == null, "canceled upload cannot resume or publish");
             } finally {
-                limits = LIMITS;
-                uploadsAllowed = true;
+                transfers.stopUpload(owner, null);
+                limits = PRESSURE_LIMITS;
+            }
+        }
+
+        void checkRejectedOffer(Peer owner, String status) {
+            check(replies.get(owner).remove().equals(new UploadResult(owner.intent, false, status)),
+                    "rejected offer reports " + status);
+            check(owner.upload == null && files.reservedBytes() == 0, "rejected offer reserves no storage");
+        }
+
+        void checkDeclaredAdmission(Peer owner, String sha256, int packedBytes, int unpackedBytes) {
+            offer(owner, sha256, packedBytes, unpackedBytes);
+            check(replies.get(owner).remove().equals(new UploadPermit(owner.intent, 0, limits.uploadWindow())),
+                    "declared " + packedBytes + " bytes admitted");
+            check(owner.upload != null && owner.upload.memoryBytes == 0 && !Files.exists(owner.upload.path)
+                            && files.reservedBytes() == packedBytes,
+                    "pending declared-size admission only reserves disk quota");
+        }
+
+        void concurrentAdmission() throws Exception {
+            limits = new Limits(true, POLICY_MAX_BYTES, 3, 8, 3, 4);
+            var publishers = new ArrayList<Peer>();
+            var pending = new ArrayList<Peer>();
+            try {
+                Model model = pack(10_010, 32, 32);
+                for (int i = 0; i < 3; i++) {
+                    Peer uploader = addPeer();
+                    pending.add(uploader);
+                    offer(uploader, model);
+                    check(uploader.upload != null && replies.get(uploader).remove() instanceof UploadPermit,
+                            "configured upload slot is available");
+                }
+                Peer overflow = addPeer();
+                pending.add(overflow);
+                offer(overflow, model);
+                check(overflow.upload == null && replies.get(overflow).remove().equals(new UploadResult(1, false, "busy")),
+                        "non-default global upload cap rejects the fourth concurrent offer");
+                transfers.stopUpload(pending.getFirst(), null);
+                offer(overflow, model);
+                check(overflow.upload != null && replies.get(overflow).remove() instanceof UploadPermit,
+                        "canceling an upload frees a slot under the configured limit");
+                pending.forEach(peer -> transfers.stopUpload(peer, null));
+                await(() -> files.reservedBytes() == 0);
+
+                for (int i = 0; i < 4; i++) {
+                    Peer owner = addPeer();
+                    upload(owner, pack(10_020 + i, 32, 32));
+                    publishers.add(owner);
+                }
+                Peer viewer = addPeer();
+                Peer other = addPeer();
+                for (int i = 0; i < 4; i++) {
+                    Peer owner = publishers.get(i);
+                    transfers.pull(viewer, new Pull(i + 1, owner.id, owner.revision), now);
+                }
+                check(viewer.activeDownloads == 3 && replies.get(viewer).remove().equals(new PullFailed(4, "busy")),
+                        "non-default per-client pull cap admits three distinct bodies and rejects the fourth");
+                Peer last = publishers.getLast();
+                transfers.pull(other, new Pull(1, last.id, last.revision), now);
+                check(other.activeDownloads == 1, "final global pull slot is available");
+                Peer third = addPeer();
+                transfers.pull(third, new Pull(1, last.id, last.revision), now);
+                check(third.activeDownloads == 0 && replies.get(third).remove().equals(new PullFailed(1, "busy")),
+                        "non-default global pull cap rejects the fifth concurrent pull");
+                transfers.cancel(other, new CancelPull(1));
+                transfers.pull(third, new Pull(2, last.id, last.revision), now);
+                check(other.activeDownloads == 0 && third.activeDownloads == 1,
+                        "canceling a pull frees a slot under the configured limit");
+            } finally {
+                pending.forEach(peer -> transfers.stopUpload(peer, null));
+                publishers.forEach(this::withdraw);
+                limits = PRESSURE_LIMITS;
+                await(() -> files.reservedBytes() == 0);
+            }
+        }
+
+        void uploadCredits() throws Exception {
+            Model model = pack(10_030, 256, 220);
+            check(model.bytes().length > 8 * CHUNK_BYTES, "fixture needs a second grant at every tested window");
+            try {
+                for (int window = 1; window <= 8; window++) {
+                    limits = new Limits(true, POLICY_MAX_BYTES, 3, window, 3, 4);
+                    Peer peer = addPeer();
+                    upload(peer, model);
+                    withdraw(peer);
+                }
+                await(() -> files.reservedBytes() == 0);
+            } finally {
+                limits = PRESSURE_LIMITS;
             }
         }
 
@@ -543,7 +663,7 @@ public final class ShowcaseTransferPressureSmoke {
             }
             Path path = world.resolve("fixture.pack");
             try {
-                LookPackage.Descriptor descriptor = LookPackage.pack(model, path, MAX_PACKED, MAX_UNPACKED);
+                LookPackage.Descriptor descriptor = LookPackage.pack(model, path, POLICY_MAX_BYTES, MAX_UNPACKED);
                 return new Model(descriptor, Files.readAllBytes(path));
             } finally {
                 Files.deleteIfExists(path);

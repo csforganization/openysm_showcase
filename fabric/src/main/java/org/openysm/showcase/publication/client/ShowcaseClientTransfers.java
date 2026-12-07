@@ -266,7 +266,7 @@ final class ShowcaseClientTransfers {
         if (transfer.cancelled || transfer.offered || !transfer.acknowledged || transfer.packed == null) return;
         LookPackage.Descriptor descriptor = transfer.packed.descriptor();
         Limits current = transfer.connection.limits();
-        if (descriptor.packedBytes() > current.maxPacked()) {
+        if (descriptor.packedBytes() > current.packedLimit()) {
             stopUpload(transfer, "upload_limit");
             return;
         }
@@ -293,7 +293,7 @@ final class ShowcaseClientTransfers {
         Path file = Files.createTempFile("openysm-showcase-", ".pack");
         boolean keep = false;
         try {
-            var descriptor = LookPackage.pack(source, file, transfer.limits.maxPacked(), MAX_UNPACKED);
+            var descriptor = LookPackage.pack(source, file, transfer.limits.packedLimit(), MAX_UNPACKED);
             if (transfer.cancelled) return null;
             keep = true;
             return new Packed(file, descriptor);
@@ -403,10 +403,10 @@ final class ShowcaseClientTransfers {
         if (!start) return;
         noteCacheOwners(connection, consumers);
         flushCacheOwners(now);
-        if (wanted.isEmpty() || connection.tickNow() < nextPullAttempt
-                || pulls.size() >= DEFAULT_PULLS_PER_CLIENT) return;
+        if (wanted.isEmpty() || connection.tickNow() < nextPullAttempt) return;
+        int room = Math.min(MAX_PULLS, connection.limits().pullsPerClient()) - pulls.size();
+        if (room <= 0) return;
         cooldowns.values().removeIf(until -> until <= connection.tickNow());
-        int room = DEFAULT_PULLS_PER_CLIENT - pulls.size();
         if (connection.scope() == null) {
             wanted.values().forEach(item -> connection.pullStatus(item, "cache_unavailable"));
             return;

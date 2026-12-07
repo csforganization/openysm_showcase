@@ -12,7 +12,7 @@ import org.openysm.showcase.internal.api.client.KeyMappingFactory;
 
 public final class DebugAnimationKey {
 
-    public static final KeyMapping KEY_MAPPING = KeyMappingFactory.createInGameAlt("key.openysm_showcase.debug_animation.desc", InputConstants.Type.KEYSYM, 66, KeyMappingFactory.YSM_CATEGORY);
+    public static final KeyMapping KEY_MAPPING = KeyMappingFactory.createInGameAlt("key.openysm_showcase.debug_animation.desc", InputConstants.Type.KEYSYM, InputConstants.UNKNOWN.getValue(), KeyMappingFactory.YSM_CATEGORY);
 
     private DebugAnimationKey() {
     }
