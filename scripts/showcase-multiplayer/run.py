@@ -27,7 +27,7 @@ API = "0.161.1+26.2"
 GAMETEST = "4.0.23+4a7fa0819e"
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.8+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.9+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -144,6 +144,8 @@ def build_fixture(javac, work, client, mod, api, gametest, mode):
         mixins["client"].append("ModelMenuTooltipAccessor")
     if mode == "actions":
         mixins["client"].extend(("ActionSeekMixin", "AnimationObservationMixin", "AudioObservationMixin"))
+    if mode == "model-motion":
+        mixins["client"].append("AnimationObservationMixin")
     if mode == "experience":
         mixins["client"].append("PackObservationMixin")
         with zipfile.ZipFile(mod) as archive:
@@ -304,6 +306,8 @@ def main():
     mode.add_argument("--restart-policy", action="store_true",
                       help="Verify limits persistence, temporary body cleanup and client restoration across a server restart.")
     parser.add_argument("--action-source", type=Path, help="Use an exported MXC of the generated action fixture with --actions.")
+    parser.add_argument("--picker-refresh", action="store_true", help="Exercise rescanning the model picker with --experience.")
+    parser.add_argument("--model-motion", action="store_true", help="Check observed animation state for an isolated imported model.")
     parser.add_argument("--model-id", help="Authored ID when the chosen archive contains wrapped or grouped models.")
     parser.add_argument("--native", action="store_true", help="Use the packaged OpenYSM native renderer and require it to load on all clients.")
     parser.add_argument("--wan", action="store_true", help="Apply seeded delay and loss to the isolated loopback only.")
@@ -313,6 +317,10 @@ def main():
     args = parser.parse_args()
     if args.action_source and (not args.actions or args.action_source.suffix.lower() != ".mxc"):
         parser.error("--action-source requires --actions and an MXC file")
+    if args.picker_refresh and not args.experience:
+        parser.error("--picker-refresh requires --experience")
+    if args.model_motion and not args.local_model:
+        parser.error("--model-motion requires --local-model")
     if args.model_id and not args.local_model:
         parser.error("--model-id requires --local-model")
     if sys.platform != "linux":
@@ -384,7 +392,8 @@ def run(args, work):
     java = str(Path(java_home).resolve() / "bin/java") if java_home else "java"
     javac = str(Path(java_home).resolve() / "bin/javac") if java_home else "javac"
     client, server, api, gametest, natives, assets, asset_index, main_class = launch_inputs(args.gradle_home.resolve(), work)
-    mode = "smoke" if args.bind_smoke else "actions" if args.actions else "experience" if args.experience else "current"
+    mode = ("smoke" if args.bind_smoke else "actions" if args.actions else "experience" if args.experience
+            else "model-motion" if args.model_motion else "current")
     env = sanitized_env()
     processors = 2 if args.stress_rounds else 4
     if args.stress_rounds:
@@ -503,7 +512,8 @@ def run(args, work):
         return [*java_options, f"-Duser.home={directory / 'home'}", f"-Djava.io.tmpdir={directory}",
                 f"-Dshowcase.test.signals={signals}", f"-Dshowcase.test.port={port}",
                 f"-Dshowcase.test.roles={','.join(roles)}", f"-Dshowcase.test.actionModel={action_id}",
-                f"-Dshowcase.test.experience={str(args.experience).lower()}"]
+                f"-Dshowcase.test.experience={str(args.experience).lower()}",
+                 f"-Dshowcase.test.modelMotion={str(args.model_motion).lower()}"]
 
     with ExitStack() as stack:
         def boot_server(signals, port, suffix="", initial_roles=roles):

@@ -161,6 +161,11 @@ public final class ShowcaseGameTest {
             case "restore-owner" -> changeProjectileOwner(server, "Publisher");
             case "swap-owner" -> changeProjectileOwner(server, "ViewerB");
             case "experience-kill" -> command(server, "kill Publisher");
+            case "motion-health" -> {
+                var publisher = server.getPlayerList().getPlayer("Publisher");
+                publisher.getFoodData().setFoodLevel(6);
+                publisher.setHealth(Float.parseFloat(input[1]));
+            }
             case "experience-dimension" -> command(server, "execute in minecraft:the_nether run tp Publisher 352 140 352 0 0");
             case "experience-near" -> {
                 command(server, "execute in minecraft:overworld run tp Publisher 0 81 0 180 0");

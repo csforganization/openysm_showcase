@@ -195,6 +195,43 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
         return all(report.get("publisherSha") == digest and report.get("publisherDrawnTexture") == texture
                    for report in map(state, VIEWERS))
 
+    if args.picker_refresh:
+        editor = work / PUBLISHER
+        client(PUBLISHER, "model-menu refresh")
+        wait("refresh is available in the ordinary Y model picker", lambda: get(PUBLISHER, "refreshControlReady") == "true")
+        require(get(PUBLISHER, "refreshCard") == "false", "Test model was already in the picker")
+        make_model(editor, name="refresh-fixture", size=24)
+        client(PUBLISHER, "refresh-models add")
+        wait("new model card appears in the same open screen", lambda:
+             get(PUBLISHER, "refreshCard") == "true" and get(PUBLISHER, "refreshControlReady") == "true")
+        added = editor / "config/openysm_showcase/custom/refresh-fixture"
+        target = work / "removed-refresh-fixture"
+        require(added.resolve(strict=True) == added and added.is_relative_to(work) and not target.exists(),
+                "Fixture removal target is not isolated")
+        added.rename(target)
+        client(PUBLISHER, "refresh-models remove")
+        wait("deleted card leaves the same open picker", lambda:
+             get(PUBLISHER, "refreshCard") == "false" and get(PUBLISHER, "refreshControlReady") == "true")
+        before = get(PUBLISHER, "refreshPickerSource")
+        require(before and get(PUBLISHER, "refreshAppliedSource") == before,
+                "The original local source was not bound before the same-path edit")
+        source = editor / "config/openysm_showcase/custom/showcase-fixture/main.json"
+        original = source.read_bytes()
+        geometry = json.loads(original)
+        geometry["minecraft:geometry"][0]["bones"][0]["cubes"][0]["size"][0] = 7
+        source.write_text(json.dumps(geometry), encoding="utf-8")
+        client(PUBLISHER, "refresh-models edited")
+        wait("same-path import changes on refresh", lambda: get(PUBLISHER, "refreshPickerSource") != before
+             and get(PUBLISHER, "refreshControlReady") == "true")
+        require(get(PUBLISHER, "refreshAppliedSource") == before and owner_bound()
+                and publication_work() == (1, 1, size), "Rescan replaced or uploaded the already applied appearance")
+        source.write_bytes(original)
+        client(PUBLISHER, "refresh-models restored")
+        wait("the next refresh sees the restored source", lambda: get(PUBLISHER, "refreshPickerSource") == before
+             and get(PUBLISHER, "refreshControlReady") == "true")
+        client(PUBLISHER, "menu-close refresh")
+        note("The live picker found added, removed and edited files. The active model and texture kept their original digest, with zero new packing or upload.")
+
     def verify_inspection():
         staff, private = "ViewerB", "ViewerA"
         client(private, "model-menu private-look")
@@ -1126,6 +1163,13 @@ def run_local_model(args, work, signals, watch, marker, wait_for):
     await_state("publisher uploads enabled", lambda: report(PUBLISHER).get("uploads") == "true")
     client(PUBLISHER, "public")
     await_state("publisher starts from public default", lambda: report(PUBLISHER).get("publisherKind") == "DEFAULT")
+    if args.model_motion:
+        server("near before-publication")
+        await_state("both observers track the publisher before model binding", lambda: both_viewers(
+            lambda report: report.get("inLevel") == "true" and "motionHealth" in report))
+        server("motion-health 12")
+        await_state("both observers already know the publisher's health", lambda: both_viewers(
+            lambda report: report.get("motionHealth") == "12.0"))
     client(PUBLISHER, "select staged" if args.staged_upload else "select-imported")
 
     def uploaded_or_rejected():
@@ -1148,6 +1192,39 @@ def run_local_model(args, work, signals, watch, marker, wait_for):
     await_state("both observers assemble and bind imported runtime model", lambda: both_viewers(lambda state:
                 state.get("publisherAssembly") == "true" and state.get("publisherRendered") == "true"
                 and int(state.get("down", "0")) == size))
+    if args.model_motion:
+        client(PUBLISHER, "motion-camera")
+        peers = (PUBLISHER, *VIEWERS)
+        await_state("owner and observers have evaluated the installed model", lambda:
+                    all("motionGraph" in report(role) for role in peers))
+        def health_values():
+            return tuple(float(report(role)["motionHealth"]) for role in peers)
+        initial_health = health_values()
+        initial_max = tuple(float(report(role)["motionMaxHealth"]) for role in peers)
+        print(f"Health supplied to the imported model (owner, viewers): {initial_health}; maximum: {initial_max}.", flush=True)
+        def play(slot):
+            client(PUBLISHER, f"motion-play {slot}")
+            action = report(PUBLISHER).get("motionRequested")
+            require(bool(action), "The model's action slot did not resolve")
+            await_state(f"the owner and two observers evaluate real asset action slot {slot}", lambda:
+                        all(report(role).get("motionLastAction") == action for role in peers))
+        play(0)
+        print("The selected real asset action entered the player render controllers on the owner and both observers.", flush=True)
+        play(4)
+        await_state("indefinite action reaches all clients", lambda: all(
+            report(role).get("publisherAction") == report(PUBLISHER).get("motionRequested") for role in peers))
+        end = report(PUBLISHER).get("publisherActionEnd")
+        print(f"Indefinite authored action deadline marker: {end}.", flush=True)
+        for value in (3, 7):
+            client(PUBLISHER, f"motion-roaming {value}")
+            await_state(f"both observers receive owner cosmetic change {value}", lambda:
+                        all(report(role).get("motionRoaming") == f"{value}.0" for role in peers))
+        print("Both observers received two consecutive writable roaming changes after server acknowledgement.", flush=True)
+        server("motion-health 8")
+        await_state("all clients receive the changed player health", lambda: health_values() == (8.0, 8.0, 8.0))
+        require(initial_health == (12.0, 12.0, 12.0) and initial_max == (20.0, 20.0, 20.0),
+                "Rebinding the imported public model lost the already synchronized health snapshot")
+        require(end == "-1", "The indefinite authored action received a forced deadline")
     client(PUBLISHER, "local withdraw")
     await_state("both observers release imported runtime model", lambda: both_viewers(lambda state:
                 state.get("publisherMode") == "LOCAL" and state.get("publisherAssembly") == "false"

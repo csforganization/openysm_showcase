@@ -1,0 +1,68 @@
+package org.openysm.showcase.client;
+
+import net.fabricmc.api.EnvType;
+import net.fabricmc.api.Environment;
+import org.openysm.showcase.OpenYsmShowcase;
+import org.openysm.showcase.model.ServerModelManager;
+import org.openysm.showcase.model.format.ServerModelData;
+import org.openysm.showcase.internal.security.YsmCrypt;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.security.SecureRandom;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+
+@Environment(EnvType.CLIENT)
+final class LocalModelReload {
+    private static final Path CACHE = ServerModelManager.CACHE_LOCAL_MODELS;
+    private static final int KEY_BYTES = 56;
+
+    record Entry(Path body, ServerModelData model) {}
+    record Snapshot(byte[] key, Map<String, Entry> models, Map<String, ServerModelManager.ServerPackData> packs,
+                    int failures) {}
+
+    private LocalModelReload() {}
+
+    /** Serialize access to the private cache even when the user changes connections during a scan. */
+    static synchronized Snapshot scan(boolean recheckContent, Set<Path> bodiesInUse) throws Exception {
+        Path keyPath = CACHE.resolve("key");
+        Files.createDirectories(CACHE);
+        if (Files.isSymbolicLink(CACHE)) throw new IOException("Local model cache is a symbolic link");
+        if (Files.notExists(keyPath, LinkOption.NOFOLLOW_LINKS)) {
+            byte[] key = new byte[KEY_BYTES];
+            new SecureRandom().nextBytes(key);
+            Files.write(keyPath, key, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        }
+        byte[] key;
+        try (var input = Files.newInputStream(keyPath, LinkOption.NOFOLLOW_LINKS)) {
+            key = input.readNBytes(KEY_BYTES + 1);
+        }
+        if (key.length != KEY_BYTES) throw new IOException("Invalid local model cache key length");
+
+        var result = ServerModelManager.scanLocalModels(key, recheckContent);
+        var models = new HashMap<String, Entry>();
+        var retained = new HashSet<>(bodiesInUse);
+        for (var model : result.models().entrySet()) {
+            String id = model.getKey();
+            if ("default".equals(id) || !ClientModelCatalog.isDirectoryKey(id)) continue;
+            long[] hashes = YsmCrypt.calculateModelHashes(model.getValue().getLoadedModelData().getModelHash(), key);
+            Path body = CACHE.resolve(String.format("%016x%016x", hashes[0], hashes[1]));
+            models.put(ClientModelCatalog.localKey(id), new Entry(body, model.getValue()));
+            retained.add(body);
+        }
+        try (var paths = Files.list(CACHE)) {
+            for (Path path : paths.filter(file -> file.getFileName().toString().matches("[0-9a-f]{32}")).toList()) {
+                if (!retained.contains(path)) Files.deleteIfExists(path);
+            }
+        } catch (IOException e) {
+            OpenYsmShowcase.LOGGER.warn("[YSM] Could not prune unused local model cache bodies", e);
+        }
+        return new Snapshot(key, Map.copyOf(models), result.packs(), result.failures());
+    }
+}

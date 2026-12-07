@@ -305,7 +305,7 @@ public final class ShowcaseModels {
             var animation = cap.getAnimation(action);
             if (animation != null) {
                 cap.requestModelSwitch(action);
-                int ticks = animation.loop == ILoopType.EDefaultLoopTypes.PLAY_ONCE
+                int ticks = animation.loop == ILoopType.EDefaultLoopTypes.PLAY_ONCE && Float.isFinite(animation.animationLength)
                         ? Math.max(1, Math.min(LookProtocol.MAX_ACTION_TICKS, (int) Math.ceil(animation.animationLength))) : 0;
                 ShowcaseClient.sendAction(action, ticks);
             }

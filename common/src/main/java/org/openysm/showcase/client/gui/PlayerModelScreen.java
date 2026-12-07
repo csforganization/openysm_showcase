@@ -60,6 +60,7 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
     private static final int SEARCH_WIDTH = 140;
     private static final int MANAGE_WIDTH = 68;
     private static final int MANAGE_GAP = 4;
+    private static final String REFRESH_KEY = "gui.openysm_showcase.refresh_models";
 
     private final HashSet<String> hiddenModels;
 
@@ -84,6 +85,8 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
     private EditBox searchBox;
 
     private FlatColorButton manageButton;
+    private FlatColorButton refreshButton;
+    private ClientModelManager.LocalRefreshStatus refreshStatus;
 
     private SearchSuggestions suggestions;
 
@@ -110,7 +113,6 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
         if (NetworkHandler.isClientConnected()) {
             this.hiddenModels.addAll(ServerConfig.CLIENT_NOT_DISPLAY_MODELS.get());
         }
-        ClientModelManager.registerGuiWidget(this);
     }
 
     public ModelButton createModelButton(int x, int y, boolean isAuthLocked, PlayerPreviewEntity previewEntity, ModelAssembly modelAssembly) {
@@ -339,12 +341,13 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
     }
 
     public void init() {
+        ClientModelManager.registerGuiWidget(this);
         clearWidgets();
         boolean showDirectoryFilter = hasRestrictedDirectoryModels();
         if (!showDirectoryFilter && this.category == Category.AUTH) this.category = Category.ALL;
         refreshModelList();
         if (getCurrentPage() > this.maxPage) {
-            resetCurrentPage();
+            setCurrentPage(this.maxPage);
         }
         this.guiLeft = (this.width - 420) / 2;
         this.guiTop = Math.max(0, (this.height - 235) / 2);
@@ -431,6 +434,13 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
         addRenderableWidget(new IconButton(this.guiLeft + 357, this.guiTop + 5, 18, 18, 80, 0, button9 -> {
             Minecraft.getInstance().gui.setScreen(new OpenModelFolderScreen(this));
         }).setTooltipText("gui.openysm_showcase.open_model_folder.open"));
+        this.refreshButton = addRenderableWidget(new FlatColorButton(this.guiLeft + 143, this.guiTop + 215, 51, 14,
+                Component.translatable(REFRESH_KEY), button -> {
+                    ClientModelManager.refreshLocalModels();
+                    updateRefreshButton();
+                }));
+        this.refreshStatus = null;
+        updateRefreshButton();
         addRenderableWidget(new FlatColorButton(this.guiLeft + 198, this.guiTop + 215, 52, 14, Component.translatable("gui.openysm_showcase.pre_page"), button10 -> {
             int currentPage = getCurrentPage();
             if (currentPage > 0) {
@@ -492,6 +502,27 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
     @Override
     public void tick() {
         updateManageButton();
+        updateRefreshButton();
+    }
+
+    private void updateRefreshButton() {
+        var status = ClientModelManager.getLocalRefreshStatus();
+        if (status == this.refreshStatus) return;
+        this.refreshStatus = status;
+        this.refreshButton.active = status != ClientModelManager.LocalRefreshStatus.SCANNING;
+        this.refreshButton.setTooltip(Tooltip.create(Component.translatable(REFRESH_KEY + "." + switch (status) {
+            case IDLE -> "tip";
+            case SCANNING -> "scanning_tip";
+            case COMPLETE -> "complete_tip";
+            case PARTIAL -> "partial_tip";
+            case FAILED -> "failed_tip";
+        })));
+    }
+
+    @Override
+    public void removed() {
+        ClientModelManager.unregisterGuiWidget(this);
+        super.removed();
     }
 
     private void updateManageButton() {
@@ -528,7 +559,19 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
         String version = Platform.getMod(OpenYsmShowcase.MOD_ID).getVersion();
         guiGraphics.text(this.font, version + " (" + renderer + ")", this.guiLeft + 2, this.guiTop + 226, 0xFF555555);
         renderBreadcrumb(guiGraphics, mouseX, mouseY);
-        renderSyncStatus(guiGraphics);
+        if (this.refreshStatus != ClientModelManager.LocalRefreshStatus.IDLE) {
+            guiGraphics.enableScissor(this.guiLeft + 362, this.guiTop + 215, this.guiLeft + 418, this.guiTop + 229);
+            guiGraphics.centeredText(this.font, Component.translatable(REFRESH_KEY + "." + switch (this.refreshStatus) {
+                case SCANNING -> "scanning";
+                case COMPLETE -> "complete";
+                case PARTIAL -> "partial";
+                case FAILED -> "failed";
+                case IDLE -> throw new IllegalStateException("No refresh status to display");
+            }), this.guiLeft + 390, this.guiTop + 219, 0xFFF3EEE0);
+            guiGraphics.disableScissor();
+        } else {
+            renderSyncStatus(guiGraphics);
+        }
         boolean occluded = this.suggestions != null && this.suggestions.isOccluding(mouseX, mouseY);
         int hoverX = occluded ? -1000 : mouseX;
         int hoverY = occluded ? -1000 : mouseY;

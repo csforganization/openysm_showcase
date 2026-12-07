@@ -55,6 +55,11 @@ public class RoamingStruct implements Struct {
         this.dirty = true;
     }
 
+    public void restoreValues(Int2FloatMap snapshot) {
+        this.floatVars.putAll(snapshot);
+        this.varNames.addAll(snapshot.keySet());
+    }
+
     @Override
     public Struct copy() {
         HashMapStruct mapStruct = new HashMapStruct(true);

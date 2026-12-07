@@ -3,7 +3,7 @@ package org.openysm.showcase.client.gui.button;
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.client.gui.ModelMetadataPresenter;
 import org.openysm.showcase.resource.models.ModelPackData;
-import org.openysm.showcase.util.FileTypeUtil;
+import org.openysm.showcase.client.ClientModelManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
@@ -31,7 +31,7 @@ public class PackIconButton extends Button {
         var font = Minecraft.getInstance().font;
         int x = getX(), y = getY(), right = x + width, bottom = y + height, center = x + width / 2;
         graphics.fill(x, y, right, bottom, -6598176);
-        Identifier icon = packData.getTexture() == null ? DEFAULT_PACK_ICON : FileTypeUtil.getPackIconLocation(packData.getPath());
+        Identifier icon = packData.getTexture() == null ? DEFAULT_PACK_ICON : ClientModelManager.getPackIconLocation(packData);
         graphics.blit(RenderPipelines.GUI_TEXTURED, icon, x, y, 0.0f, 0.0f, width, height, width, height);
         var lines = font.split(getMessage(), 45);
         if (lines.size() > 1) {

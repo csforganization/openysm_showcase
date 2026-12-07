@@ -80,6 +80,16 @@ public final class PlayerCapability extends CustomPlayerEntity {
     }
 
     @Override
+    protected Struct showcaseRoaming(Int2FloatOpenHashMap values) {
+        if (isLocalPlayerModel() && this.serverVarContainer instanceof RoamingStruct roaming) {
+            // A restored appearance seeds the same writable holder that emits future changes.
+            roaming.restoreValues(values);
+            return null;
+        }
+        return super.showcaseRoaming(values);
+    }
+
+    @Override
     public void onModelLoaded(ModelAssembly context) {
         super.onModelLoaded(context);
         this.currentModelHashId = getModelAssembly().getModelData().getHashId();

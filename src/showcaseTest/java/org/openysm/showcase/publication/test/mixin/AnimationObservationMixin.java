@@ -14,10 +14,25 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 /** Sample the variables written by the stock controller on its evaluation thread. */
 @Mixin(AnimationProcessor.class)
 abstract class AnimationObservationMixin {
+    private static final boolean MODEL_MOTION = Boolean.getBoolean("showcase.test.modelMotion");
+
     @Inject(method = "tickAnimation", at = @At("TAIL"))
     private void showcase$observeEvaluation(AnimationEvent<?> event, AnimationContext<?> context,
                                             boolean tick, boolean additional, CallbackInfo ci) {
         if (!WireTap.isPublisher(context.geoInstance().getEntity().getUUID())) return;
+        if (MODEL_MOTION && context.geoInstance() instanceof org.openysm.showcase.capability.PlayerCapability player
+                && player.isModelReady()) {
+            String action = "";
+            int graph = 1;
+            for (var controller : player.getAnimationData().getAnimationControllers()) {
+                String playing = controller.getCurrentAnimation();
+                graph = 31 * graph + playing.hashCode();
+                if (player.isModelSwitching() && playing.endsWith(" -> " + player.getSelectedModelId())) {
+                    action = player.getSelectedModelId();
+                }
+            }
+            WireTap.observeMotion(action, graph);
+        }
         var storage = context.scopedStorage();
         WireTap.observeAnimation(number(storage.getScoped(StringPool.getName("fixture_entry"))),
                 number(storage.getScoped(StringPool.getName("fixture_exit"))),

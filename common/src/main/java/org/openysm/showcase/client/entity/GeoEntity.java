@@ -18,6 +18,7 @@ import org.openysm.showcase.util.*;
 import org.openysm.showcase.util.log.ChatLogger;
 import org.openysm.showcase.util.log.ILogger;
 import com.mojang.blaze3d.systems.RenderSystem;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.entity.Entity;
 import org.jetbrains.annotations.Nullable;
 
@@ -134,7 +135,11 @@ public abstract class GeoEntity<T extends Entity> extends AnimatableEntity<T> {
 
     protected final void refreshModel() {
         ModelAssembly assembly = activeModelOverride();
-        if (assembly == null) assembly = ClientModelManager.getModelContext(this.modelId).orElse(null);
+        if (assembly == null) {
+            var model = this.entity instanceof LocalPlayer ? ClientModelManager.getLocalPlayerModelContext(this.modelId)
+                    : ClientModelManager.getModelContext(this.modelId);
+            assembly = model.orElse(null);
+        }
         boolean fallback = assembly == null;
         if (fallback) assembly = ClientModelManager.getLocalModelContext();
         if (assembly != null && (this.renderShape == null || this.renderShape.isDefault != fallback

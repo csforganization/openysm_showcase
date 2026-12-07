@@ -59,6 +59,7 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -95,6 +96,7 @@ public final class ServerModelManager {
     public static final Path CACHE_SERVER_CATALOG_FILE = CACHE.resolve("server_catalog.json");
     public static final Path CACHE_SERVER = CACHE.resolve("server");
     public static final Path CACHE_CLIENT = CACHE.resolve("client");
+    public static final Path CACHE_LOCAL_MODELS = CACHE.resolve("local-picker");
 
     /**
      * 模型名称 -> 模型额外信息缓存
@@ -157,6 +159,35 @@ public final class ServerModelManager {
         public String name;
         public String description;
         public Map<String, Map<String, String>> lang;
+    }
+
+    private static final class ModelScan {
+        final Path cacheDir;
+        final byte[] key;
+        final Map<String, ServerPackData> packs;
+        final boolean recheckContent;
+        final AtomicInteger failures = new AtomicInteger();
+        volatile boolean incompleteTraversal;
+        final Map<String, ServerModelData> models = new ConcurrentHashMap<>();
+        final Set<String> authIds = ConcurrentHashMap.newKeySet();
+        final Set<String> validCacheFiles = ConcurrentHashMap.newKeySet();
+        final ConcurrentMap<String, SourceSnapshot> snapshots = new ConcurrentHashMap<>();
+        final CatalogFile previous;
+        final Map<String, CachedModelMetadata> next = new ConcurrentHashMap<>();
+
+        ModelScan(Path cacheDir, byte[] key, Map<String, ServerPackData> packs, Path catalog, boolean recheckContent) {
+            this.cacheDir = cacheDir;
+            this.key = key;
+            this.packs = packs;
+            this.recheckContent = recheckContent;
+            this.previous = readCatalog(catalog);
+        }
+
+        CatalogFile catalog() {
+            var catalog = new CatalogFile();
+            catalog.models.putAll(next);
+            return catalog;
+        }
     }
 
     private static class CatalogFile {
@@ -528,45 +559,36 @@ public final class ServerModelManager {
         long begin = System.currentTimeMillis();
         ForkJoinPool pool = createLoadPool();
         try {
-            Map<String, ServerModelData> loadedModels = new ConcurrentHashMap<>();
-            Set<String> authIds = ConcurrentHashMap.newKeySet();
-            Set<String> validCacheFiles = ConcurrentHashMap.newKeySet();
-            CatalogFile previousCatalog = readCatalog();
-            CatalogFile nextCatalog = new CatalogFile();
-            Map<String, CachedModelMetadata> nextCatalogModels = new ConcurrentHashMap<>();
-            ConcurrentMap<String, SourceSnapshot> snapshots = new ConcurrentHashMap<>();
-
+            var scan = new ModelScan(CACHE_SERVER, serverKey, packs, CACHE_SERVER_CATALOG_FILE, false);
             packs.clear();
-
             pool.submit(() -> {
-                scanSource(BUILT, CACHE_SERVER, loadedModels, authIds, validCacheFiles, false, previousCatalog, nextCatalogModels, snapshots);
-                scanSource(CUSTOM, CACHE_SERVER, loadedModels, authIds, validCacheFiles, false, previousCatalog, nextCatalogModels, snapshots);
-                scanSource(AUTH, CACHE_SERVER, loadedModels, authIds, validCacheFiles, true, previousCatalog, nextCatalogModels, snapshots);
+                scanSource(BUILT, scan, false);
+                scanSource(CUSTOM, scan, false);
+                scanSource(AUTH, scan, true);
             }).get();
 
-            nextCatalog.models.putAll(nextCatalogModels);
             loadedSourceState = computeModelSourceState();
 
             Map<String, ServerModelData> orderedModels = new LinkedHashMap<>();
-            loadedModels.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> orderedModels.put(entry.getKey(), entry.getValue()));
+            scan.models.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> orderedModels.put(entry.getKey(), entry.getValue()));
 
             try {
-                writeCatalog(nextCatalog);
+                writeCatalog(CACHE_SERVER_CATALOG_FILE, scan.catalog());
             } catch (IOException e) {
                 OpenYsmShowcase.LOGGER.warn("Failed to write server model catalog", e);
             }
 
             try (Stream<Path> stream = Files.list(CACHE_SERVER)) {
                 stream.forEach(file -> {
-                    if (!validCacheFiles.contains(file.getFileName().toString())) {
+                    if (!scan.validCacheFiles.contains(file.getFileName().toString())) {
                         try { Files.deleteIfExists(file); } catch (Exception ignored) {}
                     }
                 });
             } catch (Exception ignored) {}
 
             OpenYsmShowcase.LOGGER.info("[YSM] Loaded {} models in {}ms", orderedModels.size(), System.currentTimeMillis() - begin);
-            ModelLoadResult result = new ModelLoadResult(true, null, orderedModels, authIds.toArray(new String[0]));
-            AUTH_MODELS = new HashSet<>(authIds);
+            ModelLoadResult result = new ModelLoadResult(true, null, orderedModels, scan.authIds.toArray(new String[0]));
+            AUTH_MODELS = new HashSet<>(scan.authIds);
 
             onModelLoadComplete(result, callback);
             return true;
@@ -576,6 +598,24 @@ public final class ServerModelManager {
         } finally {
             pool.shutdown();
         }
+    }
+
+    public record LocalModelScan(Map<String, ServerModelData> models, Map<String, ServerPackData> packs, int failures) {}
+
+    /** Scan the local domain without touching the server catalog, cache, or connections. */
+    public static LocalModelScan scanLocalModels(byte[] key, boolean recheckContent) throws IOException {
+        Path catalogFile = CACHE_LOCAL_MODELS.resolve("catalog.json");
+        var scan = new ModelScan(CACHE_LOCAL_MODELS, key, new ConcurrentHashMap<>(), catalogFile, recheckContent);
+        try (var pool = createLoadPool()) {
+            pool.submit(() -> {
+                scanSource(BUILT, scan, false);
+                scanSource(CUSTOM, scan, false);
+                scanSource(AUTH, scan, true);
+            }).join();
+        }
+        if (scan.incompleteTraversal) throw new IOException("Could not enumerate the local model directories");
+        writeCatalog(catalogFile, scan.catalog());
+        return new LocalModelScan(Map.copyOf(scan.models), Map.copyOf(scan.packs), scan.failures.get());
     }
 
     private static ForkJoinPool createLoadPool() {
@@ -597,12 +637,15 @@ public final class ServerModelManager {
         }, null, true);
     }
 
-    private static void scanSource(Path baseDir, Path cacheDir, Map<String, ServerModelData> loaded, Set<String> authIds, Set<String> validCaches, boolean isAuth, CatalogFile previousCatalog, Map<String, CachedModelMetadata> nextCatalog, ConcurrentMap<String, SourceSnapshot> snapshots) {
-        if (baseDir == null || !Files.isDirectory(baseDir)) return;
+    private static void scanSource(Path baseDir, ModelScan scan, boolean isAuth) {
+        if (!Files.isDirectory(baseDir)) {
+            scan.incompleteTraversal |= !Files.notExists(baseDir);
+            return;
+        }
 
-        scanDirectoryPacks(baseDir, "");
+        scanDirectoryPacks(baseDir, "", scan);
         String sourceGroup = baseDir.getFileName().toString();
-        scanDirectoryModels(baseDir, "", cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup, null);
+        scanDirectoryModels(baseDir, "", scan, isAuth, sourceGroup, null);
 
         List<Path> zipFiles = new ArrayList<>();
         List<Path> sevenZipFiles = new ArrayList<>();
@@ -616,45 +659,53 @@ public final class ServerModelManager {
                 }
             });
         } catch (FileSystemLoopException e) {
+            scan.failures.incrementAndGet();
             OpenYsmShowcase.LOGGER.warn("Symlink loop while scanning archives in: " + baseDir, e);
-        } catch (IOException e) {
+        } catch (IOException | UncheckedIOException e) {
+            if (e instanceof UncheckedIOException unchecked && unchecked.getCause() instanceof FileSystemLoopException) {
+                scan.failures.incrementAndGet();
+            } else {
+                scan.incompleteTraversal = true;
+            }
             OpenYsmShowcase.LOGGER.error("Failed to collect model archives from: " + baseDir, e);
             return;
         }
 
-        zipFiles.parallelStream().forEach(zipFile -> processZip(zipFile, baseDir, cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup));
+        zipFiles.parallelStream().forEach(zipFile -> processZip(zipFile, baseDir, scan, isAuth, sourceGroup));
         sevenZipFiles.sort(Comparator.naturalOrder());
         for (Path archiveFile : sevenZipFiles) {
             try (SevenZipModelSource archive = SevenZipModelSource.open(archiveFile)) {
-                scanArchiveRoot(archive.root(), archiveFile, baseDir, cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup);
+                scanArchiveRoot(archive.root(), archiveFile, baseDir, scan, isAuth, sourceGroup);
             } catch (Exception e) {
+                scan.failures.incrementAndGet();
                 OpenYsmShowcase.LOGGER.error("Failed to scan 7z model source: " + archiveFile, e);
             }
         }
     }
 
-    private static void processZip(Path zipFile, Path baseDir, Path cacheDir, Map<String, ServerModelData> loaded, Set<String> authIds, Set<String> validCaches, boolean isAuth, CatalogFile previousCatalog, Map<String, CachedModelMetadata> nextCatalog, ConcurrentMap<String, SourceSnapshot> snapshots, String sourceGroup) {
+    private static void processZip(Path zipFile, Path baseDir, ModelScan scan, boolean isAuth, String sourceGroup) {
         try (FileSystem fs = FileSystems.newFileSystem(zipFile)) {
-            scanArchiveRoot(fs.getPath("/"), zipFile, baseDir, cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup);
+            scanArchiveRoot(fs.getPath("/"), zipFile, baseDir, scan, isAuth, sourceGroup);
         } catch (Exception e) {
+            scan.failures.incrementAndGet();
             OpenYsmShowcase.LOGGER.error("Failed to scan zip model source: " + zipFile, e);
         }
     }
 
-    private static void scanArchiveRoot(Path root, Path archiveFile, Path baseDir, Path cacheDir, Map<String, ServerModelData> loaded, Set<String> authIds, Set<String> validCaches, boolean isAuth, CatalogFile previousCatalog, Map<String, CachedModelMetadata> nextCatalog, ConcurrentMap<String, SourceSnapshot> snapshots, String sourceGroup) {
+    private static void scanArchiveRoot(Path root, Path archiveFile, Path baseDir, ModelScan scan, boolean isAuth, String sourceGroup) {
         String prefix = baseDir.relativize(archiveFile.getParent()).toString().replace('\\', '/');
         if (!prefix.isEmpty() && !prefix.endsWith("/")) prefix += '/';
         if (YSMFolderDeserializer.isModelFolder(root)) {
             String archiveName = archiveFile.getFileName().toString();
             String modelId = prefix + archiveName.substring(0, archiveName.lastIndexOf('.'));
-            processModelFolder(root, modelId, archiveFile, cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup);
+            processModelFolder(root, modelId, archiveFile, scan, isAuth, sourceGroup);
         } else {
-            scanDirectoryPacks(root, prefix);
-            scanDirectoryModels(root, prefix, cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup, archiveFile);
+            scanDirectoryPacks(root, prefix, scan);
+            scanDirectoryModels(root, prefix, scan, isAuth, sourceGroup, archiveFile);
         }
     }
 
-    private static void scanDirectoryModels(Path searchRoot, String prefix, Path cacheDir, Map<String, ServerModelData> loaded, Set<String> authIds, Set<String> validCaches, boolean isAuth, CatalogFile previousCatalog, Map<String, CachedModelMetadata> nextCatalog, ConcurrentMap<String, SourceSnapshot> snapshots, String sourceGroup, @Nullable Path sourceOverride) {
+    private static void scanDirectoryModels(Path searchRoot, String prefix, ModelScan scan, boolean isAuth, String sourceGroup, @Nullable Path sourceOverride) {
         if (searchRoot == null || !Files.isDirectory(searchRoot)) return;
 
         List<Path> modelFolders = new ArrayList<>();
@@ -671,6 +722,7 @@ public final class ServerModelManager {
                             return FileVisitResult.SKIP_SUBTREE;
                         }
                     } catch (Exception e) {
+                        scan.failures.incrementAndGet();
                         OpenYsmShowcase.LOGGER.error("Error checking directory: " + dir, e);
                     }
                     return FileVisitResult.CONTINUE;
@@ -691,11 +743,15 @@ public final class ServerModelManager {
                         OpenYsmShowcase.LOGGER.warn("Symlink loop skipped at: " + file);
                         return FileVisitResult.CONTINUE;
                     }
+                    if (sourceOverride == null) scan.incompleteTraversal = true;
+                    else scan.failures.incrementAndGet();
                     OpenYsmShowcase.LOGGER.warn("Failed to visit: " + file, exc);
                     return FileVisitResult.CONTINUE;
                 }
             });
         } catch (IOException e) {
+            if (sourceOverride == null) scan.incompleteTraversal = true;
+            else scan.failures.incrementAndGet();
             OpenYsmShowcase.LOGGER.error("Failed to walk directory tree: " + searchRoot, e);
             return;
         }
@@ -703,10 +759,9 @@ public final class ServerModelManager {
         modelFolders.parallelStream().forEach(dir -> {
             String modelId = prefix + searchRoot.relativize(dir).toString().replace('\\', '/');
             Path source = sourceOverride != null ? sourceOverride : dir;
-            processModelFolder(dir, modelId, source, cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup);
+            processModelFolder(dir, modelId, source, scan, isAuth, sourceGroup);
         });
-        binaryFiles.parallelStream().forEach(file -> processBinaryModel(file, searchRoot, prefix, cacheDir,
-                loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup, sourceOverride));
+        binaryFiles.parallelStream().forEach(file -> processBinaryModel(file, searchRoot, prefix, scan, isAuth, sourceGroup, sourceOverride));
     }
 
     private static boolean keepExistingArchiveEntry(Path archive, String modelId, String key,
@@ -718,15 +773,15 @@ public final class ServerModelManager {
         return true;
     }
 
-    private static void processModelFolder(Path dir, String modelId, Path source, Path cacheDir, Map<String, ServerModelData> loaded, Set<String> authIds, Set<String> validCaches, boolean isAuth, CatalogFile previousCatalog, Map<String, CachedModelMetadata> nextCatalog, ConcurrentMap<String, SourceSnapshot> snapshots, String sourceGroup) {
+    private static void processModelFolder(Path dir, String modelId, Path source, ModelScan scan, boolean isAuth, String sourceGroup) {
         try {
             String key = catalogKey(sourceGroup, modelId);
-            if (!dir.equals(source) && keepExistingArchiveEntry(source, modelId, key, nextCatalog)) return;
-            CachedModelMetadata previous = previousCatalog.models.get(key);
-            SourceSnapshot current = snapshot(source, previous != null ? previous.source : null, snapshots);
-            ServerModelData cached = restoreCachedModel(modelId, previous, current, cacheDir, isAuth, validCaches);
+            if (!dir.equals(source) && keepExistingArchiveEntry(source, modelId, key, scan.next)) return;
+            CachedModelMetadata previous = scan.previous.models.get(key);
+            SourceSnapshot current = snapshot(source, previous == null || scan.recheckContent ? null : previous.source, scan.snapshots);
+            ServerModelData cached = restoreCachedModel(modelId, previous, current, scan, isAuth);
             if (cached != null) {
-                registerModel(key, modelId, cached, previous, current, loaded, authIds, nextCatalog, isAuth);
+                registerModel(key, modelId, cached, previous, current, scan, isAuth);
                 return;
             }
 
@@ -734,46 +789,50 @@ public final class ServerModelManager {
             try (YSMFolderDeserializer deserializer = new YSMFolderDeserializer(dir)) {
                 rawModel = deserializer.deserialize();
             } catch (Exception e) {
+                scan.failures.incrementAndGet();
                 OpenYsmShowcase.LOGGER.error("Failed to load model at: " + dir, e);
             }
 
             if (rawModel != null) {
                 try {
-                    registerParsedModel(key, modelId, rawModel, current, cacheDir, loaded, authIds, validCaches, nextCatalog, isAuth);
+                    registerParsedModel(key, modelId, rawModel, current, scan, isAuth);
                 } catch (Exception e) {
+                    scan.failures.incrementAndGet();
                     OpenYsmShowcase.LOGGER.error("Failed to process model at: " + dir, e);
                 }
             }
         } catch (Exception e) {
+            scan.failures.incrementAndGet();
             OpenYsmShowcase.LOGGER.error("Error processing model folder: " + dir, e);
         }
     }
 
-    private static void processBinaryModel(Path file, Path searchRoot, String prefix, Path cacheDir, Map<String, ServerModelData> loaded, Set<String> authIds, Set<String> validCaches, boolean isAuth, CatalogFile previousCatalog, Map<String, CachedModelMetadata> nextCatalog, ConcurrentMap<String, SourceSnapshot> snapshots, String sourceGroup, @Nullable Path sourceOverride) {
+    private static void processBinaryModel(Path file, Path searchRoot, String prefix, ModelScan scan, boolean isAuth, String sourceGroup, @Nullable Path sourceOverride) {
         try {
             String modelId = prefix + searchRoot.relativize(file).toString().replace('\\', '/');
             String key = catalogKey(sourceGroup, modelId);
-            CachedModelMetadata previous = previousCatalog.models.get(key);
-            if (keepExistingArchiveEntry(sourceOverride, modelId, key, nextCatalog)) return;
+            CachedModelMetadata previous = scan.previous.models.get(key);
+            if (keepExistingArchiveEntry(sourceOverride, modelId, key, scan.next)) return;
             Path source = sourceOverride != null ? sourceOverride : file;
             boolean mxc = isMxcFile(file);
-            SourceSnapshot prior = previous == null ? null : previous.source;
-            SourceSnapshot current = mxc ? snapshot(source, null, snapshots, MxcModelImporter.IMPORT_REVISION)
-                    : snapshot(source, prior, snapshots);
-            ServerModelData cached = restoreCachedModel(modelId, previous, current, cacheDir, isAuth, validCaches);
+            SourceSnapshot prior = previous == null || scan.recheckContent ? null : previous.source;
+            SourceSnapshot current = mxc ? snapshot(source, null, scan.snapshots, MxcModelImporter.IMPORT_REVISION)
+                    : snapshot(source, prior, scan.snapshots);
+            ServerModelData cached = restoreCachedModel(modelId, previous, current, scan, isAuth);
             if (cached != null) {
-                registerModel(key, modelId, cached, previous, current, loaded, authIds, nextCatalog, isAuth);
+                registerModel(key, modelId, cached, previous, current, scan, isAuth);
                 return;
             }
             if (mxc) {
                 synchronized (MXC_IMPORT_LOCK) {
                     var model = MxcModelImporter.read(file);
-                    registerParsedModel(key, modelId, model, current, cacheDir, loaded, authIds, validCaches, nextCatalog, isAuth);
+                    registerParsedModel(key, modelId, model, current, scan, isAuth);
                 }
             } else {
-                registerParsedModel(key, modelId, readYsmModel(file), current, cacheDir, loaded, authIds, validCaches, nextCatalog, isAuth);
+                registerParsedModel(key, modelId, readYsmModel(file), current, scan, isAuth);
             }
         } catch (Exception e) {
+            scan.failures.incrementAndGet();
             OpenYsmShowcase.LOGGER.error("Failed to load binary model at: " + file, e);
         }
     }
@@ -804,9 +863,9 @@ public final class ServerModelManager {
         }
     }
 
-    private static CatalogFile readCatalog() {
-        if (!Files.isRegularFile(CACHE_SERVER_CATALOG_FILE)) return new CatalogFile();
-        try (var reader = Files.newBufferedReader(CACHE_SERVER_CATALOG_FILE, StandardCharsets.UTF_8)) {
+    private static CatalogFile readCatalog(Path path) {
+        if (!Files.isRegularFile(path)) return new CatalogFile();
+        try (var reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
             CatalogFile catalog = GSON.fromJson(reader, CatalogFile.class);
             if (catalog == null || catalog.version != CATALOG_VERSION || catalog.models == null) return new CatalogFile();
             return catalog;
@@ -816,16 +875,17 @@ public final class ServerModelManager {
         }
     }
 
-    private static void writeCatalog(CatalogFile catalog) throws IOException {
-        Files.createDirectories(CACHE);
-        Path temporary = CACHE_SERVER_CATALOG_FILE.resolveSibling(CACHE_SERVER_CATALOG_FILE.getFileName() + ".tmp");
-        try (var writer = Files.newBufferedWriter(temporary, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
+    private static void writeCatalog(Path path, CatalogFile catalog) throws IOException {
+        Files.createDirectories(path.getParent());
+        Path temporary = path.resolveSibling(path.getFileName() + ".tmp");
+        try (var writer = Files.newBufferedWriter(temporary, StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS)) {
             GSON.toJson(catalog, writer);
         }
         try {
-            Files.move(temporary, CACHE_SERVER_CATALOG_FILE, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (AtomicMoveNotSupportedException e) {
-            Files.move(temporary, CACHE_SERVER_CATALOG_FILE, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
@@ -935,13 +995,14 @@ public final class ServerModelManager {
     }
 
     @Nullable
-    private static ServerModelData restoreCachedModel(String modelId, @Nullable CachedModelMetadata cached, SourceSnapshot current, Path cacheDir, boolean isAuth, Set<String> validCaches) {
+    private static ServerModelData restoreCachedModel(String modelId, @Nullable CachedModelMetadata cached, SourceSnapshot current, ModelScan scan, boolean isAuth) {
         if (cached == null || cached.source == null || cached.source.fingerprint == null || !cached.source.fingerprint.equals(current.fingerprint) || cached.auth != isAuth || cached.properties == null || cached.properties.sha256 == null || cached.properties.sha256.isEmpty()) return null;
         try {
-            long[] hashes = YsmCrypt.calculateModelHashes(cached.properties.sha256, serverKey);
+            long[] hashes = YsmCrypt.calculateModelHashes(cached.properties.sha256, scan.key);
             String cacheFileName = String.format("%016x%016x", hashes[0], hashes[1]);
-            Path cacheFile = cacheDir.resolve(cacheFileName);
-            if (!Files.isRegularFile(cacheFile) || Files.size(cacheFile) != cached.cacheSize || Files.getLastModifiedTime(cacheFile).toMillis() != cached.cacheModified) return null;
+            Path cacheFile = scan.cacheDir.resolve(cacheFileName);
+            if ((scan.recheckContent && Files.isSymbolicLink(cacheFile))
+                    || !Files.isRegularFile(cacheFile) || Files.size(cacheFile) != cached.cacheSize || Files.getLastModifiedTime(cacheFile).toMillis() != cached.cacheModified) return null;
 
             RawYsmModel raw = new RawYsmModel();
             raw.metadata = cached.metadata != null ? cached.metadata : new RawYsmModel.RawMetadata();
@@ -954,7 +1015,7 @@ public final class ServerModelManager {
             ServerAnimationInfo animations = new ServerAnimationInfo(cached.animations != null ? cached.animations : Collections.emptyMap(), cached.textures != null ? cached.textures : new String[0]);
             Object[] projectiles = cached.projectiles != null ? cached.projectiles : new String[0][];
             Object[] vehicles = cached.vehicles != null ? cached.vehicles : new String[0][];
-            validCaches.add(cacheFileName);
+            scan.validCacheFiles.add(cacheFileName);
             return new ServerModelData(modelId, animations, projectiles, vehicles, info, cached.customSkinModel, isAuth);
         } catch (Exception e) {
             OpenYsmShowcase.LOGGER.warn("Failed to restore cached model metadata: " + modelId, e);
@@ -962,28 +1023,31 @@ public final class ServerModelManager {
         }
     }
 
-    private static void registerModel(String key, String modelId, ServerModelData data, CachedModelMetadata metadata, SourceSnapshot current, Map<String, ServerModelData> loaded, Set<String> authIds, Map<String, CachedModelMetadata> nextCatalog, boolean isAuth) {
+    private static void registerModel(String key, String modelId, ServerModelData data, CachedModelMetadata metadata, SourceSnapshot current, ModelScan scan, boolean isAuth) {
         metadata.source = current;
-        loaded.put(modelId, data);
-        nextCatalog.put(key, metadata);
-        if (isAuth) authIds.add(modelId);
+        scan.models.put(modelId, data);
+        scan.next.put(key, metadata);
+        if (isAuth) scan.authIds.add(modelId);
     }
 
-    private static void registerParsedModel(String key, String modelId, @Nullable RawYsmModel raw, SourceSnapshot source, Path cacheDir, Map<String, ServerModelData> loaded, Set<String> authIds, Set<String> validCaches, Map<String, CachedModelMetadata> nextCatalog, boolean isAuth) {
+    private static void registerParsedModel(String key, String modelId, @Nullable RawYsmModel raw, SourceSnapshot source, ModelScan scan, boolean isAuth) {
         if (raw == null) return;
-        ServerModelData data = processAndCacheModel(modelId, raw, cacheDir, isAuth, validCaches);
-        if (data == null) return;
-        loaded.put(modelId, data);
-        if (isAuth) authIds.add(modelId);
+        ServerModelData data = processAndCacheModel(modelId, raw, scan, isAuth);
+        if (data == null) {
+            scan.failures.incrementAndGet();
+            return;
+        }
+        scan.models.put(modelId, data);
+        if (isAuth) scan.authIds.add(modelId);
         try {
-            CachedModelMetadata metadata = createCachedMetadata(modelId, raw, source, cacheDir, isAuth);
-            nextCatalog.put(key, metadata);
+            CachedModelMetadata metadata = createCachedMetadata(modelId, raw, source, scan, isAuth);
+            scan.next.put(key, metadata);
         } catch (IOException e) {
             OpenYsmShowcase.LOGGER.warn("Failed to cache model metadata: " + modelId, e);
         }
     }
 
-    private static CachedModelMetadata createCachedMetadata(String modelId, RawYsmModel raw, SourceSnapshot source, Path cacheDir, boolean isAuth) throws IOException {
+    private static CachedModelMetadata createCachedMetadata(String modelId, RawYsmModel raw, SourceSnapshot source, ModelScan scan, boolean isAuth) throws IOException {
         CachedModelMetadata cached = new CachedModelMetadata();
         cached.source = source;
         cached.auth = isAuth;
@@ -1011,8 +1075,8 @@ public final class ServerModelManager {
         cached.projectiles = raw.projectiles.stream().map(value -> value.matchIds != null ? value.matchIds : new String[0]).toArray(String[][]::new);
         cached.vehicles = raw.vehicles.stream().map(value -> value.matchIds != null ? value.matchIds : new String[0]).toArray(String[][]::new);
 
-        long[] hashes = YsmCrypt.calculateModelHashes(raw.properties.sha256, serverKey);
-        Path cacheFile = cacheDir.resolve(String.format("%016x%016x", hashes[0], hashes[1]));
+        long[] hashes = YsmCrypt.calculateModelHashes(raw.properties.sha256, scan.key);
+        Path cacheFile = scan.cacheDir.resolve(String.format("%016x%016x", hashes[0], hashes[1]));
         cached.cacheSize = Files.size(cacheFile);
         cached.cacheModified = Files.getLastModifiedTime(cacheFile).toMillis();
         return cached;
@@ -1069,7 +1133,7 @@ public final class ServerModelManager {
         return copy;
     }
 
-    private static void scanDirectoryPacks(Path searchRoot, String prefix) {
+    private static void scanDirectoryPacks(Path searchRoot, String prefix, ModelScan scan) {
         if (searchRoot == null || !Files.isDirectory(searchRoot)) return;
         try (var stream = Files.walk(searchRoot, 1, FileVisitOption.FOLLOW_LINKS)) {
             stream.filter(Files::isDirectory).forEach(path -> {
@@ -1109,7 +1173,7 @@ public final class ServerModelManager {
                             packData.iconHeight = dims[1];
                             packData.iconFormat = 2; // 2=PNG
                         }
-                        packs.put(packData.folderPath, packData);
+                        scan.packs.put(packData.folderPath, packData);
                     } catch (Exception e) {
                         OpenYsmShowcase.LOGGER.error("Failed to load pack metadata: " + packJson, e);
                     }
@@ -1128,18 +1192,19 @@ public final class ServerModelManager {
         return new int[]{width, height};
     }
 
-    private static ServerModelData processAndCacheModel(String modelId, RawYsmModel model, Path serverCacheDir, boolean isAuth, Set<String> validCacheFiles) {
+    private static ServerModelData processAndCacheModel(String modelId, RawYsmModel model, ModelScan scan, boolean isAuth) {
         String sha256 = model.properties.sha256;
         if (sha256 == null || sha256.isEmpty()) return null;
 
         try {
-            long[] hashes = YsmCrypt.calculateModelHashes(sha256, serverKey);
+            long[] hashes = YsmCrypt.calculateModelHashes(sha256, scan.key);
             String cacheFileName = String.format("%016x%016x", hashes[0], hashes[1]);
-            Path cacheFile = serverCacheDir.resolve(cacheFileName);
-            if (!serverCacheDir.toFile().isDirectory()) {
-                Files.createDirectories(serverCacheDir);
+            Path cacheFile = scan.cacheDir.resolve(cacheFileName);
+            if (!scan.cacheDir.toFile().isDirectory()) {
+                Files.createDirectories(scan.cacheDir);
             }
             boolean needsUpdate = true;
+            if (scan.recheckContent && Files.isSymbolicLink(cacheFile)) throw new IOException("Local model cache entry is a symbolic link");
             if (Files.exists(cacheFile)) {
                 byte[] existingData = Files.readAllBytes(cacheFile);
                 if (YsmCrypt.verifyServerCache(existingData, hashes[0], hashes[1])) {
@@ -1153,14 +1218,19 @@ public final class ServerModelManager {
                     if (raw.hasArray()) {
                         int off = raw.arrayOffset() + raw.readerIndex();
                         int len = raw.readableBytes();
-                        encryptedCache = YsmCrypt.encryptServerCache(raw.array(), off, len, serverKey, hashes[0], hashes[1]);
+                        encryptedCache = YsmCrypt.encryptServerCache(raw.array(), off, len, scan.key, hashes[0], hashes[1]);
                     } else {
-                        encryptedCache = YsmCrypt.encryptServerCache(serialized.toArray(), serverKey, hashes[0], hashes[1]);
+                        encryptedCache = YsmCrypt.encryptServerCache(serialized.toArray(), scan.key, hashes[0], hashes[1]);
                     }
                 }
-                Files.write(cacheFile, encryptedCache);
+                if (scan.recheckContent) {
+                    Files.write(cacheFile, encryptedCache, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
+                            StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+                } else {
+                    Files.write(cacheFile, encryptedCache);
+                }
             }
-            validCacheFiles.add(cacheFileName);
+            scan.validCacheFiles.add(cacheFileName);
 
             boolean isCustomSkinModel = "misc/2_steve".equals(modelId) || "misc/1_alex".equals(modelId); // 对没错就是写死的
 

@@ -249,6 +249,14 @@ public final class ShowcaseClient {
         return assembly;
     }
 
+    /** A public preview or acknowledged publication keeps the exact source it selected. */
+    public static boolean retainsLocalPublicationSource(String id, String sourceHash) {
+        var session = current;
+        return session != null && session.remote && session.mode == Mode.PUBLIC && !session.forced()
+                && id.equals(session.previewModel) && sourceHash != null && sourceHash.equals(session.previewSourceHash)
+                && (session.preview || session.selfUsesSource || session.resumeChoice != null);
+    }
+
     /** Returns the local source only for the acknowledged publication that still owns it. */
     static String localPublicationSource(Appearance look) {
         Session session = current;
@@ -961,7 +969,6 @@ public final class ShowcaseClient {
                 if (state.texture().equals(pendingTexture)) pendingTexture = null;
                 boolean textureChanged = !own.texture().equals(state.texture());
                 own = merge(own, state);
-                if (canCosmetics() && !state.values().isEmpty()) ShowcaseModels.restoreOwnValues(own);
                 if (canCosmetics() && textureChanged) {
                     if (selfUsesSource) previewTexture = state.texture();
                     bindOwnAppearance();

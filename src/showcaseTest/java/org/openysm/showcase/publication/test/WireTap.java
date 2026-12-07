@@ -29,6 +29,13 @@ public final class WireTap {
     static final AtomicInteger EXPIRED_ACTION_SEEKS = new AtomicInteger();
     static final AtomicInteger CUSTOM_SOUNDS = new AtomicInteger();
     static volatile AnimationObservation animation;
+    static volatile MotionObservation motion;
+    record MotionObservation(String lastAction, int graph) {}
+
+    public static void observeMotion(String action, int graph) {
+        MotionObservation previous = motion;
+        motion = new MotionObservation(!action.isEmpty() || previous == null ? action : previous.lastAction(), graph);
+    }
     private static final UUID PUBLISHER = net.minecraft.core.UUIDUtil.createOfflinePlayerUUID("Publisher");
 
     public static void actionSeek(UUID owner, String action, long elapsed) {

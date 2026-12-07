@@ -66,6 +66,8 @@ public final class ScenarioClient implements ClientModInitializer {
     private String role;
     private boolean stress;
     private final boolean experience = Boolean.getBoolean("showcase.test.experience");
+    private final boolean modelMotion = Boolean.getBoolean("showcase.test.modelMotion");
+    private String importedAction = "";
     private int pendingRestoreTicks;
     private int pendingSourceTicks;
     private String pendingSourceTexture = "";
@@ -177,6 +179,14 @@ public final class ScenarioClient implements ClientModInitializer {
                         LOOK_MENU + "public.confirm")).append('\n')
                 .append("modelMenu=").append(modelMenu).append('\n')
                 .append("modelRootCards=").append(rootCards).append('\n')
+                .append("refreshCard=").append(screen instanceof PlayerModelScreen modelScreen && modelScreen.children().stream()
+                        .anyMatch(widget -> widget instanceof ModelButton button
+                                && button.targetModelId().equals(ClientModelCatalog.localKey("refresh-fixture")))).append('\n')
+                .append("refreshControlReady=").append(screen instanceof PlayerModelScreen modelScreen
+                        && modelWidget(modelScreen, "gui.openysm_showcase.refresh_models").map(widget -> widget.active).orElse(false)).append('\n')
+                .append("refreshPickerSource=").append(ClientModelManager.localShowcaseSourceHash(MODEL)).append('\n')
+                .append("refreshAppliedSource=").append(selfCapability == null || selfCapability.getModelAssembly() == null
+                        ? "" : selfCapability.getModelAssembly().getModelData().getModelHash()).append('\n')
                 .append("directoryCardReady=").append(ClientModelManager.isServerDirectoryModel(MODEL_PATH)
                         && !ClientModelManager.isDirectoryModelDeferred(MODEL_PATH)
                         && !ClientModelManager.isModelPending(MODEL_PATH)).append('\n')
@@ -259,6 +269,19 @@ public final class ScenarioClient implements ClientModInitializer {
                         .containsKey(Identifier.withDefaultNamespace("arrow"))).append('\n')
                 .append("parityWidth=").append(remote == null ? 0 : remote.getModelData().getModelProperties().getWidthScale()).append('\n')
                 .append("parityHeight=").append(remote == null ? 0 : remote.getModelData().getModelProperties().getHeightScale()).append('\n');
+        if (modelMotion && publisherCapability != null) {
+            var tracker = publisherCapability.getPositionTracker();
+            state.append("motionHealth=").append(publisherCapability.isLocalPlayerModel()
+                            ? publisherInLevel.getHealth() : tracker.getHealth()).append('\n')
+                    .append("motionMaxHealth=").append(publisherCapability.isLocalPlayerModel()
+                            ? publisherInLevel.getMaxHealth() : tracker.getMaxHealth()).append('\n')
+                    .append("motionRequested=").append(importedAction).append('\n')
+                    .append("motionRoaming=").append(publisher == null ? null : publisher.values().get("v.roaming.fixture_motion"))
+                    .append('\n');
+            var pose = WireTap.motion;
+            if (pose != null) state.append("motionLastAction=").append(pose.lastAction())
+                    .append("\nmotionGraph=").append(pose.graph()).append('\n');
+        }
         appendAttachments(state, client, remote);
         state.append("publisherAssembly=").append(remote != null).append('\n')
                 .append("viewerARenderedTexture=").append(viewerACapability != null && viewerACapability.isModelReady()
@@ -451,6 +474,23 @@ public final class ScenarioClient implements ClientModInitializer {
             case "public" -> ShowcaseClient.setMode(LookProtocol.Mode.PUBLIC);
             case "vanilla" -> ShowcaseClient.setMode(LookProtocol.Mode.VANILLA);
             case "play" -> ShowcaseModels.playSelectedAction(input[1]);
+            case "motion-camera" -> Minecraft.getInstance().options.setCameraType(CameraType.THIRD_PERSON_BACK);
+            case "motion-roaming" -> {
+                var cap = PlayerCapability.get(Minecraft.getInstance().player).orElseThrow();
+                cap.awaitAsyncResult();
+                cap.getServerVarContainer().putProperty(org.openysm.showcase.geckolib3.core.molang.util.StringPool.computeIfAbsent("fixture_motion"),
+                        Float.parseFloat(input[1]));
+            }
+            case "refresh-models" -> click(Minecraft.getInstance().gui.screen(), "gui.openysm_showcase.refresh_models");
+            case "motion-play" -> {
+                var player = Minecraft.getInstance().player;
+                var cap = PlayerCapability.get(player).orElseThrow();
+                var menu = cap.getModelAssembly().getModelData().getModelProperties().getExtraAnimation();
+                String id = menu.getKeyAt(Integer.parseInt(input[1]));
+                if (cap.getAnimation(id) == null) throw new IllegalStateException("Fixture action missing from loaded model");
+                importedAction = id;
+                ShowcaseModels.playSelectedAction(id);
+            }
             case "walk" -> {
                 forwardConsumed = false;
                 forwardTicks = 3;

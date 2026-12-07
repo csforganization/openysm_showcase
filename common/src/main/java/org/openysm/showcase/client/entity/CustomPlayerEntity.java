@@ -99,8 +99,12 @@ public abstract class CustomPlayerEntity extends LivingAnimatable<Player> implem
                 if (key != StringPool.NONE) scalars.put(key, value.floatValue());
             }
         });
-        this.showcaseValues = new Int2FloatOpenHashMapStruct(roaming);
+        this.showcaseValues = showcaseRoaming(roaming);
         this.showcaseScalars = scalars;
+    }
+
+    protected Struct showcaseRoaming(Int2FloatOpenHashMap values) {
+        return new Int2FloatOpenHashMapStruct(values);
     }
 
     public boolean isLocalPlayerModel() {

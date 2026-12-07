@@ -41,29 +41,17 @@ public class PlayerEntityFrameState extends LivingEntityFrameState<Player> {
         this.effectAmplifiers = new Object2ByteOpenHashMap<>(8);
     }
 
-    @Override
-    public void reset() {
-        super.reset();
-        this.effectAmplifiers.clear();
-        this.isFlying = false;
-        this.experienceLevel = 0;
-        this.health = 0;
-        this.maxHealth = 0;
-        this.foodLevel = 0;
-        this.strafeInput = 0.0f;
-        this.verticalInput = 0.0f;
-        this.forwardInput = 0.0f;
-        this.isShieldBlocking = false;
-    }
-
+    // Rendering can reset the inherited interpolation state when a look is bound. The
+    // synchronized player state belongs to this entity, which keeps receiving sparse deltas.
     public void applySyncMessage(S2CSyncPlayerStatePacket message) {
+        if (message.isFullSync()) {
+            this.effectAmplifiers.clear();
+            this.isShieldBlocking = false;
+        }
         if ((message.flags & 2) != 0) {
             this.isFlying = message.isFlying;
         }
         if ((message.flags & 4) != 0) {
-            if (message.isFullSync()) {
-                this.effectAmplifiers.clear();
-            }
             this.effectAmplifiers.putAll(message.effectAmplifiers);
         }
         if ((message.flags & 8) != 0) {

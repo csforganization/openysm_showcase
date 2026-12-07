@@ -38,6 +38,7 @@ import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.util.Util;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.logging.log4j.message.StringFormattedMessage;
@@ -102,12 +103,43 @@ public class ClientModelManager {
     private static final Set<String> localOnlyModelIds = ConcurrentHashMap.newKeySet();
     private static Connection localCatalogConnection;
     private static boolean localCatalogReady;
+    private static final Set<String> scannedLocalIds = new HashSet<>();
+    private static Map<String, ModelPackData> scannedLocalPacks = Map.of();
+    private static LocalScanJob localScanJob;
+    private static LocalRefreshStatus localRefreshStatus = LocalRefreshStatus.IDLE;
+    private static long localRefreshResultUntil;
+    private static volatile RetainedPublication retainedPublication;
+
+    public enum LocalRefreshStatus { IDLE, SCANNING, COMPLETE, PARTIAL, FAILED }
+
+    private static final class LocalScanJob {
+        final Connection connection;
+        final List<Consumer<Boolean>> callbacks = new ArrayList<>();
+        boolean manual;
+
+        LocalScanJob(Connection connection) {
+            this.connection = connection;
+        }
+    }
+
+    private static final class RetainedPublication {
+        final String id;
+        final LazyModelSource source;
+        ModelAssembly assembly;
+
+        RetainedPublication(String id, LazyModelSource source, @Nullable ModelAssembly assembly) {
+            this.id = id;
+            this.source = source;
+            this.assembly = assembly;
+        }
+    }
     private static final Set<String> loadingLazyModels = ConcurrentHashMap.newKeySet();
     private static final LinkedHashMap<String, Boolean> loadedLocalModelAccess = new LinkedHashMap<>(64, 0.75f, true);
     private static final Object loadedLocalModelAccessLock = new Object();
     private static Boolean lastLazyModelLoading;
 
-    private static final ConcurrentLinkedQueue<Pair<ModelAssembly, String>> pendingModelQueue = new ConcurrentLinkedQueue<>();
+    private record PendingModel(ModelAssembly assembly, String id, @Nullable LazyModelSource source) {}
+    private static final ConcurrentLinkedQueue<PendingModel> pendingModelQueue = new ConcurrentLinkedQueue<>();
     private static final WeakHashMap<IGuiWidget, Object> guiWidgets = new WeakHashMap<>();
     private static final SyncStatus syncState = new SyncStatus();
 
@@ -184,15 +216,20 @@ public class ClientModelManager {
         }
     }
 
-    private static void registerLocalModelCatalog(boolean isolateLocal) {
-        if (!isolateLocal && !isLazyModelLoadingEnabled() && !ClientOnlyMode.isActive()) return;
+    private static void registerIntegratedModelCatalog() {
+        registerIntegratedModelCatalog(false);
+    }
+
+    private static void registerIntegratedModelCatalog(boolean refreshed) {
+        if (!Minecraft.getInstance().isLocalServer()
+                || (!refreshed && !isLazyModelLoadingEnabled() && !ClientOnlyMode.isActive())) return;
         OpenYsmShowcase.LOGGER.info("[YSM] Registering local model catalog for lazy loading...");
         Map<String, ServerModelData> serverModelInfo = ServerModelManager.getServerModelInfo();
         if (serverModelInfo != null && !serverModelInfo.isEmpty()) {
             runPendingModelCallback();
             for (Map.Entry<String, ServerModelData> entry : serverModelInfo.entrySet()) {
                 if ("default".equals(entry.getKey())) continue;
-                String modelId = isolateLocal ? ClientModelCatalog.localKey(entry.getKey()) : entry.getKey();
+                String modelId = entry.getKey();
 
                 ServerModelData modelData = entry.getValue();
                 boolean isAuth = modelData.isAuth();
@@ -206,11 +243,14 @@ public class ClientModelManager {
                     if (Files.exists(cacheFile)) {
                         LazyModelSource localSource = new LazyModelSource(cacheFile, ServerModelManager.serverKey,
                                 modelData.getLoadedModelData(), isAuth, false);
-                        lazyModelSources.putIfAbsent(modelId, localSource);
+                        var previous = lazyModelSources.putIfAbsent(modelId, localSource);
                         localOnlyModelIds.add(modelId);
-                        if (!modelAssemblyMap.containsKey(modelId)) {
+                        boolean changed = refreshed && (previous == null || !previous.cacheFile().equals(cacheFile)
+                                || previous.isAuth() != isAuth);
+                        if (changed) lazyModelSources.put(modelId, localSource);
+                        if (changed || !modelAssemblyMap.containsKey(modelId)) {
                             LazyModelSource source = lazyModelSources.get(modelId);
-                            pendingModelQueue.add(Pair.of(new LazyModelAssembly(modelId, source), modelId));
+                            pendingModelQueue.add(new PendingModel(new LazyModelAssembly(modelId, source), modelId, source));
                         }
                     }
                 } catch (Exception e) {
@@ -228,28 +268,197 @@ public class ClientModelManager {
         }
     }
 
-    /** Use separate identifiers so a remote catalog cannot shadow local publish sources. */
+    /** Remote Showcase and client-only mode share the same private catalog as the picker. */
     public static void loadShowcaseLocalCatalog(Connection connection, Runnable ready) {
-        if (connection == null) return;
+        if (connection == null || !isCurrentConnection(connection)) return;
         if (localCatalogConnection == connection) {
             if (localCatalogReady) ready.run();
             return;
         }
         localCatalogConnection = connection;
-        localCatalogReady = false;
-        Runnable register = () -> Minecraft.getInstance().execute(() -> {
-            var listener = Minecraft.getInstance().getConnection();
-            if (listener == null || listener.getConnection() != connection || localCatalogConnection != connection) return;
-            registerLocalModelCatalog(true);
-            localCatalogReady = true;
-            ready.run();
-        });
+        if (!startLocalScan(false, success -> {
+            localCatalogReady = success;
+            if (success) ready.run();
+            else localCatalogConnection = null;
+        })) localCatalogConnection = null;
+    }
+
+    public static void refreshLocalModels() {
+        if (localRefreshStatus == LocalRefreshStatus.SCANNING) return;
+        localRefreshStatus = LocalRefreshStatus.SCANNING;
+        var client = Minecraft.getInstance();
+        var listener = client.getConnection();
+        if (client.isLocalServer() && listener != null && listener.getConnection().isMemoryConnection()) {
+            refreshIntegratedModels(client, listener.getConnection());
+        } else if (!startLocalScan(true, null)) {
+            setLocalRefreshResult(LocalRefreshStatus.FAILED);
+        }
+    }
+
+    private static void refreshIntegratedModels(Minecraft client, Connection connection) {
         YSMThreadPool.submit(() -> {
-            if (ServerModelManager.canReuseLoadedModels()) register.run();
-            else ServerModelManager.loadModels(result -> {
-                if (result.isSuccess()) register.run();
-            }, null);
+            boolean started = ServerModelManager.loadModels(result -> client.execute(() -> {
+                if (!isCurrentConnection(connection)) return;
+                if (result.isSuccess()) {
+                    var definitions = result.getModelDefinitions();
+                    var removed = modelAssemblyMap.keySet().stream()
+                            .filter(id -> !"default".equals(id) && !definitions.containsKey(id)).toArray(String[]::new);
+                    onModelContextsUpdated(removed, null, null, null);
+                    registerIntegratedModelCatalog(true);
+                    onModelPacksReceived(parseModelPacks(ServerModelManager.getPacks()).toArray(ModelPackData[]::new));
+                }
+                setLocalRefreshResult(result.isSuccess() ? LocalRefreshStatus.COMPLETE : LocalRefreshStatus.FAILED);
+                if (result.isSuccess()) forEachGuiWidget(widget -> widget.onModelsUpdated(modelAssemblyMap));
+            }), null);
+            if (!started) client.execute(() -> {
+                if (isCurrentConnection(connection)) setLocalRefreshResult(LocalRefreshStatus.FAILED);
+            });
         });
+    }
+
+    public static LocalRefreshStatus getLocalRefreshStatus() {
+        if (localRefreshStatus == LocalRefreshStatus.SCANNING || Util.getMillis() < localRefreshResultUntil) {
+            return localRefreshStatus;
+        }
+        return LocalRefreshStatus.IDLE;
+    }
+
+    private static void setLocalRefreshResult(LocalRefreshStatus result) {
+        localRefreshStatus = result;
+        localRefreshResultUntil = Util.getMillis() + 6000;
+    }
+
+    private static boolean isCurrentConnection(Connection connection) {
+        var listener = Minecraft.getInstance().getConnection();
+        return listener != null && listener.getConnection() == connection;
+    }
+
+    private static boolean startLocalScan(boolean manual, @Nullable Consumer<Boolean> callback) {
+        var client = Minecraft.getInstance();
+        var listener = client.getConnection();
+        if (listener == null) return false;
+        Connection connection = listener.getConnection();
+        if (localScanJob != null && localScanJob.connection == connection) {
+            localScanJob.manual |= manual;
+            if (callback != null) localScanJob.callbacks.add(callback);
+            return true;
+        }
+        var job = new LocalScanJob(connection);
+        job.manual = manual;
+        if (callback != null) job.callbacks.add(callback);
+        localScanJob = job;
+        var retained = new HashSet<Path>();
+        for (String id : scannedLocalIds) {
+            var source = lazyModelSources.get(id);
+            if (source != null) retained.add(source.cacheFile());
+        }
+        if (retainedPublication != null) retained.add(retainedPublication.source.cacheFile());
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return LocalModelReload.scan(manual, retained);
+            } catch (Exception e) {
+                throw new CompletionException(e);
+            }
+        }, YSMThreadPool::submit).whenComplete((snapshot, failure) ->
+                client.execute(() -> finishLocalScan(job, snapshot, failure)));
+        return true;
+    }
+
+    private static void finishLocalScan(LocalScanJob job, @Nullable LocalModelReload.Snapshot snapshot, @Nullable Throwable failure) {
+        if (localScanJob != job) return;
+        localScanJob = null;
+        if (!isCurrentConnection(job.connection)) {
+            if (job.manual) setLocalRefreshResult(LocalRefreshStatus.FAILED);
+            return;
+        }
+        if (failure == null && snapshot != null) {
+            installLocalSnapshot(snapshot);
+        } else if (failure != null) {
+            OpenYsmShowcase.LOGGER.error("[YSM] Local model scan failed", failure);
+        }
+        if (job.manual) {
+            setLocalRefreshResult(snapshot == null ? LocalRefreshStatus.FAILED
+                    : snapshot.failures() == 0 ? LocalRefreshStatus.COMPLETE : LocalRefreshStatus.PARTIAL);
+        }
+        boolean success = snapshot != null;
+        if (success) forEachGuiWidget(widget -> widget.onModelsUpdated(modelAssemblyMap));
+        job.callbacks.forEach(callback -> callback.accept(success));
+    }
+
+    private static void installLocalSnapshot(LocalModelReload.Snapshot snapshot) {
+        var map = new Object2ReferenceOpenHashMap<>(modelAssemblyMap);
+        var refreshedIds = new HashSet<>(scannedLocalIds);
+        refreshedIds.addAll(snapshot.models().keySet());
+        for (String id : refreshedIds) {
+            var previous = lazyModelSources.get(id);
+            var entry = snapshot.models().get(id);
+            if (entry != null && previous != null && previous.cacheFile().equals(entry.body())
+                    && previous.isAuth() == entry.model().isAuth()) continue;
+            var discarded = map.remove(id);
+            if (previous != null && ShowcaseClient.retainsLocalPublicationSource(id, previous.modelInfo().getModelHash())) {
+                retainPublicationSource(id, previous, discarded);
+            } else if (discarded != null) {
+                releaseModelAssembly(discarded);
+            }
+            synchronized (loadedLocalModelAccessLock) {
+                loadedLocalModelAccess.remove(id);
+            }
+            if (entry == null) {
+                lazyModelSources.remove(id);
+                localOnlyModelIds.remove(id);
+            } else {
+                var source = new LazyModelSource(entry.body(), snapshot.key(), entry.model().getLoadedModelData(),
+                        entry.model().isAuth(), false);
+                lazyModelSources.put(id, source);
+                localOnlyModelIds.add(id);
+                map.put(id, new LazyModelAssembly(id, source));
+            }
+        }
+        scannedLocalIds.clear();
+        scannedLocalIds.addAll(snapshot.models().keySet());
+        installLocalPacks(snapshot.packs());
+        modelAssemblyMap = map;
+        if (!isLazyModelLoadingEnabled()) requestAllLazyModels();
+    }
+
+    private static void retainPublicationSource(String id, LazyModelSource source, @Nullable ModelAssembly assembly) {
+        clearRetainedPublication();
+        var retained = new RetainedPublication(id, source, assembly instanceof LazyModelAssembly ? null : assembly);
+        retainedPublication = retained;
+        if (retained.assembly != null) return;
+        modelPhraseExecutor.execute(() -> {
+            if (retainedPublication != retained) return;
+            try {
+                CachePayload payload = YsmCrypt.readInPlace(Files.readAllBytes(source.cacheFile()), source.key());
+                var parsed = parseCachedModel(payload, id);
+                var runtime = ModelAssemblyFactory.buildAssembly(parsed, false, source.isAuth());
+                Minecraft.getInstance().execute(() -> {
+                    if (retainedPublication == retained) retained.assembly = runtime;
+                    else releaseModelAssembly(runtime);
+                });
+            } catch (Exception e) {
+                OpenYsmShowcase.LOGGER.error("[YSM] Failed to retain the applied local publication", e);
+            }
+        });
+    }
+
+    private static boolean retainsPublication(@Nullable RetainedPublication retained) {
+        return retained != null && ShowcaseClient.retainsLocalPublicationSource(retained.id, retained.source.modelInfo().getModelHash());
+    }
+
+    private static void clearRetainedPublication() {
+        var retained = retainedPublication;
+        retainedPublication = null;
+        if (retained != null && retained.assembly != null) releaseModelAssembly(retained.assembly);
+    }
+
+    /** The local player keeps the body bound to its publication while the picker offers newer files. */
+    public static Optional<ModelAssembly> getLocalPlayerModelContext(String id) {
+        var retained = retainedPublication;
+        if (retained != null && retained.id.equals(id) && retainsPublication(retained)) {
+            return Optional.ofNullable(retained.assembly);
+        }
+        return getModelContext(id);
     }
 
     private static @Nullable LazyModelSource localShowcaseSource(String id) {
@@ -277,7 +486,9 @@ public class ClientModelManager {
     }
 
     public static RawYsmModel readLocalShowcaseSource(String id) throws java.io.IOException {
-        var source = localShowcaseSource(id);
+        var retained = retainedPublication;
+        var source = retained != null && retained.id.equals(id) && retainsPublication(retained)
+                ? retained.source : localShowcaseSource(id);
         if (source == null) return null;
         try {
             if (Files.size(source.cacheFile()) > 64L * 1024 * 1024) throw new java.io.IOException("Model source exceeds limit");
@@ -292,54 +503,26 @@ public class ClientModelManager {
 
     public static void enterClientOnlyMode() {
         if (!ClientOnlyMode.markCatalogLoaded()) return;
-        Minecraft.getInstance().execute(() -> syncState.setState(SyncState.LOADING));
-        YSMThreadPool.submit(() -> {
-            try {
-                if (ServerModelManager.canReuseLoadedModels()) {
-                    registerClientOnlyCatalog();
-                    return;
-                }
-                ServerModelManager.loadModels(result -> {
-                    if (result.isSuccess()) {
-                        registerClientOnlyCatalog();
-                    } else {
-                        OpenYsmShowcase.LOGGER.error("[YSM] Client-only model loading failed: " + result.getErrorMessage().getString(256));
-                        Minecraft.getInstance().execute(() -> syncState.setState(SyncState.IDLE));
-                    }
-                }, null);
-            } catch (Exception e) {
-                OpenYsmShowcase.LOGGER.error("[YSM] Failed to enter client-only mode", e);
-                Minecraft.getInstance().execute(() -> syncState.setState(SyncState.IDLE));
+        var minecraft = Minecraft.getInstance();
+        minecraft.execute(() -> {
+            syncState.setState(SyncState.LOADING);
+            if (minecraft.isLocalServer()) {
+                registerIntegratedModelCatalog();
+                registerLocalModelPacks();
+                if (!isLazyModelLoadingEnabled()) requestAllLazyModels();
+                finishClientOnlyCatalog(true);
+            } else if (!startLocalScan(false, ClientModelManager::finishClientOnlyCatalog)) {
+                finishClientOnlyCatalog(false);
             }
         });
     }
 
-    private static void registerClientOnlyCatalog() {
-        Map<String, ServerModelData> serverModelInfo = ServerModelManager.getServerModelInfo();
-        int total = serverModelInfo == null ? 0 : serverModelInfo.size();
-        Minecraft.getInstance().execute(() -> {
-            if (total > 0) {
-                syncState.startSyncing(total);
-            }
-            forEachGuiWidget(guiWidget -> guiWidget.onSyncProgress(total, 0));
-        });
-        registerLocalModelPacks();
-        Minecraft.getInstance().execute(() -> {
-            registerLocalModelCatalog(!Minecraft.getInstance().isLocalServer());
-            if (!isLazyModelLoadingEnabled()) {
-                requestAllLazyModels();
-            }
-            if (!NetworkHandler.isClientConnected()) {
-                syncState.setState(SyncState.IDLE);
-            }
-            Map<String, ModelAssembly> models = modelAssemblyMap;
-            forEachGuiWidget(guiWidget -> {
-                guiWidget.onModelsUpdated(models);
-                guiWidget.onSyncComplete();
-            });
+    private static void finishClientOnlyCatalog(boolean success) {
+        if (!NetworkHandler.isClientConnected()) syncState.setState(SyncState.IDLE);
+        if (success) {
+            forEachGuiWidget(IGuiWidget::onSyncComplete);
             applyClientOnlySelection();
-            OpenYsmShowcase.LOGGER.info("[YSM] Client-only catalog registered, " + models.size() + " model(s) available.");
-        });
+        }
     }
 
     public static void applyClientOnlySelection() {
@@ -464,8 +647,8 @@ public class ClientModelManager {
         Map<String, ServerModelContext> deferredModels = new LinkedHashMap<>();
         List<ModelHash> modelsToRequest = new ArrayList<>();
 
-        if (useLocalModelCatalog || ClientOnlyMode.isForced()) {
-            registerLocalModelCatalog(deferredDirectory);
+        if (useLocalModelCatalog || (!deferredDirectory && ClientOnlyMode.isForced())) {
+            registerIntegratedModelCatalog();
         }
 
         Set<String> validServerModelIds = new HashSet<>();
@@ -804,7 +987,7 @@ public class ClientModelManager {
 
             LazyModelSource source = new LazyModelSource(cacheFile, cacheKey, modelInfo, context.isAuth, true);
             lazyModelSources.put(context.modelId, source);
-            pendingModelQueue.add(Pair.of(new LazyModelAssembly(context.modelId, source), context.modelId));
+            pendingModelQueue.add(new PendingModel(new LazyModelAssembly(context.modelId, source), context.modelId, source));
             processModelData(null, context.modelId, false, context.isAuth);
         } catch (Exception e) {
             OpenYsmShowcase.LOGGER.error("[YSM] Failed to prepare lazy model: " + context.modelId, e);
@@ -846,6 +1029,14 @@ public class ClientModelManager {
         localOnlyModelIds.clear();
         localCatalogConnection = null;
         localCatalogReady = false;
+        localScanJob = null;
+        localRefreshStatus = LocalRefreshStatus.IDLE;
+        localRefreshResultUntil = 0;
+        scannedLocalIds.clear();
+        Minecraft.getInstance().execute(() -> {
+            clearRetainedPublication();
+            installLocalPacks(Map.of());
+        });
         loadingLazyModels.clear();
         synchronized (loadedLocalModelAccessLock) {
             loadedLocalModelAccess.clear();
@@ -904,7 +1095,10 @@ public class ClientModelManager {
     }
 
     public static Map<String, ModelPackData> getModelPackMap() {
-        return modelPackMap;
+        if (scannedLocalPacks.isEmpty()) return modelPackMap;
+        var packs = new HashMap<>(scannedLocalPacks);
+        packs.putAll(modelPackMap);
+        return packs;
     }
 
     public static Optional<ModelAssembly> getModelContext(String str) {
@@ -1025,8 +1219,11 @@ public class ClientModelManager {
     }
 
     private static void registerLocalModelPacks() {
-        Map<String, ServerModelManager.ServerPackData> packs = ServerModelManager.getPacks();
-        if (packs == null || packs.isEmpty()) return;
+        var packs = ServerModelManager.getPacks();
+        if (!packs.isEmpty()) onModelPacksReceived(parseModelPacks(packs).toArray(new ModelPackData[0]));
+    }
+
+    private static List<ModelPackData> parseModelPacks(Map<String, ServerModelManager.ServerPackData> packs) {
         List<ModelPackData> parsedPacks = new ArrayList<>();
         for (ServerModelManager.ServerPackData pack : packs.values()) {
             OuterFileTexture iconTexture = null;
@@ -1037,11 +1234,40 @@ public class ClientModelManager {
                     OpenYsmShowcase.LOGGER.error("[YSM] Failed to decode pack icon: " + pack.folderPath, e);
                 }
             }
-            parsedPacks.add(new ModelPackData(pack.folderPath, pack.name != null ? pack.name : "", pack.description != null ? pack.description : "", iconTexture, pack.lang != null ? pack.lang : new HashMap<>()));
+            String name = StringUtils.defaultIfBlank(pack.name, FileTypeUtil.getFinalPathSegment(pack.folderPath));
+            parsedPacks.add(new ModelPackData(pack.folderPath, name, pack.description != null ? pack.description : "",
+                    iconTexture, pack.lang != null ? pack.lang : Map.of()));
         }
-        if (!parsedPacks.isEmpty()) {
-            onModelPacksReceived(parsedPacks.toArray(new ModelPackData[0]));
+        return parsedPacks;
+    }
+
+    private static void installLocalPacks(Map<String, ServerModelManager.ServerPackData> packs) {
+        var manager = Minecraft.getInstance().getTextureManager();
+        var next = new HashMap<String, ModelPackData>();
+        for (var pack : parseModelPacks(packs)) {
+            next.put(pack.getPath(), pack);
+            var texture = pack.getTexture();
+            if (texture != null) {
+                texture.doLoad();
+                manager.register(localPackIcon(pack.getPath()), texture);
+            }
         }
+        for (var previous : scannedLocalPacks.values()) {
+            var replacement = next.get(previous.getPath());
+            if (previous.getTexture() != null && (replacement == null || replacement.getTexture() == null)) {
+                manager.release(localPackIcon(previous.getPath()));
+            }
+        }
+        scannedLocalPacks = next;
+    }
+
+    private static Identifier localPackIcon(String path) {
+        return Identifier.fromNamespaceAndPath(OpenYsmShowcase.MOD_ID, "local_model_pack_icon/" + path.hashCode());
+    }
+
+    public static Identifier getPackIconLocation(ModelPackData pack) {
+        String path = pack.getPath();
+        return scannedLocalPacks.get(path) == pack ? localPackIcon(path) : FileTypeUtil.getPackIconLocation(path);
     }
 
     private static void onModelPacksReceived(ModelPackData[] packDataArr) {
@@ -1154,10 +1380,15 @@ public class ClientModelManager {
     }
 
     public static void processModelData(@Nullable ClientModelInfo parsedBundle, String modelId, boolean isPrimary, boolean isAuth) {
+        processModelData(parsedBundle, modelId, isPrimary, isAuth, null);
+    }
+
+    private static void processModelData(@Nullable ClientModelInfo parsedBundle, String modelId, boolean isPrimary,
+                                         boolean isAuth, @Nullable LazyModelSource source) {
         if (parsedBundle != null) {
             try {
                 ModelAssembly runtimeModel = ModelAssemblyFactory.buildAssembly(parsedBundle, isPrimary, isAuth);
-                pendingModelQueue.add(Pair.of(runtimeModel, modelId));
+                pendingModelQueue.add(new PendingModel(runtimeModel, modelId, source));
                 if (isPrimary) {
                     localModelContext = runtimeModel;
 
@@ -1217,16 +1448,24 @@ public class ClientModelManager {
     public static void flushPendingModels() {
         var catalog = directoryCatalog;
         if (catalog != null) catalog.tick();
+        if (retainedPublication != null && !retainsPublication(retainedPublication)) clearRetainedPublication();
         if (pendingModelQueue.isEmpty())
             return;
 
         Object2ReferenceOpenHashMap<String, ModelAssembly> object2ReferenceOpenHashMap = new Object2ReferenceOpenHashMap<>(modelAssemblyMap);
         while (true) {
-            Pair<ModelAssembly, String> pairPoll = pendingModelQueue.poll();
-            if (pairPoll != null) {
-                object2ReferenceOpenHashMap.put(pairPoll.getRight(), pairPoll.getLeft());
-                if (!(pairPoll.getLeft() instanceof LazyModelAssembly) && lazyModelSources.containsKey(pairPoll.getRight())) {
-                    touchLoadedLocalModel(pairPoll.getRight());
+            PendingModel pending = pendingModelQueue.poll();
+            if (pending != null) {
+                if (pending.source() != null && lazyModelSources.get(pending.id()) != pending.source()) {
+                    releaseModelAssembly(pending.assembly());
+                    continue;
+                }
+                var replaced = object2ReferenceOpenHashMap.put(pending.id(), pending.assembly());
+                if (pending.source() != null && replaced != null && replaced != pending.assembly()) {
+                    releaseModelAssembly(replaced);
+                }
+                if (!(pending.assembly() instanceof LazyModelAssembly) && lazyModelSources.containsKey(pending.id())) {
+                    touchLoadedLocalModel(pending.id());
                 }
             } else {
                 trimLoadedLocalModels(object2ReferenceOpenHashMap);
@@ -1466,8 +1705,14 @@ public class ClientModelManager {
             if (!claimed.compareAndSet(false, true)) return;
             try {
                 if (generation == modelLoadGeneration.get() && lazyModelSources.get(modelId) == source) {
-                    parseAndLoadModel(cachePayload, modelId, source.isAuth(), generation);
+                    var parsed = parseCachedModel(cachePayload, modelId);
+                    if (generation == modelLoadGeneration.get() && lazyModelSources.get(modelId) == source) {
+                        runPendingModelCallback();
+                        processModelData(parsed, modelId, false, source.isAuth(), source);
+                    }
                 }
+            } catch (Exception e) {
+                OpenYsmShowcase.LOGGER.error("[YSM] Failed to parse and load model: " + modelId, e);
             } finally {
                 release();
             }
