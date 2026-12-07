@@ -22,6 +22,7 @@ import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.LevelData;
+import org.openysm.showcase.config.ServerConfig;
 
 /** The official headless GameTest server does not bind by default. Bind it only in this fixture. */
 public final class ShowcaseGameTest {
@@ -33,6 +34,7 @@ public final class ShowcaseGameTest {
             "Publisher", "0 81 0 0 0", "ViewerA", "0 81 -4 0 0", "ViewerB", "3 81 -4 25 0");
     private String lastAction = "";
     private String presence = "";
+    private Boolean uploadsAllowed;
 
     @GameTest(maxTicks = 24_000)
     public void realLoopbackClients(GameTestHelper helper) throws Exception {
@@ -68,6 +70,13 @@ public final class ShowcaseGameTest {
             if (!current.equals(presence)) {
                 presence = current;
                 Signals.write("server-presence", current);
+            }
+            if (Boolean.getBoolean("showcase.test.uploadPolicy")) {
+                boolean currentUploads = ServerConfig.allowShowcaseUploads();
+                if (uploadsAllowed == null || currentUploads != uploadsAllowed) {
+                    uploadsAllowed = currentUploads;
+                    Signals.write("server-uploads-allowed", Boolean.toString(currentUploads));
+                }
             }
             String action = Signals.read("server-action");
             if (!action.isEmpty() && !action.equals(lastAction)) {

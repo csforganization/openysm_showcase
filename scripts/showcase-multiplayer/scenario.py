@@ -1375,21 +1375,54 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
             evidence.write(message + "\n")
         print(message, flush=True)
 
-    def check_config(mb):
-        require(tomllib.loads(config.read_text()).get("showcase") == {"MaxUploadMB": mb},
-                "Server config did not persist exactly the numeric Showcase cap in MB")
+    def check_config(mb, allow):
+        require(tomllib.loads(config.read_text()).get("showcase") == {"AllowUploads": allow, "MaxUploadMB": mb},
+                "Server config did not retain the upload switch and numeric MB cap")
+
+    def uploads_active(allow):
+        marker_file = signals / "server-uploads-allowed"
+        return marker_file.is_file() and marker_file.read_text() == str(allow).lower()
+
+    def set_uploads(allow):
+        text = config.read_text()
+        old = f"AllowUploads = {str(not allow).lower()}"
+        require(text.count(old) == 1, "Expected one active upload switch")
+        temporary = config.with_suffix(".fixture-tmp")
+        require(config.resolve() == config and config.is_relative_to(work) and temporary.resolve() == temporary,
+                "Fixture config path escaped the test instance")
+        temporary.write_text(text.replace(old, f"AllowUploads = {str(allow).lower()}"), encoding="utf-8")
+        temporary.replace(config)
+        await_state(f"server applies AllowUploads = {str(allow).lower()}", lambda: uploads_active(allow))
+
+    def upload_denied(stage):
+        action(f"public {stage}", staff)
+        await_state("ordinary test peer can enter Public", lambda: get(staff, "viewerBKind") == "DEFAULT")
+        offer_count = int(get(staff, "offers"))
+        action(f"select {stage}", staff)
+        await_state("disabled server rejects a valid client offer", lambda:
+                    get(staff, "uploadStatus") == "uploads_disabled" and int(get(staff, "offers")) > offer_count)
+        require(get(staff, "up") == "0" and get(staff, "operator") == "false",
+                "Disabled ordinary upload sent model bytes")
+        action(f"local {stage}", staff)
+        await_state("ordinary test peer returned to Local", lambda: get(staff, "clientMode") == "LOCAL")
 
     await_state("initial Showcase policy on all three peers", lambda:
                 all(get(role, "ready") == "1" for role in roles))
     initial_cap = 786_432 if args.migrate_policy else DEFAULT_UPLOAD_BYTES
     require(policy_matches(roles, initial_cap), "Expected the initial upload cap in the negotiated policy")
-    check_config(initial_cap / (1 << 20))
-    if args.migrate_policy:
-        require(tomllib.loads(global_config.read_text())["showcase"]["MaxUploadMB"] == 1.0,
-                "Global fallback upload cap was not migrated independently of the world override")
-        note("The legacy world override of 786432 bytes migrated to 0.75 MB and took precedence over the migrated 1 MB global cap. Obsolete Showcase settings were removed from the active config.")
+    initial_allow = not args.migrate_policy
+    check_config(initial_cap / (1 << 20), initial_allow)
+    await_state("server reads the default or explicitly migrated upload switch", lambda: uploads_active(initial_allow))
     scope, address = (get(PUBLISHER, key) for key in ("serverScope", "serverAddress"))
     action("stage")
+    if args.migrate_policy:
+        fallback = tomllib.loads(global_config.read_text())["showcase"]
+        require(fallback["MaxUploadMB"] == 1.0 and fallback["AllowUploads"] is False,
+                "Global fallback cap and explicit false were not preserved")
+        upload_denied("migrated-switch")
+        require(not server_bodies(), "An upload was saved despite the closed switch")
+        set_uploads(True)
+        note("The legacy world override took precedence, converted from 786432 bytes to 0.75 MB, and retained AllowUploads=false. Turning it on was applied on the same server.")
     action("public", PUBLISHER)
     await_state("ordinary publisher starts with public default", lambda: get(PUBLISHER, "publisherKind") == "DEFAULT")
     action("select pre-restart", PUBLISHER)
@@ -1402,6 +1435,11 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
     require(size > LOW_UPLOAD_BYTES and report["up"] == str(size) and report["operator"] == "false",
             "Ordinary publisher did not send the full fixture above the forthcoming cap")
 
+    set_uploads(False)
+    upload_denied("closed-switch")
+    require(server_bodies() == [old_body], "Closing the upload switch changed an approved body")
+    note("Ordinary publication succeeded with the switch on. Switching it off rejected another valid offer with zero model bytes and preserved the approved body.")
+
     action("op")
     await_state("ViewerB can manage saved looks", lambda: get(staff, "operator") == "true")
     action("model-menu cap", staff)
@@ -1412,7 +1450,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
     action("save-cap-mb 0.125", staff)
     await_state("operator's 0.125 MB cap is acknowledged on all peers", lambda:
                 policy_matches(roles, LOW_UPLOAD_BYTES) and get(staff, "managerStatus") == "updated")
-    check_config(0.125)
+    check_config(0.125, False)
     action("menu-close cap", staff)
 
     action("public", ordinary)
@@ -1458,7 +1496,8 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
 
     signals, watch = reboot(remove_record_name if args.migrate_policy else None)
     await_state("only the two observers negotiate the persisted cap", lambda: policy_matches(VIEWERS, LOW_UPLOAD_BYTES))
-    check_config(0.125)
+    check_config(0.125, False)
+    await_state("disabled upload switch persists across server restart", lambda: uploads_active(False))
     require(all(get(role, "serverScope") == scope for role in VIEWERS) and world_scope.read_text() == scope,
             "Restart did not reopen the same dedicated world identity")
     require(server_bodies() == [old_body] and hashlib.sha256(old_body.read_bytes()).hexdigest() == digest

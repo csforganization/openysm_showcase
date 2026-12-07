@@ -413,5 +413,6 @@
   "gui.openysm_showcase.showcase.status.invalid_limits": "請輸入 0.0625 到 32 MB 之間的數值。",
   "gui.openysm_showcase.showcase.status.updated": "上傳限額已儲存。",
   "gui.openysm_showcase.showcase.status.revoked": "已撤下此玩家儲存的外觀。",
+  "gui.openysm_showcase.showcase.status.uploads_disabled": "伺服器已關閉玩家上傳。",
   "gui.openysm_showcase.showcase.status.pack_unpacked": "此模型解包後超過執行套件的安全上限。"
 }

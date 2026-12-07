@@ -67,6 +67,7 @@ public final class ShowcaseTransferPressureSmoke {
         final Map<Peer, Long> inspectionIds = new HashMap<>();
         final Map<Peer, Peer> inspectionTargets = new HashMap<>();
         Limits limits = LIMITS;
+        boolean uploadsAllowed = true;
         long now = SECOND;
         long id;
 
@@ -85,6 +86,7 @@ public final class ShowcaseTransferPressureSmoke {
         }
 
         @Override public Limits limits() { return limits; }
+        @Override public boolean uploadsAllowed() { return uploadsAllowed; }
         @Override public int uploadsGlobal() { return 32; }
         @Override public int uploadWindow() { return 8; }
         @Override public int pullsPerClient() { return 8; }
@@ -372,13 +374,17 @@ public final class ShowcaseTransferPressureSmoke {
                 var permit = (UploadPermit) replies.get(owner).remove();
                 sendUploadParts(owner, model, permit, 0);
                 check(owner.upload.working, "one staged window queued after receiving normal data");
-                transfers.stopUpload(owner, null);
+                uploadsAllowed = false;
+                transfers.tick(now);
+                check(replies.get(owner).remove().equals(new UploadResult(owner.intent, false, "uploads_disabled")),
+                        "disabled uploads stop a queued transfer");
                 check(!Files.exists(reserved) && files.reservedBytes() == model.bytes().length,
                         "canceled window retains its disk reservation until the worker returns");
                 releaseWriters.countDown();
                 await(() -> !transfers.hasActiveTransfers() && files.reservedBytes() == 0);
                 check(!Files.exists(reserved) && replies.get(owner).isEmpty(), "no new file or stale permit after cancel");
             } finally {
+                uploadsAllowed = true;
                 releaseWriters.countDown();
             }
         }
@@ -451,6 +457,12 @@ public final class ShowcaseTransferPressureSmoke {
             int bytes = model.bytes().length;
             Peer owner = addPeer();
             try {
+                uploadsAllowed = false;
+                offer(owner, model);
+                check(replies.get(owner).remove().equals(new UploadResult(1, false, "uploads_disabled")),
+                        "disabled uploads reject a valid offer");
+                check(owner.upload == null && files.reservedBytes() == 0, "disabled offer reserves no storage");
+                uploadsAllowed = true;
                 limits = new Limits(bytes - 1);
                 offer(owner, model);
                 check(replies.get(owner).remove().equals(new UploadResult(1, false, "size_limit")),
@@ -463,6 +475,7 @@ public final class ShowcaseTransferPressureSmoke {
                 await(() -> files.reservedBytes() == 0);
             } finally {
                 limits = LIMITS;
+                uploadsAllowed = true;
             }
         }
 

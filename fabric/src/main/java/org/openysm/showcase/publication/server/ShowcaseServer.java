@@ -594,7 +594,7 @@ public final class ShowcaseServer {
     private void applyLimits(Limits next) {
         limits = next;
         for (Peer peer : peers.values()) {
-            transfers.enforceUploadLimits(peer);
+            transfers.enforceUploadPolicy(peer);
             sendPolicy(peer);
         }
     }
@@ -773,6 +773,7 @@ public final class ShowcaseServer {
 
     private final class TransferHost implements ShowcaseTransfers.Host {
         @Override public Limits limits() { return ShowcaseServer.this.limits; }
+        @Override public boolean uploadsAllowed() { return ServerConfig.allowShowcaseUploads(); }
         @Override public long now() { return System.nanoTime(); }
         @Override public int bandwidthMbps() { return ServerConfig.BANDWIDTH_LIMIT.get(); }
         @Override public boolean canChoose(Peer peer) { return ShowcaseServer.this.canChoose(peer); }

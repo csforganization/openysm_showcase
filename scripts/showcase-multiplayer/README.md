@@ -1,6 +1,6 @@
 # OpenYSM Showcase Fabric 26.2 multiplayer fixture
 
-Run from the repository root on Linux with JDK 25, Python 3.11+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.12+mc26.2.jar`.
+Run from the repository root on Linux with JDK 25, Python 3.11+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.13+mc26.2.jar`.
 
 ```sh
 # Verify dedicated Fabric GameTest, three real TCP clients, and fixture controls.
@@ -31,7 +31,7 @@ python3 -B scripts/showcase-multiplayer/run.py --local-model /absolute/path/mode
 # Compare the packaged codecs on authorized local source files and cached bodies.
 python3 -B scripts/showcase-multiplayer/compatibility.py \
   --custom /absolute/path/custom --cache /absolute/path/cache \
-  --candidate build/libs/openysm-showcase-fabric-1.2.0-dev.12+mc26.2.jar \
+  --candidate build/libs/openysm-showcase-fabric-1.2.0-dev.13+mc26.2.jar \
   --output /absolute/path/anonymous-corpus.json
 
 # Exercise a generated body larger than the server's per-upload RAM staging threshold.
@@ -76,7 +76,7 @@ The pressure scenario limits the real TCP fixture to six clients. Four explicit 
 
 The `--experience` scenario respawns the publisher inside the stationary viewers' loaded area and checks the model and texture used on the recreated world entity from the first body submission. It also respawns a viewer, moves the publisher's spawn beyond the other viewer's tracking distance, tests a revoked download and a late acknowledgement, checks a dimension round trip, uses the real picker, and verifies zero packing or upload on the retained appearance. `--picker-refresh` additionally verifies a rescan after adding, removing, and editing models while the live appearance stays in use.
 
-The restart variant uses the OP upload-size control and checks persistence across a normal server shutdown. It checks an offline saved owner in the OP list, verifies the retained model with a detached preview, and tests reconnect and revocation. `--migrate-policy` seeds the former byte-based TOML options before exercising that scenario.
+The restart variant exercises the server upload switch and the OP upload-size control, then verifies both settings after normal shutdown. It checks an offline saved owner in the OP list, verifies the retained model with a detached preview, and tests reconnect and revocation with new uploads disabled. `--migrate-policy` starts from the former byte-based TOML options and an explicitly closed switch, then tests re-enabling uploads through the active server configuration.
 
 The harness checks behavior on Linux loopback clients. Sound observations verify the model audio player accepts and queues the stream. Visual comparisons and other client platforms need separate verification.
 

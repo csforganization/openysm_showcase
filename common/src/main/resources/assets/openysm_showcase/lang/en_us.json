@@ -604,5 +604,6 @@
   "gui.openysm_showcase.showcase.admin.online": "Online",
   "gui.openysm_showcase.showcase.admin.offline": "Offline",
   "gui.openysm_showcase.showcase.limits.size": "Maximum upload size (MB)",
+  "gui.openysm_showcase.showcase.status.uploads_disabled": "The server has disabled player uploads.",
   "gui.openysm_showcase.showcase.status.pack_unpacked": "This model expands beyond the runtime package safety limit."
 }

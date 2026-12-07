@@ -41,17 +41,24 @@ public class ServerConfig {
     private static final String UPLOAD_KEY = "MaxUploadMB";
     private static final String UPLOAD_COMMENT = "Maximum uploaded model package size in MB (1 MB = 1048576 bytes)";
     private static ModConfigSpec showcaseSpec;
+    private static ModConfigSpec.BooleanValue showcaseUploads;
     private static ModConfigSpec.DoubleValue showcaseUploadMb;
 
     public static ModConfigSpec buildSpec() {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
         defineOptions(builder);
         builder.push("showcase");
+        showcaseUploads = builder.comment("Allow players to upload new public model packages")
+                .define("AllowUploads", true);
         showcaseUploadMb = builder.comment(UPLOAD_COMMENT).defineInRange(UPLOAD_KEY, DEFAULT_UPLOAD_MB,
                 (double) LookProtocol.MIN_PACKED / BYTES_PER_MB, (double) LookProtocol.MAX_PACKED / BYTES_PER_MB);
         builder.pop();
         showcaseSpec = builder.build();
         return showcaseSpec;
+    }
+
+    public static boolean allowShowcaseUploads() {
+        return showcaseSpec == null || !showcaseSpec.isLoaded() || showcaseUploads.get();
     }
 
     public static LookProtocol.Limits getShowcaseLimits() {

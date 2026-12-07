@@ -604,5 +604,6 @@
   "gui.openysm_showcase.showcase.admin.online": "在线",
   "gui.openysm_showcase.showcase.admin.offline": "离线",
   "gui.openysm_showcase.showcase.limits.size": "最大上传大小（MB）",
+  "gui.openysm_showcase.showcase.status.uploads_disabled": "服务端已关闭玩家上传。",
   "gui.openysm_showcase.showcase.status.pack_unpacked": "此模型解包后超过运行包的安全上限。"
 }

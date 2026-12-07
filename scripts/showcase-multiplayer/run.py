@@ -27,7 +27,7 @@ API = "0.161.1+26.2"
 GAMETEST = "4.0.23+4a7fa0819e"
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.12+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.13+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -532,6 +532,7 @@ def run(args, work):
             signals.mkdir()
             return start(stack, [*java_for(serv_dir, signals, port), "-Xms256m", "-Xmx2g",
                                  f"-Dshowcase.test.initialRoles={','.join(initial_roles)}",
+                                 f"-Dshowcase.test.uploadPolicy={str(restart_policy).lower()}",
                                  "-Dfabric-api.gametest", "-Dfabric-api.gametest.disableControl=true",
                                  f"-Dfabric-api.gametest.report-file={work / f'gametest{suffix}.xml'}",
                                  "-cp", classpath(server), main_class["server"], "nogui"],

@@ -45,6 +45,7 @@ final class ShowcaseTransfers {
 
     interface Host {
         Limits limits();
+        boolean uploadsAllowed();
         default int uploadsGlobal() { return DEFAULT_UPLOADS_GLOBAL; }
         default int uploadWindow() { return DEFAULT_UPLOAD_WINDOW; }
         default int pullsPerClient() { return DEFAULT_PULLS_PER_CLIENT; }
@@ -103,6 +104,7 @@ final class ShowcaseTransfers {
         if (offer.intent() != peer.intent || peer.mode != Mode.PUBLIC) reason = "stale";
         else if (!server.canChoose(peer)) reason = "switch_denied";
         else if (!peer.offerAllowed) reason = "stale";
+        else if (!server.uploadsAllowed()) reason = "uploads_disabled";
         else if (offer.packedBytes() <= 8 || offer.unpackedBytes() <= 0) reason = "invalid_offer";
         else if (offer.packedBytes() > limits.maxPacked()) reason = "size_limit";
         else if (offer.unpackedBytes() > MAX_UNPACKED) reason = "pack_unpacked";
@@ -139,7 +141,7 @@ final class ShowcaseTransfers {
     void uploadPart(Peer peer, UploadPart part, long now) {
         Upload upload = peer.upload;
         if (upload == null || upload.offer.intent() != part.intent()) return;
-        enforceUploadLimits(peer);
+        enforceUploadPolicy(peer);
         if (peer.upload != upload) return;
         int remaining = upload.offer.packedBytes() - upload.offset;
         if (upload.working || upload.window < 1 || part.offset() != upload.offset || remaining <= 0
@@ -223,7 +225,7 @@ final class ShowcaseTransfers {
             stopUpload(peer, "timeout");
             return;
         }
-        enforceUploadLimits(peer);
+        enforceUploadPolicy(peer);
         if (peer.upload != upload) return;
         upload.written = offset;
         upload.lastProgress = server.now();
@@ -253,11 +255,12 @@ final class ShowcaseTransfers {
         }
     }
 
-    void enforceUploadLimits(Peer peer) {
+    void enforceUploadPolicy(Peer peer) {
         Upload upload = peer.upload;
         if (upload == null) return;
         Limits limits = server.limits();
         if (!server.canChoose(peer)) stopUpload(peer, "switch_denied");
+        else if (!server.uploadsAllowed()) stopUpload(peer, "uploads_disabled");
         else if (upload.offer.packedBytes() > limits.maxPacked()) stopUpload(peer, "size_limit");
     }
 
@@ -684,7 +687,10 @@ final class ShowcaseTransfers {
         }
         if (!uploads.isEmpty()) {
             for (Upload upload : List.copyOf(uploads)) {
-                if (upload.owner.upload == upload && now - upload.lastProgress >= TIMEOUT) stopUpload(upload.owner, "timeout");
+                Peer owner = upload.owner;
+                if (owner.upload != upload) continue;
+                enforceUploadPolicy(owner);
+                if (owner.upload == upload && now - upload.lastProgress >= TIMEOUT) stopUpload(owner, "timeout");
             }
         }
         if (downloads.isEmpty()) return;
