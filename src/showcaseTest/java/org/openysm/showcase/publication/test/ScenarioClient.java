@@ -282,11 +282,22 @@ public final class ScenarioClient implements ClientModInitializer {
                     .append("motionMaxHealth=").append(publisherCapability.isLocalPlayerModel()
                             ? publisherInLevel.getMaxHealth() : tracker.getMaxHealth()).append('\n')
                     .append("motionRequested=").append(importedAction).append('\n')
+                    .append("motionLocked=").append(org.openysm.showcase.client.event.AnimationLockEvent.isLocked()).append('\n')
                     .append("motionRoaming=").append(publisher == null ? null : publisher.values().get("v.roaming.fixture_motion"))
                     .append('\n');
             var pose = WireTap.motion;
             if (pose != null) state.append("motionLastAction=").append(pose.lastAction())
-                    .append("\nmotionGraph=").append(pose.graph()).append('\n');
+                    .append("\nmotionGraph=").append(pose.graph()).append('\n')
+                    .append("motionAction=").append(pose.action()).append('\n')
+                    .append("motionMain=").append(pose.main()).append('\n')
+                    .append("motionSwing=").append(pose.swing()).append('\n')
+                    .append("motionGroundSpeed=").append(pose.groundSpeed()).append('\n')
+                    .append("motionOnGround=").append(publisherCapability.getEntity().onGround()).append('\n')
+                    .append("motionX=").append(publisherCapability.getEntity().getX()).append('\n')
+                    .append("motionStrafe=").append(publisherCapability.isLocalPlayerModel()
+                            ? publisherCapability.getEntity().xxa : tracker.getStrafeInput()).append('\n')
+                    .append("motionForward=").append(publisherCapability.isLocalPlayerModel()
+                            ? publisherCapability.getEntity().zza : tracker.getForwardInput()).append('\n');
         }
         appendAttachments(state, client, remote);
         state.append("publisherAssembly=").append(remote != null).append('\n')
@@ -494,6 +505,22 @@ public final class ScenarioClient implements ClientModInitializer {
                 }
             }
             case "motion-camera" -> Minecraft.getInstance().options.setCameraType(CameraType.THIRD_PERSON_BACK);
+            case "motion-chat-key" -> {
+                var client = Minecraft.getInstance();
+                client.gui.setScreen(new net.minecraft.client.gui.screens.ChatScreen("", true));
+                try {
+                    var key = net.minecraft.client.KeyboardHandler.class.getDeclaredMethod("keyPress", long.class,
+                            int.class, net.minecraft.client.input.KeyEvent.class);
+                    key.setAccessible(true);
+                    key.invoke(client.keyboardHandler, client.getWindow().handle(), 1,
+                            new net.minecraft.client.input.KeyEvent(76, 0, 0));
+                } catch (ReflectiveOperationException failure) {
+                    throw new IllegalStateException("Could not dispatch the lock key through chat", failure);
+                } finally {
+                    client.gui.setScreen(null);
+                }
+            }
+            case "motion-toggle-lock" -> org.openysm.showcase.client.event.AnimationLockEvent.toggleLock();
             case "motion-roaming" -> {
                 var cap = PlayerCapability.get(Minecraft.getInstance().player).orElseThrow();
                 cap.awaitAsyncResult();
@@ -510,9 +537,17 @@ public final class ScenarioClient implements ClientModInitializer {
                 importedAction = id;
                 ShowcaseModels.playSelectedAction(id);
             }
+            case "motion-stop-burst" -> {
+                var look = java.util.Objects.requireNonNull(ShowcaseClient.appearance(PUBLISHER));
+                for (int i = 0; i < 64; i++) {
+                    send(new LookProtocol.Cosmetics(look.intent(), look.revision(), look.texture(), false, "", 0,
+                            java.util.Map.of("v.roaming.fixture_motion", (float) i)));
+                }
+                ShowcaseModels.playSelectedAction("");
+            }
             case "walk" -> {
                 forwardConsumed = false;
-                forwardTicks = 3;
+                forwardTicks = input.length > 1 ? Integer.parseInt(input[1]) : 3;
             }
             case "select" -> ShowcaseClient.select(MODEL, input.length > 1 && "animated".equals(input[1]) ? "§aSurface" : TEXTURE);
             case "select-shared" -> ShowcaseClient.select(SHARED_MODEL, TEXTURE);
@@ -617,6 +652,7 @@ public final class ScenarioClient implements ClientModInitializer {
             }
             case "experience-textures" -> click(Minecraft.getInstance().gui.screen(), "gui.openysm_showcase.model.texture");
             case "experience-texture" -> chooseTexture((ModernPlayerTextureScreen) Minecraft.getInstance().gui.screen(), input[1]);
+            case "experience-action-texture" -> ShowcaseClient.texture(MODEL, input[1]);
             case "expect-world-look" -> WireTap.expectWorldLook("showcase:" + input[1], input[2]);
             case "experience-respawn" -> click(Minecraft.getInstance().gui.screen(), "deathScreen.respawn");
             case "experience-rejoin" -> {

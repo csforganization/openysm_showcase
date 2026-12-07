@@ -6,6 +6,7 @@ import org.openysm.showcase.client.input.AnimationRouletteKey;
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.network.message.C2SPlayAnimationPacket;
 import org.openysm.showcase.publication.client.ShowcaseModels;
+import org.openysm.showcase.util.InputUtil;
 import dev.architectury.event.EventResult;
 import dev.architectury.event.events.client.ClientRawInputEvent;
 import dev.architectury.event.events.client.ClientTickEvent;
@@ -22,8 +23,9 @@ public class AnimationLockEvent {
 
     public static void register() {
         ClientRawInputEvent.KEY_PRESSED.register((client, action, event) -> {
-            if (OpenYsmShowcase.isAvailable() && action == 1 && AnimationRouletteKey.KEY_LOCK.matches(event)) {
-                animationLocked = !animationLocked;
+            if (OpenYsmShowcase.isAvailable() && action == 1 && client.player != null && InputUtil.isPlayerReady()
+                    && InputUtil.isKeyPressed(event, AnimationRouletteKey.KEY_LOCK)) {
+                toggleLock();
             }
             return EventResult.pass();
         });

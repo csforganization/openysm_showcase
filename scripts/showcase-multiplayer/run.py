@@ -27,7 +27,7 @@ API = "0.161.1+26.2"
 GAMETEST = "4.0.23+4a7fa0819e"
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.14+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.15+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -310,6 +310,7 @@ def main():
     parser.add_argument("--player-cache", action="store_true", help="Verify per-player disk cache replacement in the main scenario.")
     parser.add_argument("--picker-refresh", action="store_true", help="Exercise rescanning the model picker with --experience.")
     parser.add_argument("--model-motion", action="store_true", help="Check observed animation state for an isolated imported model.")
+    parser.add_argument("--motion-walk", type=int, metavar="ACTION_SLOT", help="Walk after playing the given zero-based imported-model action slot.")
     parser.add_argument("--model-id", help="Authored ID when the chosen archive contains wrapped or grouped models.")
     parser.add_argument("--native", action="store_true", help="Use the packaged OpenYSM native renderer and require it to load on all clients.")
     parser.add_argument("--wan", action="store_true", help="Apply seeded delay and loss to the isolated loopback only.")
@@ -323,6 +324,8 @@ def main():
         parser.error("--picker-refresh requires --experience")
     if args.model_motion and not args.local_model:
         parser.error("--model-motion requires --local-model")
+    if args.motion_walk is not None and (not args.model_motion or args.motion_walk < 0):
+        parser.error("--motion-walk requires --model-motion and a nonnegative action slot")
     if args.model_id and not args.local_model:
         parser.error("--model-id requires --local-model")
     if sys.platform != "linux":

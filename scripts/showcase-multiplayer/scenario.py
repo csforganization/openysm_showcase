@@ -348,14 +348,23 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
         client(role, f"experience-respawn {stage}")
         wait(f"vanilla Respawn replaced {role}", lambda: int(get(role, "playerInstances")) > old)
 
-    for role in VIEWERS:
-        client(role, f"expect-world-look {digest} {texture}")
-    wait("both observers submit published geometry before death", lambda: all(map(draws_public, VIEWERS)))
     server("experience-spawnpoint Publisher 0 81 0 in-view")
     client(PUBLISHER, "play extra2 before-death")
     wait("both observers draw the ongoing looping action", lambda:
          all(draws_public(role) and get(role, "publisherAction") == get(role, "worldDrawAction") == "extra2"
              and get(role, "publisherActionEnd") == "-1" for role in VIEWERS))
+    for changed in ("surface", texture):
+        client(PUBLISHER, f"experience-action-texture {changed}")
+        wait(f"all peers receive texture {changed} on the current appearance", lambda:
+             get(PUBLISHER, "ownTexture") == changed
+             and all(get(role, "worldDrawTexture") == changed for role in VIEWERS))
+        require(get(PUBLISHER, "publisherSwitching") == "true"
+                and all(get(role, "worldDrawAction") == "extra2" for role in VIEWERS),
+                "Changing only the texture discarded the owner's active action")
+    note("Changing only the texture kept the looping action active on the owner and both observers.")
+    for role in VIEWERS:
+        client(role, f"expect-world-look {digest} {texture}")
+    wait("both observers submit the selected appearance before death", lambda: all(map(draws_public, VIEWERS)))
     views_before = {role: state(role) for role in VIEWERS}
 
     def verify_dying():
@@ -1332,9 +1341,58 @@ def run_local_model(args, work, signals, watch, marker, wait_for):
             require(bool(action), "The model's action slot did not resolve")
             await_state(f"the owner and two observers evaluate real asset action slot {slot}", lambda:
                         all(report(role).get("motionLastAction") == action for role in peers))
-        play(0)
-        print("The selected real asset action entered the player render controllers on the owner and both observers.", flush=True)
-        play(4)
+        if args.motion_walk is not None:
+            pose_keys = ("publisherAction", "motionAction", "motionMain", "motionSwing", "motionOnGround",
+                         "motionGroundSpeed", "motionForward", "motionStrafe")
+
+            def poses():
+                return {role: tuple(report(role).get(key) for key in pose_keys) for role in peers}
+
+            def all_stopped():
+                return all(report(role).get("publisherAction") == report(role).get("motionAction") == "" for role in peers)
+
+            client(PUBLISHER, "motion-chat-key")
+            chat_kept_lock = report(PUBLISHER).get("motionLocked") == "false"
+            print(f"Chat left the animation lock off: {chat_kept_lock}.", flush=True)
+            if not chat_kept_lock:
+                client(PUBLISHER, "motion-toggle-lock restore")
+                await_state("explicit unlock isolates the walking test", lambda:
+                            report(PUBLISHER).get("motionLocked") == "false")
+            server("motion-face-east")
+            await_state("owner and both observers see the start of the east-facing walk", lambda:
+                        all(abs(float(report(role).get("motionX", "100"))) < 0.05 for role in peers))
+            start = float(report(PUBLISHER)["motionX"])
+            play(args.motion_walk)
+            action = report(PUBLISHER)["motionRequested"]
+            require(report(PUBLISHER)["publisherActionEnd"] == "-1", "Choose a looping action for --motion-walk")
+            print(f"Ready to walk with action active: {poses()}", flush=True)
+            client(PUBLISHER, "walk 38")
+            moving_samples = []
+            for distance in (1, 3, 5):
+                await_state(f"owner and both observers move at least {distance} blocks east", lambda:
+                            all(float(report(role).get("motionX", str(start))) - start >= distance for role in peers))
+                moving_samples.append(poses())
+                print(f"Moving east by {distance} blocks: {moving_samples[-1]}", flush=True)
+                require(all_stopped(), f"Movement did not interrupt the action: {poses()}")
+            await_state("the owner stops pressing forward", lambda: float(report(PUBLISHER)["motionForward"]) == 0)
+            send_again = f"motion-play {args.motion_walk} burst"
+            client(PUBLISHER, send_again)
+            await_state("the same looping action has restarted on all peers", lambda:
+                        all(report(role).get("motionAction") == action for role in peers))
+            client(PUBLISHER, "motion-stop-burst")
+            deadline = time.monotonic() + 2
+            await_state("stop response after queued cosmetic updates", lambda: all_stopped() or time.monotonic() >= deadline)
+            stop_pass = all_stopped()
+            print(f"After the stop behind cosmetic updates: {poses()}", flush=True)
+            locomotion_pass = all(values[2].endswith(" -> walk") and float(values[5]) > 1.0
+                                  and float(values[6]) > 0.5 and abs(float(values[7])) < 0.05
+                                  for sample in moving_samples[1:] for values in sample.values())
+            require(chat_kept_lock and locomotion_pass and stop_pass,
+                    f"Chat left lock off: {chat_kept_lock}. Locomotion inputs valid: {locomotion_pass}. Burst stop reached all peers: {stop_pass}.")
+        else:
+            play(0)
+            print("The selected real asset action entered the player render controllers on the owner and both observers.", flush=True)
+        play(args.motion_walk if args.motion_walk is not None else 4)
         await_state("indefinite action reaches all clients", lambda: all(
             report(role).get("publisherAction") == report(PUBLISHER).get("motionRequested") for role in peers))
         end = report(PUBLISHER).get("publisherActionEnd")

@@ -12,6 +12,7 @@ import net.minecraft.core.Holder;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.phys.Vec2;
 import org.apache.commons.lang3.StringUtils;
 
 import java.util.Collection;
@@ -106,10 +107,13 @@ public class PlayerStateSynchronizer {
                 message.setFoodLevel(this.foodLevel);
             }
         }
-        if (this.strafeInput != serverPlayer.xxa) {
-            this.strafeInput = serverPlayer.xxa;
+        Vec2 input = horizontalInput(serverPlayer);
+        float strafe = input.x;
+        float forward = input.y;
+        if (this.strafeInput != strafe) {
+            this.strafeInput = strafe;
             if (sendNow) {
-                message.setStrafeInput(this.strafeInput);
+                message.setStrafeInput(strafe);
             }
         }
         if (this.verticalInput != serverPlayer.yya) {
@@ -118,10 +122,10 @@ public class PlayerStateSynchronizer {
                 message.setVerticalInput(this.verticalInput);
             }
         }
-        if (this.forwardInput != serverPlayer.zza) {
-            this.forwardInput = serverPlayer.zza;
+        if (this.forwardInput != forward) {
+            this.forwardInput = forward;
             if (sendNow) {
-                message.setForwardInput(this.forwardInput);
+                message.setForwardInput(forward);
             }
         }
         boolean onCooldown = ShieldBlockCooldownEvent.isOnCooldown(serverPlayer);
@@ -190,13 +194,25 @@ public class PlayerStateSynchronizer {
         }
         message.setHealth((int) serverPlayer.getHealth());
         message.setMaxHealth((int) serverPlayer.getMaxHealth());
-        message.setStrafeInput(serverPlayer.xxa);
+        Vec2 input = horizontalInput(serverPlayer);
+        message.setStrafeInput(input.x);
         message.setVerticalInput(serverPlayer.yya);
-        message.setForwardInput(serverPlayer.zza);
+        message.setForwardInput(input.y);
         if (ShieldBlockCooldownEvent.isOnCooldown(serverPlayer)) {
             message.setShieldBlockCooldown(true);
         }
         message.setModelSwitch(this.syncedModelId);
         return message;
+    }
+
+    private static Vec2 horizontalInput(ServerPlayer player) {
+        // Vanilla receives the keys in player space. Model expressions also expect player-space axes.
+        var input = player.getLastClientInput();
+        return new Vec2(axis(input.left(), input.right()), axis(input.forward(), input.backward())).normalized();
+    }
+
+    private static int axis(boolean positive, boolean negative) {
+        if (positive == negative) return 0;
+        return positive ? 1 : -1;
     }
 }

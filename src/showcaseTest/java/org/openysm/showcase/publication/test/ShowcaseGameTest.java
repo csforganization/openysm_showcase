@@ -185,6 +185,11 @@ public final class ShowcaseGameTest {
                         pos, target.getYRot(), 0), true), false);
             }
             case "experience-kill" -> command(server, "kill " + input[1]);
+            case "motion-face-east" -> {
+                command(server, "tp Publisher 0.0 81 0.0 -90 0");
+                command(server, "tp ViewerA 2 81 -6 0 0");
+                command(server, "tp ViewerB 4 81 -6 0 0");
+            }
             case "motion-health" -> {
                 var publisher = server.getPlayerList().getPlayer("Publisher");
                 publisher.getFoodData().setFoodLevel(6);

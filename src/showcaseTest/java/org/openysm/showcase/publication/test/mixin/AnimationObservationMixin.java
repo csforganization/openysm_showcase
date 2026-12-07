@@ -23,15 +23,21 @@ abstract class AnimationObservationMixin {
         if (MODEL_MOTION && context.geoInstance() instanceof org.openysm.showcase.capability.PlayerCapability player
                 && player.isModelReady()) {
             String action = "";
+            String main = "";
             int graph = 1;
             for (var controller : player.getAnimationData().getAnimationControllers()) {
                 String playing = controller.getCurrentAnimation();
                 graph = 31 * graph + playing.hashCode();
+                if (controller.getName().equals("player.main")) main = playing;
                 if (player.isModelSwitching() && playing.endsWith(" -> " + player.getSelectedModelId())) {
                     action = player.getSelectedModelId();
                 }
             }
-            WireTap.observeMotion(action, graph);
+            var query = (org.openysm.showcase.geckolib3.core.molang.variable.entity.EntityVariable)
+                    org.openysm.showcase.geckolib3.core.molang.builtin.QueryBinding.INSTANCE.getProperty("ground_speed");
+            @SuppressWarnings("unchecked") var entityContext = (AnimationContext<net.minecraft.world.entity.Entity>) context;
+            float speed = ((Number) query.evaluate(entityContext)).floatValue();
+            WireTap.observeMotion(action, graph, main, event.getLimbSwingAmount(), speed);
         }
         var storage = context.scopedStorage();
         WireTap.observeAnimation(number(storage.getScoped(StringPool.getName("fixture_entry"))),

@@ -69,10 +69,11 @@ public final class ShowcaseModels {
         ClientModelManager.requestDirectoryModel(model);
         PlayerCapability.get(player).ifPresent(cap -> {
             cap.setForceDisabled(false);
-            if (!model.equals(cap.getModelId()) || !texture.equals(cap.currentTextureName)
-                    || !cap.isModelInitialized()) {
+            if (!model.equals(cap.getModelId()) || !cap.isModelInitialized()) {
                 cap.clearModelSwitch();
                 cap.initModelWithTexture(model, texture);
+            } else if (!texture.equals(cap.currentTextureName)) {
+                cap.setCurrentTexture(texture);
             }
         });
     }

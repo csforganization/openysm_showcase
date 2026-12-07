@@ -62,11 +62,12 @@ public final class WireTap {
                 last == null ? 1 : last.submissions() + 1, model, texture, replaced ? model : last.firstModel(),
                 mismatches, player.isDeadOrDying(), textureMatches, action, replaced ? action : last.firstAction());
     }
-    record MotionObservation(String lastAction, int graph) {}
+    record MotionObservation(String lastAction, String action, int graph, String main, float swing, float groundSpeed) {}
 
-    public static void observeMotion(String action, int graph) {
+    public static void observeMotion(String action, int graph, String main, float swing, float groundSpeed) {
         MotionObservation previous = motion;
-        motion = new MotionObservation(!action.isEmpty() || previous == null ? action : previous.lastAction(), graph);
+        motion = new MotionObservation(!action.isEmpty() || previous == null ? action : previous.lastAction(),
+                action, graph, main, swing, groundSpeed);
     }
     private static final UUID PUBLISHER = net.minecraft.core.UUIDUtil.createOfflinePlayerUUID("Publisher");
 

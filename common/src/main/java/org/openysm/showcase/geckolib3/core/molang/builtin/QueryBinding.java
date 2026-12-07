@@ -15,6 +15,7 @@ import org.openysm.showcase.util.CameraUtil;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.player.RemotePlayer;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -181,6 +182,10 @@ public class QueryBinding extends ContextBinding {
     }
 
     private static float getGroundSpeed(Entity entity) {
+        if (entity instanceof RemotePlayer player && player.onGround() && !player.isPassenger()) {
+            // Remote walking is interpolated from positions. Velocity is sent separately and can stay zero.
+            return (float) (20.0 * Math.hypot(player.getX() - player.xo, player.getZ() - player.zo));
+        }
         Vec3 deltaMovement = entity.getDeltaMovement();
         return 20.0f * Mth.sqrt((float) ((deltaMovement.x * deltaMovement.x) + (deltaMovement.z * deltaMovement.z)));
     }

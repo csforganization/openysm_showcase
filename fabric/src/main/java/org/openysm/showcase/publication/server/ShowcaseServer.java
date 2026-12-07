@@ -183,7 +183,7 @@ public final class ShowcaseServer {
             case Pull pull -> { if (peer.pullRate.take(now)) transfers.pull(peer, pull, now); }
             case PullAck ack -> transfers.ack(peer, ack, now);
             case CancelPull cancel -> transfers.cancel(peer, cancel);
-            case Cosmetics cosmetics -> { if (peer.cosmeticsRate.take(now)) cosmetics(peer, cosmetics); }
+            case Cosmetics cosmetics -> cosmetics(peer, cosmetics, now);
             case RunModelEvent event -> { if (peer.eventRate.take(now)) relayModelEvent(peer, event); }
             case RunFormAction action -> { if (peer.eventRate.take(now)) relayFormAction(peer, action); }
             case Manager manager -> manage(peer, manager.page(), manager.requestId(), request, now);
@@ -447,16 +447,24 @@ public final class ShowcaseServer {
 
     private void endActionOnDeath(ServerPlayer player) {
         Peer peer = peers.get(player.getUUID());
-        if (peer == null || peer.connection != player.connection || peer.player() != player || peer.action.isEmpty()) return;
+        if (peer != null && peer.connection == player.connection && peer.player() == player) stopAction(peer);
+    }
+
+    private void stopAction(Peer peer) {
+        if (peer.action.isEmpty()) return;
         peer.clearAction();
-        // The appearance belongs to the connection, but the action ends with this entity's life.
         broadcast(peer, new AppearanceState(peer.id, peer.revision, peer.texture, true, "", 0, 0, Map.of()));
     }
 
-    private void cosmetics(Peer peer, Cosmetics cosmetics) {
+    private void cosmetics(Peer peer, Cosmetics cosmetics, long now) {
         if (peer.mode != Mode.PUBLIC || (peer.kind != Kind.DIRECTORY && peer.kind != Kind.CUSTOM)
                 || cosmetics.intent() != peer.intent || cosmetics.revision() != peer.revision) return;
-        if (!safeText(cosmetics.texture(), true)) return;
+        // A stop only clears the current action and broadcasts at most once per accepted start.
+        if (cosmetics.setAction() && cosmetics.action().isEmpty() && cosmetics.actionTicks() == 0 && cosmetics.values().isEmpty()) {
+            stopAction(peer);
+            return;
+        }
+        if (!peer.cosmeticsRate.take(now) || !safeText(cosmetics.texture(), true)) return;
         if (!canChoose(peer)) return;
         if (peer.kind == Kind.DIRECTORY && !directoryUsable(peer, peer.model, cosmetics.texture())) return;
         if (cosmetics.setAction() && (!safeText(cosmetics.action(), true)
