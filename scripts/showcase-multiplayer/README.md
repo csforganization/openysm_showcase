@@ -1,6 +1,6 @@
 # OpenYSM Showcase Fabric 26.2 multiplayer fixture
 
-Run from the repository root on Linux with JDK 25, Python 3.11+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.5+mc26.2.jar`.
+Run from the repository root on Linux with JDK 25, Python 3.11+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.6+mc26.2.jar`.
 
 ```sh
 # Verify dedicated Fabric GameTest, three real TCP clients, and fixture controls.
@@ -29,7 +29,7 @@ python3 -B scripts/showcase-multiplayer/run.py --local-model /absolute/path/bund
 # Compare the packaged codecs on authorized local source files and cached bodies.
 python3 -B scripts/showcase-multiplayer/compatibility.py \
   --custom /absolute/path/custom --cache /absolute/path/cache \
-  --candidate build/libs/openysm-showcase-fabric-1.2.0-dev.5+mc26.2.jar \
+  --candidate build/libs/openysm-showcase-fabric-1.2.0-dev.6+mc26.2.jar \
   --output /absolute/path/anonymous-corpus.json
 
 # Exercise a generated body larger than the server's per-upload RAM staging threshold.

@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'org.openysm.showcase'
-version = '1.2.0-dev.5+mc26.2'
+version = '1.2.0-dev.6+mc26.2'
 base { archivesName = 'openysm-showcase-fabric' }
 
 repositories {
@@ -15,6 +15,17 @@ repositories {
 }
 
 def zstdVersion = '1.6.0-1'
+def zstdJarName = "zstd-jni-${zstdVersion}.jar"
+def desktopZstdTargets = [
+    'win/amd64': 'dll', 'win/aarch64': 'dll',
+    'linux/amd64': 'so', 'linux/aarch64': 'so',
+    'darwin/x86_64': 'dylib', 'darwin/aarch64': 'dylib'
+]
+def desktopZstdLibraries = desktopZstdTargets.collect { path, extension ->
+    "${path}/libzstd-jni-${zstdVersion}.${extension}".toString()
+} as Set
+def isSharedLibrary = { String path -> path.endsWith('.so') || path.endsWith('.dll') || path.endsWith('.dylib') }
+
 configurations {
     androidZstd {
         canBeConsumed = false
@@ -38,6 +49,49 @@ dependencies {
     implementation include('org.tukaani:xz:1.10')
     // The standalone server distribution does not supply the client's Commons Codec library.
     implementation include('commons-codec:commons-codec:1.22.0')
+}
+
+// Filter Loom's generated nested JAR after it has added the existing Fabric dependency ID.
+tasks.named('processIncludeJars') {
+    inputs.property 'desktopZstdLibraries', desktopZstdLibraries.sort()
+    doLast { task ->
+        def archive = task.outputDirectory.file(zstdJarName).get().asFile
+        def trimmed = new File(task.temporaryDir, zstdJarName)
+        def nativePackages = desktopZstdTargets.keySet().collect { it.replace('/', '.') }
+        new java.util.jar.JarFile(archive).withCloseable { original ->
+            def manifest = original.manifest
+            def attributes = manifest.mainAttributes
+            def nativeCode = attributes.getValue('Bundle-NativeCode')
+            if (nativeCode != null) {
+                attributes.putValue('Bundle-NativeCode', nativeCode.split(',').findAll { clause ->
+                    desktopZstdLibraries.contains(clause.split(';', 2)[0])
+                }.join(','))
+            }
+            def privatePackages = attributes.getValue('Private-Package')
+            if (privatePackages != null) {
+                attributes.putValue('Private-Package', privatePackages.split(',').findAll {
+                    nativePackages.contains(it)
+                }.join(','))
+            }
+            trimmed.withOutputStream { stream ->
+                new java.util.zip.ZipOutputStream(stream).withCloseable { output ->
+                    original.entries().each { entry ->
+                        if (entry.directory || (isSharedLibrary(entry.name) && !desktopZstdLibraries.contains(entry.name))) return
+                        def copy = new java.util.zip.ZipEntry(entry.name)
+                        copy.timeLocal = entry.timeLocal
+                        output.putNextEntry(copy)
+                        if (entry.name == java.util.jar.JarFile.MANIFEST_NAME) {
+                            manifest.write(output)
+                        } else {
+                            original.getInputStream(entry).withCloseable { it.transferTo(output) }
+                        }
+                        output.closeEntry()
+                    }
+                }
+            }
+        }
+        java.nio.file.Files.move(trimmed.toPath(), archive.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
 }
 
 sourceSets.main {
@@ -235,20 +289,26 @@ tasks.register('verifyNativeJar') {
             if (!zip.getEntry('META-INF/licenses/Android-NDK-LLVM-NOTICE.txt')) {
                 throw new GradleException('Missing Android NDK runtime notice')
             }
-            def codec = zip.getEntry("META-INF/jars/zstd-jni-${zstdVersion}.jar")
-            if (!codec) throw new GradleException('Missing bundled Zstandard codec.')
-            def required = [
-                'linux/amd64/libzstd-jni-1.6.0-1.so', 'linux/aarch64/libzstd-jni-1.6.0-1.so',
-                'darwin/x86_64/libzstd-jni-1.6.0-1.dylib', 'darwin/aarch64/libzstd-jni-1.6.0-1.dylib',
-                'win/amd64/libzstd-jni-1.6.0-1.dll'
-            ] as Set
+            def codecPath = "META-INF/jars/${zstdJarName}"
+            def codec = zip.getEntry(codecPath)
+            def metadata = zip.getInputStream(zip.getEntry('fabric.mod.json')).withCloseable { stream ->
+                new groovy.json.JsonSlurper().parse(stream, 'UTF-8')
+            }
+            if (codec == null || !metadata.jars.any { it.file == codecPath }) {
+                throw new GradleException('Missing bundled Zstandard codec registration.')
+            }
+            Set<String> bundled = new LinkedHashSet<>()
             new java.util.zip.ZipInputStream(zip.getInputStream(codec)).withCloseable { nested ->
                 for (def entry = nested.nextEntry; entry != null; entry = nested.nextEntry) {
-                    required.remove(entry.name)
+                    if (!entry.directory && isSharedLibrary(entry.name) && (nested.read() == -1 || !bundled.add(entry.name))) {
+                        throw new GradleException("Invalid Zstandard library: ${entry.name}")
+                    }
                 }
             }
-            if (!required.empty) throw new GradleException("Missing Zstandard targets: ${required}")
+            if (bundled != desktopZstdLibraries) {
+                throw new GradleException("Zstandard targets differ: missing ${desktopZstdLibraries - bundled}, extra ${bundled - desktopZstdLibraries}")
+            }
         }
-        logger.lifecycle('Verified seven renderer and seven Zstandard native targets in {}', archive.get().asFile.name)
+        logger.lifecycle('Verified seven renderer and eight Zstandard native targets in {}', archive.get().asFile.name)
     }
 }
