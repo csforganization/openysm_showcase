@@ -30,6 +30,12 @@ public final class PlayerCapabilityClientStore {
         return Optional.of(fresh);
     }
 
+    /** Cleanup of an old entity must not replace the capability of its successor. */
+    public static Optional<PlayerCapability> existing(Player player) {
+        PlayerCapability cap = STORE.get(player.getUUID());
+        return cap != null && cap.entity == player ? Optional.of(cap) : Optional.empty();
+    }
+
     public static void clear() {
         STORE.clear();
     }

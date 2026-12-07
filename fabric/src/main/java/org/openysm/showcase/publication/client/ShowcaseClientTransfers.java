@@ -33,6 +33,7 @@ final class ShowcaseClientTransfers {
     private static final Logger LOGGER = LoggerFactory.getLogger(ShowcaseClientTransfers.class);
     private static final int MAX_PULLS = 3;
     private static final int MAX_ASSEMBLIES = 12;
+    private static final int IDLE_ASSEMBLY_TICKS = 20;
     private static final int MAX_COOLDOWNS = 128;
     private static final int BUSY_TICKS = 80;
     private static final int ERROR_TICKS = 200;
@@ -56,7 +57,18 @@ final class ShowcaseClientTransfers {
     record Wanted(UUID owner, long revision, String hash, int packed, int unpacked, double distance,
                   boolean canStart, long inspectionId) {}
     private record UploadOrder(Connection connection, long intent, String model, String label, String texture, boolean acknowledged) {}
-    private record Loaded(Wanted wanted, ModelAssembly assembly, long tick) {}
+    private static final class Loaded {
+        final Wanted wanted;
+        final ModelAssembly assembly;
+        final long tick;
+        long idleSince = -1;
+
+        Loaded(Wanted wanted, ModelAssembly assembly, long tick) {
+            this.wanted = wanted;
+            this.assembly = assembly;
+            this.tick = tick;
+        }
+    }
     private record Outcome<T>(T value, Throwable failure) {}
 
     private final ThreadPoolExecutor uploadWorker = lane("OpenYSM showcase upload", 1, 1);
@@ -120,7 +132,7 @@ final class ShowcaseClientTransfers {
         for (PullTransfer pull : pulls) {
             if (pull.connection == connection) cancel(pull, true);
         }
-        assemblies.values().forEach(loaded -> ShowcaseModels.release(loaded.assembly()));
+        assemblies.values().forEach(loaded -> ShowcaseModels.release(loaded.assembly));
         assemblies.clear();
         cooldowns.clear();
         nextPullAttempt = 0;
@@ -353,21 +365,28 @@ final class ShowcaseClientTransfers {
 
     ModelAssembly assembly(Appearance appearance) {
         Loaded loaded = assemblies.get(appearance.sha256());
-        return loaded != null && loaded.wanted().packed() == appearance.packedBytes()
-                && loaded.wanted().unpacked() == appearance.unpackedBytes() ? loaded.assembly() : null;
+        return loaded != null && loaded.wanted.packed() == appearance.packedBytes()
+                && loaded.wanted.unpacked() == appearance.unpackedBytes() ? loaded.assembly : null;
     }
 
     long assemblyLoadedAt(Appearance appearance) {
         Loaded loaded = assemblies.get(appearance.sha256());
-        return loaded != null && assembly(appearance) != null ? loaded.tick() : -1;
+        return loaded != null && assembly(appearance) != null ? loaded.tick : -1;
     }
 
     void updatePulls(Connection connection, Map<String, Wanted> wanted, boolean start) {
+        long now = connection.tickNow();
         for (var iterator = assemblies.entrySet().iterator(); iterator.hasNext();) {
             var entry = iterator.next();
-            if (!sameContent(entry.getValue().wanted(), wanted.get(entry.getKey()))) {
+            Loaded loaded = entry.getValue();
+            if (sameContent(loaded.wanted, wanted.get(entry.getKey()))) {
+                loaded.idleSince = -1;
+            } else if (loaded.idleSince < 0) {
+                // Revoke the binding immediately. A new authorized pairing may still reuse this mesh.
                 connection.detachHash(entry.getKey());
-                ShowcaseModels.release(entry.getValue().assembly());
+                loaded.idleSince = now;
+            } else if (now - loaded.idleSince >= IDLE_ASSEMBLY_TICKS) {
+                ShowcaseModels.release(loaded.assembly);
                 iterator.remove();
             }
         }
@@ -401,15 +420,22 @@ final class ShowcaseClientTransfers {
     }
 
     private boolean evictFarther(Connection connection, Map<String, Wanted> wanted, Wanted next) {
-        Wanted farthest = null;
-        for (String hash : assemblies.keySet()) {
-            Wanted item = wanted.get(hash);
-            if (item != null && item.distance() > next.distance()
-                    && (farthest == null || item.distance() > farthest.distance())) farthest = item;
+        String victim = null;
+        double farthest = next.distance();
+        for (var entry : assemblies.entrySet()) {
+            if (entry.getValue().idleSince >= 0) {
+                victim = entry.getKey();
+                break;
+            }
+            Wanted item = wanted.get(entry.getKey());
+            if (item != null && item.distance() > farthest) {
+                victim = entry.getKey();
+                farthest = item.distance();
+            }
         }
-        if (farthest == null) return false;
-        connection.detachHash(farthest.hash());
-        ShowcaseModels.release(assemblies.remove(farthest.hash()).assembly());
+        if (victim == null) return false;
+        connection.detachHash(victim);
+        ShowcaseModels.release(assemblies.remove(victim).assembly);
         return true;
     }
 

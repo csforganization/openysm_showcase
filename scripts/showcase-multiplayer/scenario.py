@@ -327,19 +327,84 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
     server("experience-near after-rejoin")
     wait("both observers see the same look after rejoin", observers_bound)
 
-    old_player = int(get(PUBLISHER, "playerInstances"))
-    server("experience-kill owner")
-    wait("Publisher sees the vanilla death screen", lambda: get(PUBLISHER, "deathScreen") == "true")
-    # The death screen guards the button for twenty ticks after opening.
-    death_clock = int(get(PUBLISHER, "clock"))
-    wait("death screen enables the Respawn button", lambda: int(get(PUBLISHER, "clock")) >= death_clock + 21)
-    client(PUBLISHER, "experience-respawn death")
-    wait("real respawn replaced the owner entity and rebound its model and texture", lambda:
-         int(get(PUBLISHER, "playerInstances")) > old_player and owner_bound())
-    server("experience-near after-death")
-    wait("both observers bind the respawned owner's texture", observers_bound)
+    def draws_public(role):
+        report = state(role)
+        return (report.get("worldDrawCurrent") == "true" and report.get("publisherEntityInView") == "true"
+                and report.get("worldDrawModel") == f"showcase:{digest}" and report.get("worldDrawTexture") == texture
+                and report.get("worldDrawTextureMatches") == "true")
+
+    def respawn(role, stage, check_death=None):
+        old = int(get(role, "playerInstances"))
+        server(f"experience-kill {role} {stage}")
+        wait(f"{role} vanilla death screen", lambda: get(role, "deathScreen") == "true")
+        if check_death is not None:
+            check_death()
+        wait("the vanilla Respawn button is enabled", lambda: get(role, "canRespawn") == "true")
+        client(role, f"experience-respawn {stage}")
+        wait(f"vanilla Respawn replaced {role}", lambda: int(get(role, "playerInstances")) > old)
+
+    for role in VIEWERS:
+        client(role, f"expect-world-look {digest} {texture}")
+    wait("both observers submit published geometry before death", lambda: all(map(draws_public, VIEWERS)))
+    views_before = {role: state(role) for role in VIEWERS}
+    server("experience-spawnpoint Publisher 0 81 0 in-view")
+    def verify_dying():
+        wait("both observers still draw the custom model while its owner is dying", lambda:
+             all(draws_public(role) and get(role, "worldDrawDying") == "true" for role in VIEWERS))
+
+    respawn(PUBLISHER, "in-view", verify_dying)
+    wait("the recreated local player retains its approved look", owner_bound)
+    wait("both observers render the actual replacement in view without repositioning", lambda:
+         all(draws_public(role) and int(get(role, "worldDrawInstance")) > int(views_before[role]["worldDrawInstance"])
+             for role in VIEWERS))
+    for role in VIEWERS:
+        require(get(role, "publisherRevision") == views_before[role]["publisherRevision"], "Respawn created a new publication")
     require(publication_work() == (1, 1, size), "Death or respawn resubmitted the appearance")
-    note("Actual death and vanilla Respawn replaced the local player and preserved the selected model and texture for all views.")
+    note("Both stationary observers drew the approved model and texture through death and the replacement entity, without a teleport or new publication.")
+    respawn_draws = {role: int(get(role, "worldDrawCount")) for role in VIEWERS}
+    wait("both viewers sustain the recreated player's model", lambda:
+         all(draws_public(role) and int(get(role, "worldDrawCount")) >= respawn_draws[role] + 20 for role in VIEWERS))
+    mismatches = tuple(int(get(role, "worldDrawMismatches")) - int(views_before[role]["worldDrawMismatches"])
+                       for role in VIEWERS)
+    require(mismatches == (0, 0), f"Warm respawn submitted a wrong model or skipped body geometry: {mismatches}")
+    note(f"Near-respawn mismatched body attempts on ViewerA and ViewerB: {mismatches} across death and 20+ sustained draws after respawn.")
+
+    server("experience-spawnpoint ViewerA 0 81 -4 observer")
+    observer_draws = int(get("ViewerA", "worldDrawCount"))
+    respawn("ViewerA", "observer")
+    wait("respawned observer sees the same publisher in the world", lambda:
+         draws_public("ViewerA") and int(get("ViewerA", "worldDrawCount")) > observer_draws)
+    note("A respawned viewer submitted the other player's approved model and texture on its new local entity.")
+
+    server("experience-distant-viewer prepare")
+    wait("out-of-range viewer loses its world appearance reference", lambda:
+         get("ViewerB", "publisherKind") == "NONE" and get("ViewerB", "publisherEntityInView") == "false")
+    distant_down = get("ViewerB", "down")
+    revision = get(PUBLISHER, "publisherRevision")
+    # Hold one ordinary download open even though the viewer already has the model cached.
+    client("ViewerA", f"pull {CANCEL_PULL_ID} {revision}")
+    wait("near observer receives the first download window before tracking loss", lambda:
+         get("ViewerA", "cancelParts") == "8")
+    losing_down = get("ViewerA", "down")
+    losing_pulls = get("ViewerA", "pulls")
+    server("experience-spawnpoint Publisher 192 81 0 distant")
+    respawn(PUBLISHER, "distant")
+    wait("stationary distant viewer sees the owner at the other spawn point", lambda: draws_public("ViewerB"))
+    wait("the original viewer loses its pairing when the owner respawns outside range", lambda:
+         get("ViewerA", "publisherKind") == "NONE" and get("ViewerA", "publisherEntityInView") == "false")
+    wait("respawn terminated the old tracking pair's active transfer", lambda:
+         get("ViewerA", "failedId") == str(CANCEL_PULL_ID) and get("ViewerA", "failedStatus") == "not_tracking")
+    client("ViewerA", f"ack {8 * 24 * 1024} after-distant")
+    client("ViewerA", f"pull 1000002 {revision} after-distant")
+    wait("server rejects a new pull for the now untracked owner", lambda:
+         get("ViewerA", "failedId") == "1000002" and get("ViewerA", "failedStatus") == "not_tracking")
+    require(get("ViewerA", "down") == losing_down and int(get("ViewerA", "pulls")) == int(losing_pulls) + 1
+            and get("ViewerA", "publisherAssembly") == "false", "The old pairing still delivered or requested a model")
+    require(get("ViewerB", "down") == distant_down, "Returning to a previously seen body downloaded it again")
+    server("experience-near range-return")
+    wait("return to view reloads both authorized renderers", lambda: all(map(draws_public, VIEWERS)))
+    require(publication_work() == (1, 1, size), "A spawn outside the original tracking radius changed the publication")
+    note("Distant respawn stopped the old viewer's in-flight transfer and rejected both late credit and a new pull. The viewer at the new spawn reused its cached body.")
 
     server("experience-dimension owner")
     wait("cross-dimension movement rebinds the owner's applied model", lambda:
@@ -1356,4 +1421,6 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
                 and state(PUBLISHER).get("clientStatus") == "restore_unavailable")
     require(state(PUBLISHER).get("offers") == state(PUBLISHER).get("up") == "0" and not server_bodies(),
             "A stale client preference bypassed the durable OP withdrawal")
-    note("The server also refused a stale client preference copied before the OP withdrawal, with zero upload traffic.")
+    await_state("terminal recovery selects the acknowledged default for the owner", lambda:
+                state(PUBLISHER).get("selfModel") == state(PUBLISHER).get("publisherModel"))
+    note("A stale client preference could not undo an OP withdrawal. The owner returned to the approved default, with zero upload traffic.")

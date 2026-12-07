@@ -8,6 +8,7 @@ import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
 import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
+import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -24,6 +25,13 @@ abstract class ConnectionMixin {
 
     @Inject(method = "channelRead0(Lio/netty/channel/ChannelHandlerContext;Lnet/minecraft/network/protocol/Packet;)V", at = @At("HEAD"))
     private void showcase$received(ChannelHandlerContext context, Packet<?> packet, CallbackInfo ci) {
+        if (packet instanceof ClientboundBundlePacket bundle) {
+            for (Packet<?> part : bundle.subPackets()) observe(part);
+        } else observe(packet);
+    }
+
+    @org.spongepowered.asm.mixin.Unique
+    private static void observe(Packet<?> packet) {
         if (packet instanceof ClientboundCustomPayloadPacket custom && custom.payload() instanceof LookProtocol.ToClient look) {
             WireTap.incoming(look.message());
         }

@@ -75,7 +75,7 @@ public final class ShowcaseAttachments {
         Appearance look = ShowcaseClient.appearance(owner.getUUID());
         if (look == null || look.kind() != Kind.CUSTOM) return clear(capability);
         if (observe && owner != client.player) ShowcaseClient.observe(owner);
-        ModelAssembly assembly = ShowcaseClient.remoteAssembly(owner.getUUID());
+        ModelAssembly assembly = ShowcaseClient.remoteAssembly(owner);
         if (assembly == null && owner == client.player) {
             String model = ShowcaseClient.localPublicationSource(look);
             if (model != null) assembly = ClientModelManager.getModelContext(model).orElse(null);

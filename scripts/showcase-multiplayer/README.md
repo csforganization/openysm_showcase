@@ -1,6 +1,6 @@
 # OpenYSM Showcase Fabric 26.2 multiplayer fixture
 
-Run from the repository root on Linux with JDK 25, Python 3.11+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.9+mc26.2.jar`.
+Run from the repository root on Linux with JDK 25, Python 3.11+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.10+mc26.2.jar`.
 
 ```sh
 # Verify dedicated Fabric GameTest, three real TCP clients, and fixture controls.
@@ -31,7 +31,7 @@ python3 -B scripts/showcase-multiplayer/run.py --local-model /absolute/path/mode
 # Compare the packaged codecs on authorized local source files and cached bodies.
 python3 -B scripts/showcase-multiplayer/compatibility.py \
   --custom /absolute/path/custom --cache /absolute/path/cache \
-  --candidate build/libs/openysm-showcase-fabric-1.2.0-dev.9+mc26.2.jar \
+  --candidate build/libs/openysm-showcase-fabric-1.2.0-dev.10+mc26.2.jar \
   --output /absolute/path/anonymous-corpus.json
 
 # Exercise a generated body larger than the server's per-upload RAM staging threshold.
@@ -70,6 +70,8 @@ The action variant checks Vanilla mode and reads the elapsed offset consumed by 
 The opt-in model variant copies the specified source into the temporary publisher game directory. It takes folders and `.ysm`, `.mxc`, `.zip`, or `.7z` files. For a wrapped or grouped archive, use `--model-id` to specify its member path, preserving case. It uses the first texture reported by the installed client, requires both observers to fetch and bind the runtime appearance, and checks that both release it on withdrawal. The run directory contains the input copy and model diagnostics.
 
 The pressure scenario limits the real TCP fixture to six clients. Four explicit publishers alternate independent and shared packages. The two observers return from another dimension, render each expected model, and reuse committed cache entries after warm approach and a client restart. Each cycle withdraws every publication and checks server file retirement. `--wan` requires `tc` and its `netem` qdisc. It applies seeded delay and loss only to the fresh loopback namespace. The Gradle scheduler pressure test uses a controlled tick clock, production disk workers and simulated peers at the configured bandwidth minimum and pull caps.
+
+The `--experience` scenario respawns the publisher inside the stationary viewers' loaded area and checks the model and texture used on the recreated world entity from the first body submission. It also respawns a viewer, moves the publisher's spawn beyond the other viewer's tracking distance, tests a revoked download and a late acknowledgement, checks a dimension round trip, uses the real picker, and verifies zero packing or upload on the retained appearance. `--picker-refresh` additionally verifies a rescan after adding, removing, and editing models while the live appearance stays in use.
 
 The restart variant changes all seven settings through a real OP client, verifies an active custom publication, and completes the Fabric GameTest to shut down normally. New JVMs reopen the same world and reconnect. Observers reconnect first and verify the persisted limits, stable world identity, and saved body present without an active offline publication. The publisher reconnects and restores the original appearance with zero upload traffic. After confirmed OP revocation, another client restart keeps the source private and sends zero offers or body bytes.
 

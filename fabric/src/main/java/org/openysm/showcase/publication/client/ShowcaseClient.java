@@ -238,6 +238,16 @@ public final class ShowcaseClient {
         return client.player != null && (!player.isInvisibleTo(client.player) || client.shouldEntityAppearGlowing(player));
     }
 
+    static ModelAssembly remoteAssembly(Player player) {
+        Session session = current;
+        if (session == null || player.isRemoved() || player.level() != session.level) return null;
+        if (player != session.client.player) {
+            Ref ref = session.references.get(player.getUUID());
+            if (ref == null || ref.entity != player) return null;
+        }
+        return remoteAssembly(player.getUUID());
+    }
+
     public static ModelAssembly remoteAssembly(UUID owner) {
         Appearance appearance = appearance(owner);
         if (appearance == null || appearance.sha256().isEmpty()) return null;
@@ -790,6 +800,12 @@ public final class ShowcaseClient {
                                 || result.status().equals("rate_limited") || result.status().equals("appearance_save_failed")
                                 || result.status().equals("restore_unavailable") || result.status().equals("uploads_disabled")
                                 || result.status().equals("size_limit")) {
+                            if (resumeChoice != null && own != null && own.intent() == intent && own.kind() == Kind.DEFAULT) {
+                                // A pending local source was only a preview until the server accepted restoration.
+                                clearPreview();
+                                bindOwnAppearance();
+                                refreshWanted(false);
+                            }
                             status = result.status();
                         }
                         TRANSFERS.uploadResult(this, result);

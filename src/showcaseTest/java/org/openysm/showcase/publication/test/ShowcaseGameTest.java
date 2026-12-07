@@ -10,6 +10,7 @@ import java.util.concurrent.locks.LockSupport;
 
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
@@ -20,6 +21,7 @@ import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.storage.LevelData;
 
 /** The official headless GameTest server does not bind by default. Bind it only in this fixture. */
 public final class ShowcaseGameTest {
@@ -160,11 +162,25 @@ public final class ShowcaseGameTest {
             case "ownerless" -> changeProjectileOwner(server, null);
             case "restore-owner" -> changeProjectileOwner(server, "Publisher");
             case "swap-owner" -> changeProjectileOwner(server, "ViewerB");
-            case "experience-kill" -> command(server, "kill Publisher");
+            case "experience-spawnpoint" -> {
+                // Spawn inside the observers' current view. Moving anybody after Respawn can repair a missing pairing.
+                var target = server.getPlayerList().getPlayer(input[1]);
+                var pos = new BlockPos(Integer.parseInt(input[2]), Integer.parseInt(input[3]), Integer.parseInt(input[4]));
+                target.setRespawnPosition(new ServerPlayer.RespawnConfig(LevelData.RespawnData.of(target.level().dimension(),
+                        pos, target.getYRot(), 0), true), false);
+            }
+            case "experience-kill" -> command(server, "kill " + input[1]);
             case "motion-health" -> {
                 var publisher = server.getPlayerList().getPlayer("Publisher");
                 publisher.getFoodData().setFoodLevel(6);
                 publisher.setHealth(Float.parseFloat(input[1]));
+            }
+            case "experience-distant-viewer" -> {
+                for (int x = 11; x <= 12; x++) {
+                    for (int z = -1; z <= 0; z++) server.overworld().getChunk(x, z);
+                }
+                command(server, "fill 184 80 -8 200 80 8 minecraft:glass");
+                command(server, "tp ViewerB 192 81 -4 0 0");
             }
             case "experience-dimension" -> command(server, "execute in minecraft:the_nether run tp Publisher 352 140 352 0 0");
             case "experience-near" -> {

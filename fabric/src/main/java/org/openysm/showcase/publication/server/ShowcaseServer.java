@@ -15,10 +15,14 @@ import net.fabricmc.fabric.api.networking.v1.PlayerLookup;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.permissions.Permissions;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.storage.LevelResource;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -82,16 +86,10 @@ public final class ShowcaseServer {
             ShowcaseServer state = SERVERS.get(server);
             if (state != null) state.disconnect(handler);
         });
-        EntityTrackingEvents.START_TRACKING.register((entity, viewer) -> {
-            if (entity instanceof ServerPlayer target) {
-                ShowcaseServer state = SERVERS.get(viewer.level().getServer());
-                if (state != null) state.tracking(target, viewer, true);
-            }
-        });
         EntityTrackingEvents.STOP_TRACKING.register((entity, viewer) -> {
             if (entity instanceof ServerPlayer target) {
                 ShowcaseServer state = SERVERS.get(viewer.level().getServer());
-                if (state != null) state.tracking(target, viewer, false);
+                if (state != null) state.stopTracking(target, viewer);
             }
         });
         ServerTickEvents.END_SERVER_TICK.register(server -> {
@@ -483,16 +481,32 @@ public final class ShowcaseServer {
                 peer.action, peer.actionStart, peer.actionEnd, delta));
     }
 
-    private void tracking(ServerPlayer target, ServerPlayer viewer, boolean starting) {
+    /** Called only while vanilla builds the bundle for an actual entity tracking pair. */
+    public static @Nullable Packet<? super ClientGamePacketListener> pairingAppearance(Entity entity, ServerPlayer viewer) {
+        if (!(entity instanceof ServerPlayer target) || target == viewer || target.level() != viewer.level()) return null;
+        ShowcaseServer state = SERVERS.get(viewer.level().getServer());
+        if (state == null || !state.available() || !canSend(viewer)) return null;
+        Peer owner = state.pairingPeer(target);
+        if (owner == null || state.pairingPeer(viewer) == null) return null;
+        return ServerPlayNetworking.createClientboundPacket(new ToClient(state.appearance(owner, owner.intent, target)));
+    }
+
+    private Peer pairingPeer(ServerPlayer player) {
+        Peer peer = peers.get(player.getUUID());
+        if (peer == null || peer.connection != player.connection || player.isRemoved() || !accepting(player)) return null;
+        ServerPlayer current = peer.player();
+        // Vanilla adds the replacement to the tracker before connection.player is assigned.
+        if (current != player && !(current.isRemoved() && current.getUUID().equals(peer.id)
+                && current.getId() == player.getId())) return null;
+        return peer;
+    }
+
+    private void stopTracking(ServerPlayer target, ServerPlayer viewer) {
         Peer owner = peers.get(target.getUUID());
         Peer watcher = peers.get(viewer.getUUID());
         if (owner == null || watcher == null || owner.connection != target.connection || watcher.connection != viewer.connection) return;
-        if (!starting) {
-            send(watcher, new Gone(owner.id, owner.revision));
-            transfers.cancelTrackingPair(watcher, owner.id);
-        } else if (available() && owner.player() == target && watcher.player() == viewer && target.level() == viewer.level()) {
-            send(watcher, appearance(owner));
-        }
+        send(watcher, new Gone(owner.id, owner.revision));
+        transfers.cancelTrackingPair(watcher, owner.id);
     }
 
     private void disconnect(ServerGamePacketListenerImpl handler) {
@@ -724,10 +738,14 @@ public final class ShowcaseServer {
     }
 
     private Appearance appearance(Peer peer, long intent) {
+        return appearance(peer, intent, peer.player());
+    }
+
+    private Appearance appearance(Peer peer, long intent, ServerPlayer player) {
         var descriptor = peer.content == null ? null : peer.content.descriptor;
         String model = peer.kind == Kind.DEFAULT ? defaults.model : peer.model;
         String texture = peer.kind == Kind.DEFAULT ? defaults.texture : peer.texture;
-        boolean actionExpired = peer.actionEnd > 0 && peer.actionEnd <= peer.player().level().getLevelData().getGameTime();
+        boolean actionExpired = peer.actionEnd > 0 && peer.actionEnd <= player.level().getLevelData().getGameTime();
         return new Appearance(peer.id, peer.revision, intent, peer.mode, peer.kind, model, texture,
                 descriptor == null ? "" : descriptor.sha256(), descriptor == null ? 0 : descriptor.packedBytes(),
                 descriptor == null ? 0 : descriptor.unpackedBytes(), actionExpired ? "" : peer.action,

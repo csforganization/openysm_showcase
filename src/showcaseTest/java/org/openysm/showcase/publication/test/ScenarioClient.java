@@ -122,7 +122,8 @@ public final class ScenarioClient implements ClientModInitializer {
             playerInstances++;
         }
         String action = Signals.read("action-" + role);
-        if (!action.isEmpty() && !action.equals(lastAction)) {
+        if (!action.isEmpty() && !action.equals(lastAction)
+                && (!action.startsWith("experience-respawn ") || canRespawn(client.gui.screen()))) {
             apply(action.split(" "));
             lastAction = action;
             Signals.write("applied-" + role, action);
@@ -191,6 +192,8 @@ public final class ScenarioClient implements ClientModInitializer {
                         && !ClientModelManager.isDirectoryModelDeferred(MODEL_PATH)
                         && !ClientModelManager.isModelPending(MODEL_PATH)).append('\n')
                 .append("selfAtLocalCard=").append(selfCapability != null && MODEL.equals(selfCapability.getModelId())).append('\n')
+                .append("selfModel=").append(selfCapability != null && selfCapability.isModelReady()
+                        ? ClientModelCatalog.displayPath(selfCapability.getModelId()) : "").append('\n')
                 .append("favoriteLocalCard=").append(ClientModelCatalog.isFavorite(MODEL, false, favorites::containsModel)).append('\n')
                 .append("favoriteDirectoryCard=").append(ClientModelCatalog.isFavorite(MODEL_PATH, true, favorites::containsModel)).append('\n')
                 .append("syntheticLocalFolder=").append(syntheticLocalFolder).append('\n')
@@ -293,6 +296,19 @@ public final class ScenarioClient implements ClientModInitializer {
         appendAppearance(state, "viewerA", viewerA);
         appendAppearance(state, "viewerB", viewerB);
         if (experience) {
+            var draw = WireTap.world;
+            state.append("publisherEntityInView=").append(publisherInLevel != null && !publisherInLevel.isRemoved()).append('\n');
+            if (draw != null) {
+                state.append("worldDrawCurrent=").append(draw.entity() == publisherInLevel && draw.viewer() == client.player).append('\n')
+                        .append("worldDrawInstance=").append(draw.instance()).append('\n')
+                        .append("worldDrawCount=").append(draw.submissions()).append('\n')
+                        .append("worldDrawModel=").append(draw.model()).append('\n')
+                        .append("worldDrawTexture=").append(draw.texture()).append('\n')
+                        .append("worldDrawFirstModel=").append(draw.firstModel()).append('\n')
+                        .append("worldDrawMismatches=").append(draw.mismatches()).append('\n')
+                        .append("worldDrawTextureMatches=").append(draw.textureMatches()).append('\n')
+                        .append("worldDrawDying=").append(draw.dying()).append('\n');
+            }
             appendExperience(state, selfCapability, publisher, publisherCapability);
             appendInspection(state, screen, acceptedManager);
         }
@@ -339,7 +355,13 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("playerInstances=").append(playerInstances).append('\n')
                 .append("publisherDrawnTexture=").append(publisher != null && publisher.hasTransientModel()
                         && publisher.isModelReady() ? publisher.getCurrentTextureName() : "").append('\n')
-                .append("deathScreen=").append(screen instanceof DeathScreen).append('\n');
+                .append("deathScreen=").append(screen instanceof DeathScreen).append('\n')
+                .append("canRespawn=").append(canRespawn(screen)).append('\n');
+    }
+
+    private static boolean canRespawn(Screen screen) {
+        return screen instanceof DeathScreen && modelWidget(screen, "deathScreen.respawn")
+                .map(widget -> widget.visible && widget.active).orElse(false);
     }
 
     private static Object acceptedInspection() {
@@ -589,6 +611,7 @@ public final class ScenarioClient implements ClientModInitializer {
             }
             case "experience-textures" -> click(Minecraft.getInstance().gui.screen(), "gui.openysm_showcase.model.texture");
             case "experience-texture" -> chooseTexture((ModernPlayerTextureScreen) Minecraft.getInstance().gui.screen(), input[1]);
+            case "expect-world-look" -> WireTap.expectWorldLook("showcase:" + input[1], input[2]);
             case "experience-respawn" -> click(Minecraft.getInstance().gui.screen(), "deathScreen.respawn");
             case "experience-rejoin" -> {
                 var client = Minecraft.getInstance();

@@ -1,6 +1,7 @@
 package org.openysm.showcase.publication.client;
 
 import org.openysm.showcase.capability.PlayerCapability;
+import org.openysm.showcase.capability.fabric.client.PlayerCapabilityClientStore;
 import org.openysm.showcase.client.ClientModelCatalog;
 import org.openysm.showcase.client.ClientModelManager;
 import org.openysm.showcase.client.ClientOnlySelection;
@@ -38,7 +39,7 @@ import java.util.regex.Pattern;
 /** Binds validated showcase assemblies without inserting them into the user model catalog. */
 @Environment(EnvType.CLIENT)
 public final class ShowcaseModels {
-    private static final Map<Player, LookProtocol.Appearance> APPLIED = new WeakHashMap<>();
+    private static final Map<PlayerCapability, LookProtocol.Appearance> APPLIED = new WeakHashMap<>();
     private static final Pattern SCALAR_NAME = Pattern.compile("[a-z_][a-z0-9_]{0,31}");
 
     private ShowcaseModels() {}
@@ -115,8 +116,8 @@ public final class ShowcaseModels {
 
     public static void clearRemote(Player player) {
         if (player == null || player == Minecraft.getInstance().player) return;
-        APPLIED.remove(player);
-        PlayerCapability.get(player).ifPresent(cap -> {
+        PlayerCapabilityClientStore.existing(player).ifPresent(cap -> {
+            APPLIED.remove(cap);
             cap.awaitAsyncResult();
             cap.setShowcaseValues(Map.of());
             if (cap.hasTransientModel()) cap.resetModel();
@@ -134,7 +135,7 @@ public final class ShowcaseModels {
         if (look.kind() == LookProtocol.Kind.VANILLA || look.kind() == LookProtocol.Kind.FORCED_VANILLA) return false;
         if (look.kind() != LookProtocol.Kind.CUSTOM && !ClientModelCatalog.isDirectoryKey(look.model())) return false;
         if (look.kind() == LookProtocol.Kind.CUSTOM) ShowcaseClient.observe(player);
-        ModelAssembly assembly = look.kind() == LookProtocol.Kind.CUSTOM ? ShowcaseClient.remoteAssembly(player.getUUID()) : null;
+        ModelAssembly assembly = look.kind() == LookProtocol.Kind.CUSTOM ? ShowcaseClient.remoteAssembly(player) : null;
         boolean ready = look.kind() == LookProtocol.Kind.CUSTOM
                 ? assembly != null : !ClientModelManager.requestDirectoryModel(look.model());
         var policy = ShowcaseClient.policy();
@@ -145,7 +146,7 @@ public final class ShowcaseModels {
         PlayerCapability cap = PlayerCapability.get(player).orElse(null);
         if (cap == null) return false;
         long clock = player.level().getLevelData().getGameTime();
-        LookProtocol.Appearance previous = APPLIED.get(player);
+        LookProtocol.Appearance previous = APPLIED.get(cap);
         boolean modelChanged = assembly != null
                 ? cap.getModelAssembly() != assembly || !cap.hasTransientModel()
                 : !model.equals(cap.getModelId()) || cap.hasTransientModel() || !cap.isModelInitialized();
@@ -165,10 +166,10 @@ public final class ShowcaseModels {
             boolean actionChanged = modelChanged || previous == null || look.actionStart() != previous.actionStart()
                     || !look.action().equals(previous.action());
             if (actionChanged) applyAction(cap, look.action(), Math.max(0, clock - look.actionStart()), look.actionEnd(), clock);
-            APPLIED.put(player, look);
+            APPLIED.put(cap, look);
         } else if (!ready && previous != null) {
             cap.setShowcaseValues(Map.of());
-            APPLIED.remove(player);
+            APPLIED.remove(cap);
         }
         if (actionExpired) cap.clearModelSwitch();
         return true;
@@ -179,7 +180,7 @@ public final class ShowcaseModels {
             if (player == Minecraft.getInstance().player) {
                 if (!cap.isModelReady()) return;
             } else {
-                var applied = APPLIED.get(player);
+                var applied = APPLIED.get(cap);
                 if (applied == null || applied.revision() != look.revision()) return;
                 if (look.kind() == LookProtocol.Kind.CUSTOM && !cap.hasTransientModel()) return;
             }
@@ -189,11 +190,11 @@ public final class ShowcaseModels {
 
     static void applyFormAction(Player player, LookProtocol.Appearance look, LookProtocol.FormInput action) {
         PlayerCapability.get(player).ifPresent(cap -> {
-            LookProtocol.Appearance applied = APPLIED.get(player);
+            LookProtocol.Appearance applied = APPLIED.get(cap);
             if (applied == null || applied.revision() != look.revision() || !cap.isModelReady()) return;
             ModelAssembly assembly = cap.getModelAssembly();
             if (look.kind() == LookProtocol.Kind.CUSTOM) {
-                if (!cap.hasTransientModel() || assembly != ShowcaseClient.remoteAssembly(player.getUUID())) return;
+                if (!cap.hasTransientModel() || assembly != ShowcaseClient.remoteAssembly(player)) return;
             } else if (look.kind() != LookProtocol.Kind.DIRECTORY || cap.hasTransientModel()
                     || !look.model().equals(cap.getModelId())) {
                 return;

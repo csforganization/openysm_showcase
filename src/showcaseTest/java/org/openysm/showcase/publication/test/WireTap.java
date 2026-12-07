@@ -2,6 +2,8 @@ package org.openysm.showcase.publication.test;
 
 import org.openysm.showcase.publication.LookProtocol;
 import java.util.UUID;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.entity.player.Player;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -30,6 +32,34 @@ public final class WireTap {
     static final AtomicInteger CUSTOM_SOUNDS = new AtomicInteger();
     static volatile AnimationObservation animation;
     static volatile MotionObservation motion;
+    static WorldObservation world;
+    private static String expectedWorldModel = "";
+    private static String expectedWorldTexture = "";
+
+    static void expectWorldLook(String model, String texture) {
+        expectedWorldModel = model;
+        expectedWorldTexture = texture;
+    }
+
+    record WorldObservation(Player entity, Player viewer, int instance, long submissions, String model, String texture,
+                            String firstModel, int mismatches, boolean dying, boolean textureMatches) {}
+
+    public static long worldBodySubmissions() {
+        return world == null ? 0 : world.submissions();
+    }
+
+    public static void observeWorldBody(Player player, String model, String texture, boolean textureMatches) {
+        if (!isPublisher(player.getUUID())) return;
+        Player viewer = Minecraft.getInstance().player;
+        WorldObservation last = world;
+        boolean replaced = last == null || last.entity() != player || last.viewer() != viewer;
+        boolean wrong = !expectedWorldModel.isEmpty() && (!model.equals(expectedWorldModel)
+                || !texture.equals(expectedWorldTexture) || !textureMatches);
+        int mismatches = (last == null ? 0 : last.mismatches()) + (wrong ? 1 : 0);
+        world = new WorldObservation(player, viewer, last == null ? 1 : last.instance() + (replaced ? 1 : 0),
+                last == null ? 1 : last.submissions() + 1, model, texture, replaced ? model : last.firstModel(),
+                mismatches, player.isDeadOrDying(), textureMatches);
+    }
     record MotionObservation(String lastAction, int graph) {}
 
     public static void observeMotion(String action, int graph) {
@@ -124,6 +154,12 @@ public final class WireTap {
             case LookProtocol.PullFailed failed -> {
                 failure = failed;
                 trace("receive terminal %d (%s)".formatted(failed.id(), failed.status()));
+            }
+            case LookProtocol.Appearance look -> {
+                if (isPublisher(look.player())) trace("receive appearance %s at revision %d".formatted(look.kind(), look.revision()));
+            }
+            case LookProtocol.Gone gone -> {
+                if (isPublisher(gone.player())) trace("receive gone at revision %d".formatted(gone.revision()));
             }
             case LookProtocol.UploadResult result -> upload = result;
             default -> { }
