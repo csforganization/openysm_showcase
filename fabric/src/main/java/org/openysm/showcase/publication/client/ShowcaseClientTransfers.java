@@ -18,8 +18,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
@@ -72,7 +74,7 @@ final class ShowcaseClientTransfers {
     private record Outcome<T>(T value, Throwable failure) {}
 
     private final ThreadPoolExecutor uploadWorker = lane("OpenYSM showcase upload", 1, 1);
-    private final ThreadPoolExecutor pullWorkers = lane("OpenYSM showcase pull", 1, MAX_PULLS);
+    private final ThreadPoolExecutor pullWorkers = lane("OpenYSM showcase pull", 1, MAX_PULLS + 1);
     private final List<PullTransfer> pulls = new ArrayList<>(MAX_PULLS);
     private final Map<String, Loaded> assemblies = new HashMap<>();
     private final Map<String, Long> cooldowns = new HashMap<>();
@@ -83,6 +85,15 @@ final class ShowcaseClientTransfers {
     private boolean reportedPullFailure;
     private volatile EncryptedLookCache encryptedCache;
     private long nextCachePrune;
+    private static final int MAX_OBSERVED_OWNERS = 4096;
+    private final LinkedHashMap<CacheOwner, CachedLook> pendingOwners = new LinkedHashMap<>();
+    private final Map<CacheOwner, CachedLook> rememberedOwners = new HashMap<>();
+    private OwnersWrite ownersWrite;
+    private long nextOwnersWrite;
+
+    private record CacheOwner(String scope, UUID player) {}
+    private record CachedLook(String hash, long loadedAt) {}
+    private record OwnersWrite(Map<CacheOwner, CachedLook> changes, Job<Set<UUID>> job) {}
 
     private static ThreadPoolExecutor lane(String name, int threads, int capacity) {
         ThreadPoolExecutor pool = new ThreadPoolExecutor(threads, threads, 20, TimeUnit.SECONDS,
@@ -374,7 +385,7 @@ final class ShowcaseClientTransfers {
         return loaded != null && assembly(appearance) != null ? loaded.tick : -1;
     }
 
-    void updatePulls(Connection connection, Map<String, Wanted> wanted, boolean start) {
+    void updatePulls(Connection connection, Map<String, Wanted> wanted, Map<UUID, Wanted> consumers, boolean start) {
         long now = connection.tickNow();
         for (var iterator = assemblies.entrySet().iterator(); iterator.hasNext();) {
             var entry = iterator.next();
@@ -399,7 +410,10 @@ final class ShowcaseClientTransfers {
             }
             if (start) progress(pull);
         }
-        if (!start || wanted.isEmpty() || connection.tickNow() < nextPullAttempt
+        if (!start) return;
+        noteCacheOwners(connection, consumers);
+        flushCacheOwners(now);
+        if (wanted.isEmpty() || connection.tickNow() < nextPullAttempt
                 || pulls.size() >= Math.min(MAX_PULLS, connection.limits().pullsPerClient())) return;
         cooldowns.values().removeIf(until -> until <= connection.tickNow());
         int room = Math.min(MAX_PULLS, connection.limits().pullsPerClient()) - pulls.size();
@@ -688,7 +702,57 @@ final class ShowcaseClientTransfers {
 
     void retry(String hash) { cooldowns.remove(hash); }
 
+    private void noteCacheOwners(Connection connection, Map<UUID, Wanted> consumers) {
+        String scope = connection.scope();
+        if (scope == null) return;
+        for (Wanted wanted : consumers.values()) {
+            Loaded loaded = assemblies.get(wanted.hash());
+            if (loaded == null || !sameContent(loaded.wanted, wanted) || !connection.valid(wanted)) continue;
+            var owner = new CacheOwner(scope, wanted.owner());
+            var look = new CachedLook(wanted.hash(), loaded.tick);
+            CachedLook previous = pendingOwners.getOrDefault(owner, rememberedOwners.get(owner));
+            if (!look.equals(previous) && (pendingOwners.size() < MAX_OBSERVED_OWNERS || pendingOwners.containsKey(owner))) {
+                pendingOwners.put(owner, look);
+            }
+        }
+    }
+
+    private void flushCacheOwners(long tick) {
+        if (ownersWrite != null) {
+            Outcome<Set<UUID>> outcome = ownersWrite.job().outcome;
+            if (outcome == null) return;
+            if (outcome.failure() != null) {
+                LOGGER.debug("Could not update showcase cache ownership", outcome.failure());
+                nextOwnersWrite = tick + ERROR_TICKS;
+            } else {
+                if (rememberedOwners.size() >= MAX_OBSERVED_OWNERS) rememberedOwners.clear();
+                for (var change : ownersWrite.changes().entrySet()) {
+                    CacheOwner owner = change.getKey();
+                    CachedLook look = change.getValue();
+                    pendingOwners.remove(owner, look);
+                    if (outcome.value().contains(owner.player())) rememberedOwners.put(owner, look);
+                    else nextOwnersWrite = tick + ERROR_TICKS;
+                }
+            }
+            ownersWrite = null;
+        }
+        // Let all previously scheduled consumers finish so their shared body is registered together.
+        if (pendingOwners.isEmpty() || pulls.stream().anyMatch(pull -> !pull.cancelled || pull.job != null || pull.receiver != null)
+                || tick < nextOwnersWrite) return;
+        String scope = pendingOwners.firstEntry().getKey().scope();
+        var changes = new HashMap<CacheOwner, CachedLook>();
+        var hashes = new HashMap<UUID, String>();
+        pendingOwners.forEach((owner, look) -> {
+            if (!owner.scope().equals(scope)) return;
+            changes.put(owner, look);
+            hashes.put(owner.player(), look.hash());
+        });
+        ownersWrite = new OwnersWrite(changes, job(pullWorkers,
+                () -> cache().rememberPlayers(scope, LookPackage.VERSION, hashes)));
+    }
+
     void pruneCache(long tick) {
+        flushCacheOwners(tick);
         var cache = encryptedCache;
         if (cache == null || tick < nextCachePrune || !pulls.isEmpty()) return;
         nextCachePrune = tick + 20L * 60 * 30;

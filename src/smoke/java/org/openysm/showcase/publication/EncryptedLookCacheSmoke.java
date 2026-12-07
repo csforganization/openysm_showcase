@@ -15,7 +15,9 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.UUID;
 
 public final class EncryptedLookCacheSmoke {
     private static final String SCOPE = "server/a.example:25565";
@@ -39,6 +41,7 @@ public final class EncryptedLookCacheSmoke {
             corrupt(work.resolve("corruption"));
             capacity(work.resolve("capacity"));
             overlappingLeases(work.resolve("leases"));
+            playerOwnership(work.resolve("player-ownership"));
             System.out.println("EncryptedLookCacheSmoke passed");
         } finally {
             List<Path> paths;
@@ -50,6 +53,51 @@ public final class EncryptedLookCacheSmoke {
                 Files.delete(path);
             }
         }
+    }
+
+    private static void playerOwnership(Path work) throws Exception {
+        Path data = work.resolve("data");
+        Path key = work.resolve("private/cache.key");
+        String anotherScope = "server/b.example:25565";
+        UUID first = new UUID(0, 1), second = new UUID(0, 2);
+        byte[] original = {1, 2, 3}, replacement = {4, 5, 6}, legacy = {7, 8, 9};
+        String a = hash(original), b = hash(replacement);
+        var cache = new EncryptedLookCache(data, key, CAP, 10, TTL);
+        put(cache, SCOPE, FORMAT, original);
+        put(cache, SCOPE, FORMAT, replacement);
+        put(cache, SCOPE, FORMAT, legacy);
+        put(cache, anotherScope, FORMAT, original);
+        cache.rememberPlayers(SCOPE, FORMAT, Map.of(first, a, second, a));
+        cache.rememberPlayers(anotherScope, FORMAT, Map.of(first, a));
+        cache.rememberPlayers(SCOPE, FORMAT, Map.of(first, b));
+        hit(cache, SCOPE, FORMAT, original);
+        cache = new EncryptedLookCache(data, key, CAP, 10, TTL);
+        cache.rememberPlayers(SCOPE, FORMAT, Map.of(second, "0".repeat(64)));
+        try (var inUse = cache.open(SCOPE, FORMAT, a, original.length)) {
+            require(inUse != null, "An absent replacement retired the previous cache entry");
+            cache.rememberPlayers(SCOPE, FORMAT, Map.of(second, b));
+            hit(cache, SCOPE, FORMAT, original);
+        }
+        cache = new EncryptedLookCache(data, key, CAP, 10, TTL);
+        require(cache.open(SCOPE, FORMAT, a, original.length) == null, "Unshared retired entry survived restart");
+        hit(cache, anotherScope, FORMAT, original);
+        hit(cache, SCOPE, FORMAT, replacement);
+        hit(cache, SCOPE, FORMAT, legacy);
+        // A dev.10 body can be learned from its first verified use.
+        cache.rememberPlayers(SCOPE, FORMAT, Map.of(first, hash(legacy)));
+        cache.rememberPlayers(SCOPE, FORMAT, Map.of(second, hash(legacy)));
+        require(cache.open(SCOPE, FORMAT, b, replacement.length) == null, "No longer referenced body was retained");
+        hit(cache, SCOPE, FORMAT, legacy);
+        put(cache, SCOPE, FORMAT, original);
+        cache = new EncryptedLookCache(data, key, CAP, 10, TTL);
+        hit(cache, SCOPE, FORMAT, original);
+        Path index = data.resolve("player-cache.index");
+        byte[] damaged = Files.readAllBytes(index);
+        damaged[damaged.length / 2] ^= 1;
+        Files.write(index, damaged);
+        cache = new EncryptedLookCache(data, key, CAP, 10, TTL);
+        cache.rememberPlayers(SCOPE, FORMAT, Map.of(first, a));
+        hit(cache, SCOPE, FORMAT, legacy);
     }
 
     private static byte[] roundTripContent() {

@@ -103,6 +103,11 @@ public final class ShowcaseGameTest {
                 command(server, "execute in minecraft:overworld run tp ViewerB " + LOCATIONS.get("ViewerB"));
                 requireViewerDimensions(server, Level.OVERWORLD);
             }
+            case "cache-positions" -> {
+                command(server, "tp Publisher -1.2 81 0 180 0");
+                command(server, "tp ViewerA 0 81 -5 0 0");
+                command(server, "tp ViewerB 1.2 81 0 180 0");
+            }
             case "stress-stage" -> {
                 apply(server, "stage");
                 for (int i = 0; i < STRESS_PUBLISHERS.size(); i++) {

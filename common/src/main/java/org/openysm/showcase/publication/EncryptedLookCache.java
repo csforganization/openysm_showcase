@@ -1,5 +1,8 @@
 package org.openysm.showcase.publication;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import javax.crypto.spec.SecretKeySpec;
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -31,6 +34,8 @@ import java.util.HexFormat;
 import java.util.Map;
 import java.util.Objects;
 import java.util.PriorityQueue;
+import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 import static org.openysm.showcase.publication.EncryptedLookCacheRecords.KEY_BYTES;
@@ -43,6 +48,7 @@ import static org.openysm.showcase.publication.EncryptedLookCacheRecords.RECORD_
  * The key and cache directories belong to this local instance.
  */
 public final class EncryptedLookCache {
+    private static final Logger LOGGER = LoggerFactory.getLogger(EncryptedLookCache.class);
     private static final HexFormat HEX = HexFormat.of();
     private static final Pattern ENTRY_NAME = Pattern.compile("elc-([0-9a-f]{64})\\.bin");
     private static final Pattern PART_NAME = Pattern.compile("elc-([0-9a-f]{64})-[0-9a-f]{32}\\.part");
@@ -57,6 +63,7 @@ public final class EncryptedLookCache {
     private final Map<String, Pending> pending = new HashMap<>();
     private final Map<String, ReadLease> readers = new HashMap<>();
     private long pendingBytes;
+    private LookCacheOwners ownership;
 
     public EncryptedLookCache(Path dataDir, Path keyFile, long maxBytes, int maxEntries, Duration ttl)
             throws IOException {
@@ -169,6 +176,48 @@ public final class EncryptedLookCache {
         deleteRegular(entryPath(name));
     }
 
+    /** Records the latest verified cached body for each player in this server scope. */
+    public Set<UUID> rememberPlayers(String scope, int version, Map<UUID, String> verified) throws IOException {
+        var entries = new HashMap<String, String>();
+        var players = new HashMap<String, UUID>();
+        var checked = new HashMap<String, Boolean>();
+        Instant now = Instant.now();
+        for (var look : verified.entrySet()) {
+            String entry = identity(scope, version, look.getValue()).name();
+            if (!checked.containsKey(entry)) checked.put(entry, inspectEntry(entryPath(entry), entry, now) != null);
+            if (!checked.get(entry)) continue;
+            UUID player = look.getKey();
+            byte[] playerId = ByteBuffer.allocate(16).putLong(player.getMostSignificantBits())
+                    .putLong(player.getLeastSignificantBits()).array();
+            String owner = HEX.formatHex(scopedDigest(scope, version).digest(playerId));
+            entries.put(owner, entry);
+            players.put(owner, player);
+        }
+        LookCacheOwners index = ownership();
+        index.replace(entries);
+        removeRetired(index);
+        var remembered = new HashSet<UUID>();
+        entries.forEach((owner, entry) -> {
+            if (index.owns(owner, entry)) remembered.add(players.get(owner));
+        });
+        return remembered;
+    }
+
+    private LookCacheOwners ownership() throws IOException {
+        if (ownership == null) ownership = new LookCacheOwners(dataDir.resolve(LookCacheOwners.NAME));
+        return ownership;
+    }
+
+    private void removeRetired(LookCacheOwners index) throws IOException {
+        var removed = new HashSet<String>();
+        for (String entry : index.retirements()) {
+            if (readers.containsKey(entry) || pending.containsKey(entry)) continue;
+            deleteRegular(entryPath(entry));
+            removed.add(entry);
+        }
+        index.finishRetirements(removed);
+    }
+
     private void requireNoReaders(String name) throws IOException {
         if (readers.containsKey(name)) throw new IOException("Cache entry has an open reader");
     }
@@ -211,6 +260,26 @@ public final class EncryptedLookCache {
     /** Removes expired entries and inactive partials and enforces both capacity limits using LRU. */
     public void prune() throws IOException {
         pruneFor(0, 0, null);
+        try {
+            pruneOwnership();
+        } catch (IOException failure) {
+            // The owner index is derived data; a failure here cannot block reading or downloading a body.
+            LOGGER.debug("Could not prune showcase cache ownership", failure);
+        }
+    }
+
+    private void pruneOwnership() throws IOException {
+        if (ownership == null && !Files.isRegularFile(dataDir.resolve(LookCacheOwners.NAME), NOFOLLOW)) return;
+        LookCacheOwners index = ownership();
+        removeRetired(index);
+        var present = new HashSet<String>();
+        try (var paths = Files.newDirectoryStream(dataDir, "elc-*.bin")) {
+            for (Path path : paths) {
+                var match = ENTRY_NAME.matcher(path.getFileName().toString());
+                if (match.matches() && regularSize(path) >= 0) present.add(match.group(1));
+            }
+        }
+        index.forgetMissing(present);
     }
 
     private void pruneFor(long reserveBytes, int reserveEntries, String keep) throws IOException {
@@ -329,6 +398,11 @@ public final class EncryptedLookCache {
         } catch (IllegalArgumentException e) {
             throw new IOException("Invalid cache SHA-256", e);
         }
+        byte[] binding = scopedDigest(scope, version).digest(expected);
+        return new Identity(HEX.formatHex(binding), binding, expected);
+    }
+
+    private static MessageDigest scopedDigest(String scope, int version) {
         MessageDigest identity = EncryptedLookCacheRecords.sha256();
         identity.update(ByteBuffer.allocate(2 * Integer.BYTES).putInt(version).putInt(scope.length()).array());
         // Hash exact UTF-16 code units without replacement or normalization of the caller's scope.
@@ -337,8 +411,7 @@ public final class EncryptedLookCache {
             identity.update((byte) (unit >>> 8));
             identity.update((byte) unit);
         }
-        byte[] binding = identity.digest(expected);
-        return new Identity(HEX.formatHex(binding), binding, expected);
+        return identity;
     }
 
     private SecretKeySpec loadKey(Path path) throws IOException {
@@ -522,6 +595,8 @@ public final class EncryptedLookCache {
             if (expired(records.createdAt, Instant.now())) {
                 throw new IOException("Received look expired before commit");
             }
+            // An earlier retired copy must never authorize deletion of this new verified file.
+            if (ownership != null) ownership.finishRetirements(Set.of(id.name()));
             Files.move(path, entryPath(id.name()), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             release();
         }

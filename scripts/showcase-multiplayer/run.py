@@ -27,7 +27,7 @@ API = "0.161.1+26.2"
 GAMETEST = "4.0.23+4a7fa0819e"
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.10+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.11+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -306,6 +306,7 @@ def main():
     mode.add_argument("--restart-policy", action="store_true",
                       help="Verify limits persistence, temporary body cleanup and client restoration across a server restart.")
     parser.add_argument("--action-source", type=Path, help="Use an exported MXC of the generated action fixture with --actions.")
+    parser.add_argument("--player-cache", action="store_true", help="Verify per-player disk cache replacement in the main scenario.")
     parser.add_argument("--picker-refresh", action="store_true", help="Exercise rescanning the model picker with --experience.")
     parser.add_argument("--model-motion", action="store_true", help="Check observed animation state for an isolated imported model.")
     parser.add_argument("--model-id", help="Authored ID when the chosen archive contains wrapped or grouped models.")
@@ -482,6 +483,9 @@ def run(args, work):
         else:
             for role in ("Publisher", "ViewerB"):
                 make_model(client_dirs[role], with_action=args.actions, sound=sound if role == "Publisher" else None)
+        if args.player_cache:
+            for role in ("Publisher", "ViewerB"):
+                make_model(client_dirs[role], name="showcase-shared", seed=1208)
         if args.actions:
             make_model(client_dirs["ViewerA"], name="settings-fixture", size=32, alternate_texture=True)
         if args.actions and not args.action_source:

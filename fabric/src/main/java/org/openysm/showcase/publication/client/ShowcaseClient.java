@@ -346,6 +346,7 @@ public final class ShowcaseClient {
         private final UUID self;
         private final Map<UUID, Ref> references = new HashMap<>();
         private final Map<String, ShowcaseClientTransfers.Wanted> wanted = new HashMap<>();
+        private final Map<UUID, ShowcaseClientTransfers.Wanted> cacheConsumers = new HashMap<>();
         private final Map<String, Float> pendingValues = new HashMap<>();
         private ClientLevel level;
         private Mode mode = Mode.LOCAL;
@@ -1037,6 +1038,7 @@ public final class ShowcaseClient {
             references.values().forEach(Session::detach);
             references.clear();
             wanted.clear();
+            cacheConsumers.clear();
             TRANSFERS.clearPulls(this);
         }
 
@@ -1107,6 +1109,7 @@ public final class ShowcaseClient {
 
         private void refreshWanted(boolean start) {
             wanted.clear();
+            cacheConsumers.clear();
             if (policy != null && level != null) {
                 Appearance visibleSelf = ShowcaseClient.appearance(self);
                 if (visibleSelf != null && !selfUsesSource) want(visibleSelf, -2, true, 0);
@@ -1121,13 +1124,17 @@ public final class ShowcaseClient {
                     if (recentlySeen || keepAssembly) want(ref.appearance, ref.distance, recentlySeen, 0);
                 }
             }
-            TRANSFERS.updatePulls(this, wanted, start);
+            TRANSFERS.updatePulls(this, wanted, cacheConsumers, start);
         }
 
         private void want(Appearance look, double distance, boolean canStart, long inspectionId) {
             if (look.sha256().isEmpty()) return;
             var next = new ShowcaseClientTransfers.Wanted(look.player(), look.revision(), look.sha256(),
                     look.packedBytes(), look.unpackedBytes(), distance, canStart, inspectionId);
+            if (inspectionId == 0 || references.get(look.player()) == null
+                    || references.get(look.player()).appearance.revision() <= look.revision()) {
+                cacheConsumers.merge(next.owner(), next, (a, b) -> b.revision() >= a.revision() ? b : a);
+            }
             var old = wanted.get(next.hash());
             if (old == null || next.canStart() && (!old.canStart() || distance < old.distance())) wanted.put(next.hash(), next);
         }

@@ -5,7 +5,7 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 ## 安装与试用
 
 1. 在 Minecraft 26.2 实例中安装 Fabric Loader 0.19.5 或更新的兼容版本，以及 Fabric API 0.161.1+26.2。客户端和专服安装同一版 Showcase。随包已提供 Architectury API、Forge Config API Port 和所需的 Cardinal Components 模块。
-2. 把 `openysm-showcase-fabric-1.2.0-dev.10+mc26.2.jar` 放进实例的 `mods`。更新时用新版替换原 JAR，保留原实例的 `config/`。旧 OpenYSM 或 Yes Steve Model 可保留在另一实例。若同一实例装了两个模组，Fabric 会在启动时报告冲突。
+2. 把 `openysm-showcase-fabric-1.2.0-dev.11+mc26.2.jar` 放进实例的 `mods`。更新时用新版替换原 JAR，保留原实例的 `config/`。旧 OpenYSM 或 Yes Steve Model 可保留在另一实例。若同一实例装了两个模组，Fabric 会在启动时报告冲突。
 3. 将 `.ysm`、`.mxc`、模型目录、ZIP 或 7z 复制到本实例的 `config/openysm_showcase/custom/`。归档可直接包含模型文件，也可用子目录包裹或组织多个模型。按 **Y → 刷新模型** 可以重新扫描本机文件和更新列表。专服的目录由服主使用 `/openysm_showcase model reload` 更新。
 4. 游戏里按 **Y → 外观模式** 选择原版、本地或公开。Android 也可从暂停菜单打开选模。首次进服从本地模式开始，恢复上次的本机模型和贴图。切到公开后，再选择自己的模型和贴图发布。重连同一服务器时恢复该账号上次选择的模式、模型和贴图，无需重新打包或上传。同一连接内死亡重生和跨维度也保留外观。按 **Y → 设置 → HUD** 或默认快捷键 **P**，可拖动、缩放、隐藏和保存 HUD 人偶。
 
@@ -19,7 +19,7 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 
 OP 从 **Y → 服务器管理** 选择在线玩家，查看当前对外可见的模型和贴图，拖动可旋转预览。仅本地外观保持私有，管理页显示其对外外观。本页的「限额」可启用默认关闭的玩家上传，或在 `config/openysm_showcase-server.toml` 的 `[showcase]` 设置 `AllowUploads = true`。单包默认限额为压缩后 8 MiB、解包后 32 MiB。服务端总出站限速读取 `[server_scheduler].BandwidthLimit`，每个世界的公开外观正文和暂存共用 256 MiB / 1,024 项限额。每位玩家同时只有一个公开外观。重复点击当前已公开的同一份本机模型会保留贴图和发布状态，选其他模型会替换当前外观。专服校验数据、权限和限额，并按内容去重。4 MiB 以内的上传可使用每世界 16 MiB 的共享暂存预算，直接校验收到的分块再落盘。大包和超出暂存预算的上传使用磁盘暂存。多人同时看同一模型时可共用分块读取。低带宽下缩小预读窗口，让不同模型也能轮流发出。超限或校验失败时，选模界面显示发布状态。
 
-服务端身份、暂存和已应用外观位于 `<world>/openysm_showcase/`，每位玩家只有一条已应用的公开外观。离线时停止对外发布，重连再按当前规则恢复。玩家主动切换到本地或原版及 OP 撤回时，服务端删除该玩家的恢复记录。旁观端缓存位于 `config/openysm_showcase/cache/showcase-client/`，缓存密钥位于 `config/openysm_showcase/showcase-cache.key`。旁观端收到有效发布引用后才可读取对应缓存。公开意味着旁观者能接触自己收到的渲染数据。 客户端在 `config/openysm_showcase/server-appearances/` 按账号、地址和世界身份保存偏好。同服恢复优先使用匹配的本机模型，源文件改变或缺失时读取服务端已确认的运行包。新版双方使用 `appearance_v5` 和运行包 v5。观察端读取时保留当前缓存，直到读取结束。安装时请同步更新发布者、观察者和专服。首次扫描会重建模型派生缓存。
+服务端身份、暂存和已应用外观位于 `<world>/openysm_showcase/`，每位玩家只有一条已应用的公开外观。离线时停止对外发布，重连再按当前规则恢复。玩家主动切换到本地或原版及 OP 撤回时，服务端删除该玩家的恢复记录。旁观端缓存位于 `config/openysm_showcase/cache/showcase-client/`，缓存密钥位于 `config/openysm_showcase/showcase-cache.key`。旁观端收到有效发布引用后才可读取对应缓存。已校验并可用的运行包按服务器和玩家登记在缓存目录的 `player-cache.index`。对方更换模型后，新包准备好才更新归属并回收无人引用的旧 `.bin`。共享包由仍在使用它的玩家保留。升级前的缓存会在命中时补记归属，其余旧条目按现有过期规则清理。公开意味着旁观者能接触自己收到的渲染数据。 客户端在 `config/openysm_showcase/server-appearances/` 按账号、地址和世界身份保存偏好。同服恢复优先使用匹配的本机模型，源文件改变或缺失时读取服务端已确认的运行包。新版双方使用 `appearance_v5` 和运行包 v5。观察端读取时保留当前缓存，直到读取结束。安装时请同步更新发布者、观察者和专服。首次扫描会重建模型派生缓存。
 
 本版支持 Yes Steve Model 3.0 快照中容器和模型版本均为 `0.1.2-unstable` 的完整 `.mxc`。支持的动画、MoLang、表单、贴图和附件可以本地播放，也可使用现有公开流程。兼容性按实测的格式和功能记录。公开贴图尺寸上限为 2,048 × 2,048，几何的逻辑 UV 图集可以更大。7z 支持普通单流压缩头、最多 16,384 项和 512 MiB 展开数据。 [MXC 验收](<docs/verification/mxc-import/README.md>) · [历史模型兼容验收](<docs/verification/model-compatibility/README.md>)
 

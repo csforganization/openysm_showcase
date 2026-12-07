@@ -661,6 +661,49 @@ def run_scenario(args, work, signals, watch, restart, marker, wait_for):
     blob, = body_files(size, digest)
     note(f"Two players published the same SHA-256 and shared one server body file ({digest}).")
 
+    if args.player_cache:
+        directory = work / "ViewerA/config/openysm_showcase/cache/showcase-client"
+        index = directory / "player-cache.index"
+
+        def owner_index():
+            if not index.is_file():
+                return ()
+            data = index.read_bytes()
+            return struct.unpack_from(">III", data) if len(data) >= 12 else ()
+
+        # Both owners reference the same decoded body, even though ViewerB never sent it a second time.
+        server("cache-positions shared")
+        await_state("both players own the single encrypted body on the viewer", lambda:
+                    get("ViewerA", "viewerBAssembly") == "true" and len(owner_index()) == 3
+                    and owner_index()[1] == 2)
+        old, = directory.glob("elc-*.bin")
+        require(number("ViewerA", "down") == 0, "The restarted observer downloaded a shared body")
+        server("away before-switch")
+        client(PUBLISHER, "select-shared second-model")
+        await_state("the server confirms the first player's new model", lambda:
+                    custom(PUBLISHER) and get(PUBLISHER, "publisherSha") != digest
+                    and get("ViewerA", "publisherSha") == get(PUBLISHER, "publisherSha"))
+        new_digest = get(PUBLISHER, "publisherSha")
+        quiescent()
+        require(old.is_file() and number("ViewerA", "down") == 0, "A model announcement retired the old cache")
+        server("cache-positions replacement")
+        await_state("first new model loads while the second player still owns the old one", lambda:
+                    displayed("ViewerA") and len(list(directory.glob("elc-*.bin"))) == 2)
+        quiescent()
+        require(old.is_file() and get("ViewerA", "viewerBSha") == digest, "A still-shared body was retired")
+        restart("ViewerA", suffix="-cache-owner-restarted")
+        await_state("the restarted observer reuses both entitled models", lambda:
+                    displayed("ViewerA") and get("ViewerA", "viewerBAssembly") == "true")
+        require(number("ViewerA", "down") == 0 and old.is_file(), "Restart lost a player's cache ownership")
+        client("ViewerB", "select-shared second-model")
+        await_state("the second player's replacement uses the already cached body", lambda:
+                    get("ViewerA", "viewerBSha") == new_digest and get("ViewerA", "viewerBAssembly") == "true"
+                    and not old.exists())
+        require(number("ViewerA", "down") == 0 and len(list(directory.glob("elc-*.bin"))) == 1,
+                "An existing shared replacement was pulled again or its old body survived")
+        note("The committed old cache survived a model announcement, sharing, and restart. The final owner changed models, their verified replacement hit the cache, and the old encrypted file was removed without a network pull.")
+        return
+
     client("ViewerA", f"pull {CANCEL_PULL_ID} {revision}")
     await_state("first window of a cancellable real transfer", lambda: number("ViewerA", "cancelParts") == 8)
     client("ViewerA", "cancel")

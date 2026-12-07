@@ -1,6 +1,6 @@
 # OpenYSM Showcase Fabric 26.2 multiplayer fixture
 
-Run from the repository root on Linux with JDK 25, Python 3.11+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.10+mc26.2.jar`.
+Run from the repository root on Linux with JDK 25, Python 3.11+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.11+mc26.2.jar`.
 
 ```sh
 # Verify dedicated Fabric GameTest, three real TCP clients, and fixture controls.
@@ -31,7 +31,7 @@ python3 -B scripts/showcase-multiplayer/run.py --local-model /absolute/path/mode
 # Compare the packaged codecs on authorized local source files and cached bodies.
 python3 -B scripts/showcase-multiplayer/compatibility.py \
   --custom /absolute/path/custom --cache /absolute/path/cache \
-  --candidate build/libs/openysm-showcase-fabric-1.2.0-dev.10+mc26.2.jar \
+  --candidate build/libs/openysm-showcase-fabric-1.2.0-dev.11+mc26.2.jar \
   --output /absolute/path/anonymous-corpus.json
 
 # Exercise a generated body larger than the server's per-upload RAM staging threshold.
@@ -40,6 +40,9 @@ python3 -B scripts/showcase-multiplayer/run.py --staged-upload
 # Exercise the real picker, death/respawn, retained >4 MiB appearance and OP previews.
 python3 -B scripts/showcase-multiplayer/run.py --experience
 python3 -B scripts/showcase-multiplayer/run.py --experience --picker-refresh --native
+
+# Verify per-player LOOK cache replacement, sharing, and a client restart.
+python3 -B scripts/showcase-multiplayer/run.py --player-cache --native --wan
 
 # Restart the same world normally and require the native library on all three clients.
 python3 -B scripts/showcase-multiplayer/run.py --restart-policy --native
