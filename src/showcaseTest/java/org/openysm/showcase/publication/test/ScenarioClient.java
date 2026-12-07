@@ -74,6 +74,7 @@ public final class ScenarioClient implements ClientModInitializer {
     private String pendingSourcePhase = "";
     private String firstPendingModel = "";
     private int stopAfterInspectionPull = -1;
+    private long inspectionProbeId;
     private String lastAction = "";
     private String lastState = "";
     private long managerProbeId;
@@ -149,6 +150,7 @@ public final class ScenarioClient implements ClientModInitializer {
         var acceptedManager = ShowcaseClient.manager();
         var failure = WireTap.failure;
         var upload = WireTap.upload;
+        var inspectionReply = WireTap.inspection;
         var screen = client.gui.screen();
         var favorites = StarModelsCapability.get(client.player).orElseThrow();
         String modelMenu = "closed";
@@ -226,14 +228,8 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("forwardConsumed=").append(forwardConsumed).append('\n')
                 .append("publisherBoundModel=").append(publisherCapability == null ? "" : publisherCapability.getModelId()).append('\n')
                 .append("operator=").append(policy.operator()).append('\n')
-                .append("uploads=").append(policy.limits().uploads()).append('\n')
                 .append("serverScope=").append(policy.serverScope()).append('\n')
                 .append("maxPacked=").append(policy.limits().maxPacked()).append('\n')
-                .append("maxUnpacked=").append(policy.limits().maxUnpacked()).append('\n')
-                .append("uploadsGlobal=").append(policy.limits().uploadsGlobal()).append('\n')
-                .append("uploadWindow=").append(policy.limits().uploadWindow()).append('\n')
-                .append("pullsPerClient=").append(policy.limits().pullsPerClient()).append('\n')
-                .append("pullsGlobal=").append(policy.limits().pullsGlobal()).append('\n')
                 .append("defaultModel=").append(policy.defaultModel()).append('\n')
                 .append("defaultTexture=").append(policy.defaultTexture()).append('\n')
                 .append("publicSelects=").append(WireTap.PUBLIC_SELECTS.get()).append('\n')
@@ -250,6 +246,13 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("managerAcceptedPage=").append(acceptedManager == null ? -1 : acceptedManager.page()).append('\n')
                 .append("rows=").append(manager == null ? "0" : manager.rows().size()).append('\n')
                 .append("managerStatus=").append(manager == null ? "" : manager.status()).append('\n')
+                .append("inspectionProbeId=").append(inspectionProbeId).append('\n')
+                .append("inspectionWireId=").append(inspectionReply == null ? 0 : inspectionReply.requestId()).append('\n')
+                .append("inspectionWireStatus=").append(inspectionReply == null ? "" : inspectionReply.status()).append('\n')
+                .append("inspectionWireLook=").append(inspectionReply != null && inspectionReply.look() != null).append('\n')
+                .append("roster=").append(acceptedManager == null ? "" : acceptedManager.rows().stream().map(row ->
+                        row.name() + ":" + row.online() + ":" + row.kind() + ":" + row.model())
+                        .collect(java.util.stream.Collectors.joining(","))).append('\n')
                 .append("managerCustomRevision=").append(manager == null ? 0 : manager.rows().stream()
                         .filter(row -> row.player().equals(PUBLISHER) && row.kind() == LookProtocol.Kind.CUSTOM)
                         .mapToLong(LookProtocol.Row::revision).findFirst().orElse(0)).append('\n')
@@ -295,6 +298,7 @@ public final class ScenarioClient implements ClientModInitializer {
         appendAppearance(state, "publisher", publisher);
         appendAppearance(state, "viewerA", viewerA);
         appendAppearance(state, "viewerB", viewerB);
+        appendInspection(state, screen);
         if (experience) {
             var draw = WireTap.world;
             state.append("publisherEntityInView=").append(publisherInLevel != null && !publisherInLevel.isRemoved()).append('\n');
@@ -310,7 +314,6 @@ public final class ScenarioClient implements ClientModInitializer {
                         .append("worldDrawDying=").append(draw.dying()).append('\n');
             }
             appendExperience(state, selfCapability, publisher, publisherCapability);
-            appendInspection(state, screen, acceptedManager);
         }
         if (stress) appendStress(state, client);
         String nextState = state.toString();
@@ -364,19 +367,9 @@ public final class ScenarioClient implements ClientModInitializer {
                 .map(widget -> widget.visible && widget.active).orElse(false);
     }
 
-    private static Object acceptedInspection() {
-        try {
-            return ShowcaseClient.class.getMethod("inspection").invoke(null);
-        } catch (NoSuchMethodException absentInBaseline) {
-            return null;
-        } catch (ReflectiveOperationException failure) {
-            throw new IllegalStateException(failure);
-        }
-    }
-
-    private static void appendInspection(StringBuilder state, Screen screen, LookProtocol.ManagerPage manager) {
-        Object inspection = acceptedInspection();
-        var look = inspection == null ? null : (LookProtocol.Appearance) WireTap.member(inspection, "look");
+    private static void appendInspection(StringBuilder state, Screen screen) {
+        var inspection = ShowcaseClient.inspection();
+        var look = inspection == null ? null : inspection.look();
         var preview = screen instanceof ShowcaseAdminScreen && look != null ? WireTap.preview : null;
         state.append("inspectionActive=").append(inspection != null).append('\n')
                 .append("inspectionOwner=").append(look == null ? "" : look.player()).append('\n')
@@ -385,10 +378,7 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("previewAvatar=").append(preview == null ? "" : preview.dummy()).append('\n')
                 .append("previewModel=").append(preview != null && preview.model()).append('\n')
                 .append("previewTexture=").append(preview == null ? "" : preview.texture()).append('\n')
-                .append("previewYaw=").append(preview == null ? 0 : preview.yaw()).append('\n')
-                .append("roster=").append(manager == null ? "" : manager.rows().stream().map(row ->
-                        row.name() + ":" + WireTap.member(row, "mode") + ":" + row.kind() + ":" + row.model())
-                        .collect(java.util.stream.Collectors.joining(","))).append('\n');
+                .append("previewYaw=").append(preview == null ? 0 : preview.yaw()).append('\n');
         appendAppearance(state, "inspection", look);
     }
 
@@ -519,8 +509,6 @@ public final class ScenarioClient implements ClientModInitializer {
             }
             case "select" -> ShowcaseClient.select(MODEL, input.length > 1 && "animated".equals(input[1]) ? "§aSurface" : TEXTURE);
             case "select-shared" -> ShowcaseClient.select(SHARED_MODEL, TEXTURE);
-            case "stress-limits" -> ShowcaseClient.changeLimits(0,
-                    new LookProtocol.Limits(true, 8 << 20, 32 << 20, 4, 2, 2, 16));
             case "select-imported" -> {
                 var imported = ClientModelManager.getModelContext(IMPORTED_MODEL).orElseThrow();
                 var textures = imported.getAnimationBundle().getTextures();
@@ -553,13 +541,24 @@ public final class ScenarioClient implements ClientModInitializer {
                     throw new IllegalStateException("YSM home did not open server management directly");
                 }
             }
+            case "admin-refresh" -> click(Minecraft.getInstance().gui.screen(), LOOK_MENU + "admin.refresh");
+            case "admin-revoke" -> click(Minecraft.getInstance().gui.screen(), LOOK_MENU + "admin.revoke_short");
+            case "admin-cap" -> click(Minecraft.getInstance().gui.screen(), LOOK_MENU + "limits.title");
+            case "save-cap-mb" -> {
+                var screen = Minecraft.getInstance().gui.screen();
+                var fields = screen.children().stream().filter(net.minecraft.client.gui.components.EditBox.class::isInstance)
+                        .map(net.minecraft.client.gui.components.EditBox.class::cast).toList();
+                if (fields.size() != 1) throw new IllegalStateException("Expected one upload size field");
+                fields.getFirst().setValue(input[1]);
+                click(screen, "gui.openysm_showcase.config.save");
+            }
             case "admin-close" -> ((ShowcaseAdminScreen) Minecraft.getInstance().gui.screen()).onClose();
             case "inspect-row", "inspect-cancel-on-pull" -> {
                 var screen = (ShowcaseAdminScreen) Minecraft.getInstance().gui.screen();
                 WireTap.preview = null;
                 if (input[0].equals("inspect-cancel-on-pull")) stopAfterInspectionPull = WireTap.INSPECTION_PULLS.get();
                 var row = screen.children().stream().filter(AbstractWidget.class::isInstance).map(AbstractWidget.class::cast)
-                        .filter(widget -> widget.getMessage().getString().equals(input[1])).findFirst().orElseThrow();
+                        .filter(widget -> widget.getMessage().getString().startsWith(input[1])).findFirst().orElseThrow();
                 click(screen, row);
             }
             case "inspect-rotate" -> {
@@ -618,11 +617,6 @@ public final class ScenarioClient implements ClientModInitializer {
                 reconnectTarget = java.util.Objects.requireNonNull(client.getCurrentServer());
                 client.disconnect(new TitleScreen(), false);
             }
-            case "experience-limits" -> {
-                var limits = ShowcaseClient.policy().limits();
-                ShowcaseClient.changeLimits(0, new LookProtocol.Limits(true, limits.maxPacked(), limits.maxUnpacked(),
-                        limits.uploadsGlobal(), 1, limits.pullsPerClient(), limits.pullsGlobal()));
-            }
             case "settings-disclaimer" -> HudFixture.acknowledgeDisclaimer(Minecraft.getInstance());
             case "settings-edit" -> HudFixture.editSettings(Minecraft.getInstance(), input[1]);
             case "settings-read" -> HudFixture.checkSettings(Minecraft.getInstance());
@@ -674,16 +668,14 @@ public final class ScenarioClient implements ClientModInitializer {
                 ShowcaseClient.abandonManagerRequest(managerProbeId);
             }
             case "clamped-page" -> managerProbeId = ShowcaseClient.manage(99);
-            case "enable", "disable" -> {
-                var limits = WireTap.policy.limits();
-                var requested = new LookProtocol.Limits(input[0].equals("enable"),
-                        limits.maxPacked(), limits.maxUnpacked(), limits.uploadsGlobal(), limits.uploadWindow(),
-                        limits.pullsPerClient(), limits.pullsGlobal());
-                if (input[1].equals("operator")) ShowcaseClient.changeLimits(0, requested);
-                else send(new LookProtocol.ChangeLimits(nextAdminRequest(), 0, requested));
+            case "set-cap-raw" -> send(new LookProtocol.ChangeLimits(nextAdminRequest(), 0,
+                    new LookProtocol.Limits(Integer.parseInt(input[1]))));
+            case "inspect-raw" -> {
+                inspectionProbeId = nextAdminRequest();
+                send(new LookProtocol.Inspect(inspectionProbeId, PUBLISHER, 0));
             }
-            case "restart-limits" -> ShowcaseClient.changeLimits(0,
-                    new LookProtocol.Limits(true, 786_432, 1_572_864, 3, 2, 1, 5));
+            case "pull-inspection" -> send(new LookProtocol.Pull(Long.parseLong(input[1]), PUBLISHER,
+                    Long.parseLong(input[2]), inspectionProbeId));
             case "revoke" -> {
                 long revision = Long.parseLong(input[1]);
                 if (input[2].equals("operator")) ShowcaseClient.revoke(0, PUBLISHER, revision);

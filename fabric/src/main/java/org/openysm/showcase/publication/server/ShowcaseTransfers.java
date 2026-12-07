@@ -19,9 +19,15 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 import static org.openysm.showcase.publication.LookProtocol.CHUNK_BYTES;
+import static org.openysm.showcase.publication.LookProtocol.DEFAULT_PULLS_GLOBAL;
+import static org.openysm.showcase.publication.LookProtocol.DEFAULT_PULLS_PER_CLIENT;
+import static org.openysm.showcase.publication.LookProtocol.DEFAULT_UPLOADS_GLOBAL;
+import static org.openysm.showcase.publication.LookProtocol.DEFAULT_UPLOAD_WINDOW;
+import static org.openysm.showcase.publication.LookProtocol.MAX_UNPACKED;
 import static org.openysm.showcase.publication.LookProtocol.PULL_WINDOW;
 
 /** Runs on the server thread. Workers hold their own read references. */
@@ -39,6 +45,10 @@ final class ShowcaseTransfers {
 
     interface Host {
         Limits limits();
+        default int uploadsGlobal() { return DEFAULT_UPLOADS_GLOBAL; }
+        default int uploadWindow() { return DEFAULT_UPLOAD_WINDOW; }
+        default int pullsPerClient() { return DEFAULT_PULLS_PER_CLIENT; }
+        default int pullsGlobal() { return DEFAULT_PULLS_GLOBAL; }
         long now();
         int bandwidthMbps();
         boolean canChoose(Peer peer);
@@ -48,13 +58,16 @@ final class ShowcaseTransfers {
         boolean hasLegacyOverride(Peer peer);
         boolean sameLevel(Peer viewer, Peer owner);
         String pullBlockReason(Peer viewer, Peer owner);
-        default String inspectionPullBlockReason(Peer actor, Peer target, Pull pull) { return "denied"; }
+        default String inspectionPullBlockReason(Peer actor, Pull pull) { return "denied"; }
+        default ShowcaseSavedLooks.Entry inspectionEntry(Peer actor, Pull pull) { return null; }
         void publish(Peer peer, Offer offer, Content content);
     }
 
     private final Host server;
     private final ShowcaseFiles files;
     private final Map<String, Content> contents = new HashMap<>();
+    // Pending validation keeps the exact saved body on disk until its worker completes.
+    private final Map<Path, Integer> savedReads = new HashMap<>();
     private final Set<Upload> uploads = new LinkedHashSet<>();
     private final Set<Download> downloads = new LinkedHashSet<>();
     private final LinkedHashSet<Download> ready = new LinkedHashSet<>();
@@ -90,11 +103,12 @@ final class ShowcaseTransfers {
         if (offer.intent() != peer.intent || peer.mode != Mode.PUBLIC) reason = "stale";
         else if (!server.canChoose(peer)) reason = "switch_denied";
         else if (!peer.offerAllowed) reason = "stale";
-        else if (!limits.uploads()) reason = "uploads_disabled";
-        else if (!fits(limits, offer.packedBytes(), offer.unpackedBytes())) reason = "size_limit";
+        else if (offer.packedBytes() <= 8 || offer.unpackedBytes() <= 0) reason = "invalid_offer";
+        else if (offer.packedBytes() > limits.maxPacked()) reason = "size_limit";
+        else if (offer.unpackedBytes() > MAX_UNPACKED) reason = "pack_unpacked";
         else if (!SHA256.matcher(offer.sha256()).matches() || !ShowcaseServer.safeText(offer.label(), false)
                 || !ShowcaseServer.safeText(offer.texture(), true)) reason = "invalid_offer";
-        else if (uploads.size() >= limits.uploadsGlobal()) reason = "busy";
+        else if (uploads.size() >= server.uploadsGlobal()) reason = "busy";
         if (reason != null) {
             server.send(peer, new UploadResult(offer.intent(), false, reason));
             return;
@@ -125,6 +139,8 @@ final class ShowcaseTransfers {
     void uploadPart(Peer peer, UploadPart part, long now) {
         Upload upload = peer.upload;
         if (upload == null || upload.offer.intent() != part.intent()) return;
+        enforceUploadLimits(peer);
+        if (peer.upload != upload) return;
         int remaining = upload.offer.packedBytes() - upload.offset;
         if (upload.working || upload.window < 1 || part.offset() != upload.offset || remaining <= 0
                 || part.bytes().length != Math.min(remaining, CHUNK_BYTES)) {
@@ -144,7 +160,7 @@ final class ShowcaseTransfers {
 
     private void permit(Upload upload) {
         int chunksLeft = Math.ceilDiv(upload.offer.packedBytes() - upload.offset, CHUNK_BYTES);
-        upload.window = Math.min(chunksLeft, server.limits().uploadWindow());
+        upload.window = Math.min(chunksLeft, server.uploadWindow());
         if (!server.send(upload.owner, new UploadPermit(upload.offer.intent(), upload.offset, upload.window))) {
             stopUpload(upload.owner, null);
         }
@@ -242,8 +258,7 @@ final class ShowcaseTransfers {
         if (upload == null) return;
         Limits limits = server.limits();
         if (!server.canChoose(peer)) stopUpload(peer, "switch_denied");
-        else if (!limits.uploads()) stopUpload(peer, "uploads_disabled");
-        else if (!fits(limits, upload.offer.packedBytes(), upload.offer.unpackedBytes())) stopUpload(peer, "size_limit");
+        else if (upload.offer.packedBytes() > limits.maxPacked()) stopUpload(peer, "size_limit");
     }
 
     void stopUpload(Peer peer, String status) {
@@ -270,10 +285,6 @@ final class ShowcaseTransfers {
         }
     }
 
-    static boolean fits(Limits limits, int packed, int unpacked) {
-        return packed > 8 && packed <= limits.maxPacked() && unpacked > 0 && unpacked <= limits.maxUnpacked();
-    }
-
     void pull(Peer viewer, Pull request, long now) {
         if (request.id() <= viewer.lastPull) {
             // An active ID still belongs to its original transfer; do not send a second terminal reply for it.
@@ -281,35 +292,66 @@ final class ShowcaseTransfers {
             return;
         }
         viewer.lastPull = request.id();
+        if (request.inspectionId() != 0) {
+            pullInspection(viewer, request, now);
+            return;
+        }
         Peer target = server.peer(request.target());
         String block = pullBlockReason(viewer, target, request, true);
+        if (block == null && (target.content == null || server.hasLegacyOverride(target))) block = "unavailable";
+        if (block == null && pullLimitReached(viewer, target.content.descriptor)) block = "busy";
         if (block != null) {
             server.send(viewer, new PullFailed(request.id(), block));
-        } else if (target.content == null || !server.limits().uploads() || server.hasLegacyOverride(target)) {
-            server.send(viewer, new PullFailed(request.id(), "unavailable"));
-        } else if (pullLimitReached(viewer, target.content)) {
-            server.send(viewer, new PullFailed(request.id(), "busy"));
-        } else {
-            Download download = new Download(viewer, target, request, now);
-            download.content.references++;
-            viewer.downloads.put(request.id(), download);
-            viewer.activeDownloads++;
-            downloads.add(download);
-            loadWindow(download, now);
+            return;
         }
+        var download = new Download(viewer, target, null, request, now);
+        register(download);
+        startDownload(download, target.content);
     }
 
-    private boolean pullLimitReached(Peer viewer, Content wanted) {
-        if (downloads.size() >= server.limits().pullsGlobal()
-                || viewer.activeDownloads >= server.limits().pullsPerClient()) return true;
+    private void pullInspection(Peer actor, Pull request, long now) {
+        String block = server.inspectionPullBlockReason(actor, request);
+        var saved = block == null ? server.inspectionEntry(actor, request) : null;
+        if (block == null && (saved == null || saved.body() == null)) block = "stale";
+        if (block == null && pullLimitReached(actor, saved.body())) block = "busy";
+        if (block != null) {
+            server.send(actor, new PullFailed(request.id(), block));
+            return;
+        }
+        var download = new Download(actor, null, saved, request, now);
+        register(download);
+        restoreSaved(saved, content -> {
+            if (actor.downloads.get(request.id()) != download) return;
+            String failure = activeBlockReason(download, true);
+            if (failure != null) finish(download, failure);
+            else if (content == null || !content.descriptor.equals(saved.body())) finish(download, "unavailable");
+            else startDownload(download, content);
+        });
+    }
+
+    private void register(Download download) {
+        download.viewer.downloads.put(download.request.id(), download);
+        download.viewer.activeDownloads++;
+        downloads.add(download);
+    }
+
+    private void startDownload(Download download, Content content) {
+        download.content = content;
+        content.references++;
+        download.lastProgress = server.now();
+        loadWindow(download, download.lastProgress);
+    }
+
+    private boolean pullLimitReached(Peer viewer, LookPackage.Descriptor wanted) {
+        if (downloads.size() >= server.pullsGlobal() || viewer.activeDownloads >= server.pullsPerClient()) return true;
         for (Download active : viewer.downloads.values()) {
-            if (active.content == wanted) return true;
+            var descriptor = active.saved == null ? active.content.descriptor : active.saved.body();
+            if (descriptor.equals(wanted)) return true;
         }
         return false;
     }
 
     private String pullBlockReason(Peer viewer, Peer target, Pull request, boolean checkTracking) {
-        if (request.inspectionId() != 0) return server.inspectionPullBlockReason(viewer, target, request);
         if (target == null || target.revision != request.revision() || !server.connected(target)) return "stale";
         if (!checkTracking) return server.sameLevel(viewer, target) ? null : "not_tracking";
         trackingChecks++;
@@ -317,8 +359,13 @@ final class ShowcaseTransfers {
     }
 
     private String activeBlockReason(Download download, boolean checkTracking) {
+        if (download.saved != null) {
+            String block = server.inspectionPullBlockReason(download.viewer, download.request);
+            if (block != null) return block;
+            return server.inspectionEntry(download.viewer, download.request) == download.saved ? null : "stale";
+        }
         Peer owner = download.owner;
-        if (owner.content != download.content || !server.limits().uploads() || server.hasLegacyOverride(owner)) return "stale";
+        if (owner.content != download.content || server.hasLegacyOverride(owner)) return "stale";
         return pullBlockReason(download.viewer, owner, download.request, checkTracking);
     }
 
@@ -335,7 +382,7 @@ final class ShowcaseTransfers {
             // pulls become ready together. Wire acknowledgements still cover eight chunks.
             int chunks = PULL_WINDOW;
             long bytesPerSecond = bytesPerSecond();
-            while (chunks > 1 && (long) chunks * CHUNK_BYTES * server.limits().pullsGlobal()
+            while (chunks > 1 && (long) chunks * CHUNK_BYTES * server.pullsGlobal()
                     > READ_AHEAD_SECONDS * bytesPerSecond) chunks /= 2;
             int untilAck = PULL_WINDOW - (download.sent / CHUNK_BYTES) % PULL_WINDOW;
             int remaining = download.content.descriptor.packedBytes() - download.sent;
@@ -488,7 +535,7 @@ final class ShowcaseTransfers {
 
     void cancelTarget(UUID target, String reason) {
         for (Download download : List.copyOf(downloads)) {
-            if (download.request.target().equals(target)) finish(download, reason);
+            if (download.owner != null && download.owner.id.equals(target)) finish(download, reason);
         }
     }
 
@@ -520,7 +567,7 @@ final class ShowcaseTransfers {
                 }
             }
         }
-        release(download.content);
+        if (download.content != null) release(download.content);
         if (reason != null) server.send(download.viewer, new PullFailed(download.request.id(), reason));
     }
 
@@ -533,17 +580,18 @@ final class ShowcaseTransfers {
         files.close();
     }
 
-    void restoreSaved(ShowcaseSavedLooks.Entry entry, java.util.function.Consumer<Content> completion) {
+    void restoreSaved(ShowcaseSavedLooks.Entry entry, Consumer<Content> completion) {
         Path path = files.saved.packagePath(entry.blob());
         if (!files.usableSavedPath(path)) {
             completion.accept(null);
             return;
         }
         Content known = contents.get(entry.body().sha256());
-        if (known != null) {
-            completion.accept(known.descriptor.equals(entry.body()) ? known : null);
+        if (known != null && known.path.equals(path)) {
+            completeRestore(known.descriptor.equals(entry.body()) ? known : null, completion);
             return;
         }
+        savedReads.merge(path, 1, Integer::sum);
         if (!files.readAsync(() -> {
             boolean valid;
             try {
@@ -552,18 +600,32 @@ final class ShowcaseTransfers {
                 valid = false;
             }
             boolean checked = valid;
-            files.complete(() -> {
-                if (!checked || !files.usableSavedPath(path)) completion.accept(null);
-                else completion.accept(contents.computeIfAbsent(entry.body().sha256(),
-                        ignored -> new Content(path, entry.body())));
-            });
-        })) completion.accept(null);
+            files.complete(() -> completeValidation(path, entry, checked, completion));
+        })) completeValidation(path, entry, false, completion);
+    }
+
+    private void completeValidation(Path path, ShowcaseSavedLooks.Entry entry, boolean checked, Consumer<Content> completion) {
+        savedReads.computeIfPresent(path, (ignored, readers) -> readers == 1 ? null : readers - 1);
+        var body = entry.body();
+        Content content = checked && files.retained(path) && files.usableSavedPath(path)
+                ? contents.computeIfAbsent(body.sha256(), ignored -> new Content(path, body)) : null;
+        completeRestore(content != null && content.descriptor.equals(body) ? content : null, completion);
+        retireSaved(entry);
+    }
+
+    private void completeRestore(Content content, Consumer<Content> completion) {
+        if (content != null) content.references++;
+        try {
+            completion.accept(content);
+        } finally {
+            if (content != null) release(content);
+        }
     }
 
     void retireSaved(ShowcaseSavedLooks.Entry entry) {
         if (entry == null || entry.blob() == null) return;
         Path path = files.saved.packagePath(entry.blob());
-        if (files.retained(path) || !files.usableSavedPath(path)) return;
+        if (files.retained(path) || !files.usableSavedPath(path) || savedReads.containsKey(path)) return;
         Content content = contents.get(entry.body().sha256());
         if (content != null && content.path.equals(path)) {
             if (content.references == 0) retireContent(content);
@@ -583,7 +645,7 @@ final class ShowcaseTransfers {
                     freeBuffer(window);
                 }
             }
-            if (!files.retained(content.path)) retireContent(content);
+            if (!files.retained(content.path) && !savedReads.containsKey(content.path)) retireContent(content);
         }
     }
 
@@ -731,6 +793,16 @@ final class ShowcaseTransfers {
         }
     }
 
+    private static final class SavedValidation {
+        final ShowcaseSavedLooks.Entry entry;
+        final List<Consumer<Content>> completions = new ArrayList<>();
+
+        SavedValidation(ShowcaseSavedLooks.Entry entry, Consumer<Content> completion) {
+            this.entry = entry;
+            completions.add(completion);
+        }
+    }
+
     private record WindowKey(Content content, int offset) {}
 
     private enum WindowState { QUEUED, READING, READY }
@@ -759,8 +831,9 @@ final class ShowcaseTransfers {
     static final class Download {
         final Peer viewer;
         final Peer owner;
+        final ShowcaseSavedLooks.Entry saved;
         final Pull request;
-        final Content content;
+        Content content;
         long lastProgress;
         long lastTrackingCheck;
         boolean awaitingAck;
@@ -768,11 +841,11 @@ final class ShowcaseTransfers {
         int chunkIndex;
         ReadWindow window;
 
-        Download(Peer viewer, Peer owner, Pull request, long now) {
+        Download(Peer viewer, Peer owner, ShowcaseSavedLooks.Entry saved, Pull request, long now) {
             this.viewer = viewer;
             this.owner = owner;
+            this.saved = saved;
             this.request = request;
-            content = owner.content;
             lastProgress = now;
         }
     }

@@ -13,6 +13,8 @@ import zlib
 PUBLISHER = "Publisher"
 VIEWERS = ("ViewerA", "ViewerB")
 CANCEL_PULL_ID = 1_000_001
+DEFAULT_UPLOAD_BYTES = 8 << 20
+LOW_UPLOAD_BYTES = 1 << 17
 
 
 def make_model(instance, name="showcase-fixture", with_action=False, storage="openysm_showcase", sound=None,
@@ -155,11 +157,7 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
     wait("Showcase policy on all peers", lambda: all(get(role, "ready") == "1" for role in (PUBLISHER, *VIEWERS)))
     server("stage")
     server("op")
-    wait("ViewerB can set limits", lambda: get("ViewerB", "operator") == "true")
-    # One chunk per server permit makes a staged restore span multiple client ticks.
-    client("ViewerB", "experience-limits")
-    wait("single-chunk upload window", lambda: get(PUBLISHER, "uploads") == "true"
-         and get(PUBLISHER, "uploadWindow") == "1")
+    wait("ViewerB can manage saved looks", lambda: get("ViewerB", "operator") == "true")
 
     scope, address = (get(PUBLISHER, key) for key in ("serverScope", "serverAddress"))
     require(scope and address == (signals / "server-ready").read_text(), "Unexpected scope or configured address")
@@ -242,40 +240,45 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
              and get(private, "ownModelReady") == "true")
         client(staff, "model-menu inspection")
         client(staff, "admin-open inspection")
-        wait("OP gets the full roster across dimensions", lambda:
-             set(get(staff, "roster").split(",")) == {"Publisher:PUBLIC:CUSTOM:showcase-fixture",
-                                                        "ViewerA:LOCAL:VANILLA:", "ViewerB:LOCAL:VANILLA:"})
+        wait("the roster includes only the saved custom model across dimensions", lambda:
+             get(staff, "roster") == "Publisher:true:CUSTOM:showcase-fixture")
         require(get(staff, "inLevel") == "false" and get(staff, "publisherKind") == "NONE"
-                and get(staff, "pulls") == get(staff, "down") == "0", "Roster opened a tracked look or downloaded an unselected body")
+                and get(staff, "pulls") == get(staff, "down") == "0", "Roster downloaded an unselected model")
 
-        def preview_matches(kind, mode, model, name):
+        def preview_matches(kind, model, name):
             report = state(staff)
-            return (report.get("inspectionKind") == kind and report.get("inspectionMode") == mode
-                    and report.get("inspectionModel") == model and report.get("previewTexture") == name
-                    and bool(report.get("previewAvatar")) and report.get("previewAvatar") != report.get("inspectionOwner"))
+            return (report.get("inspectionKind") == kind and report.get("inspectionModel") == model
+                    and report.get("previewTexture") == name and bool(report.get("previewAvatar"))
+                    and report.get("previewAvatar") != report.get("inspectionOwner"))
 
-        client(staff, "inspect-row ViewerA local")
-        wait("private inspection only submits a detached vanilla avatar", lambda: preview_matches("VANILLA", "LOCAL", "", ""))
-        require(get(staff, "previewModel") == "false" and get(staff, "pulls") == get(staff, "down") == "0"
-                and get(private, "offers") == get(private, "up") == "0", "Inspecting Local exposed or uploaded a private model")
         client(private, "look-menu vanilla-look")
         client(private, "look-mode vanilla")
-        wait("selected player switches to Vanilla in the open preview", lambda: preview_matches("VANILLA", "VANILLA", "", ""))
+        wait("ViewerA switches to Vanilla", lambda: get(private, "clientMode") == "VANILLA")
         client(private, "look-mode public")
         client(private, "look-confirm inspection-default")
-        wait("selected player preview updates to its public default", lambda: preview_matches(
-             "DEFAULT", "PUBLIC", get(private, "defaultModel"), get(private, "defaultTexture")))
+        wait("ViewerA switches to its public default", lambda: get(private, "viewerAKind") == "DEFAULT")
+        previous_page = int(get(staff, "managerAcceptedId"))
+        client(staff, "admin-refresh default")
+        wait("default and local players are still absent from the renewed roster", lambda:
+             int(get(staff, "managerAcceptedId")) > previous_page
+             and get(staff, "roster") == "Publisher:true:CUSTOM:showcase-fixture")
         client(private, "model-menu directory-look")
         client(private, "experience-pick directory prepare")
         wait("server directory card finished deferred loading", lambda: get(private, "directoryFixtureReady") == "true")
         client(private, "experience-pick directory apply")
-        wait("selected player preview renders the public directory model and exact texture", lambda:
-             get(private, "viewerAModel") == "directory-fixture" and bool(get(private, "viewerATexture"))
-             and preview_matches("DIRECTORY", "PUBLIC", "directory-fixture", get(private, "viewerATexture")))
+        wait("the directory choice is confirmed", lambda: get(private, "viewerAKind") == "DIRECTORY"
+             and get(private, "viewerAModel") == "directory-fixture" and bool(get(private, "viewerATexture")))
+        client(staff, "admin-refresh directory")
+        wait("saved custom and directory models are listed", lambda:
+             set(get(staff, "roster").split(",")) == {"Publisher:true:CUSTOM:showcase-fixture",
+                                                       "ViewerA:true:DIRECTORY:directory-fixture"})
+        client(staff, "inspect-row ViewerA directory")
+        wait("selected directory model and texture render on a detached avatar", lambda:
+             preview_matches("DIRECTORY", "directory-fixture", get(private, "viewerATexture")))
         require(get(staff, "pulls") == get(staff, "down") == "0" and get(private, "offers") == get(private, "up") == "0",
                 "A directory preview used a Showcase upload or body transfer")
         client(private, "menu-close inspection-directory")
-        note("The full roster included Local players. A selected detached avatar followed Local, Vanilla, Public default, and Public directory without a custom body transfer.")
+        note("Management listed the saved custom and directory models, excluded Local and Public default players, and rendered the directory selection without a Showcase body transfer.")
 
         before_stop = int(get(staff, "inspectionStops"))
         client(staff, "inspect-cancel-on-pull Publisher")
@@ -284,10 +287,10 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
              and int(get(staff, "inspectionPulls")) > 0 and int(get(staff, "inspectionStops")) > before_stop)
         require(int(get(staff, "down")) < size, "Closed cold inspection already accepted a complete body")
         client(staff, "admin-open custom-retry")
-        wait("roster is available after reopening", lambda: "Publisher:PUBLIC:CUSTOM:" in get(staff, "roster"))
+        wait("roster is available after reopening", lambda: "Publisher:true:CUSTOM:" in get(staff, "roster"))
         client(staff, "inspect-row Publisher custom")
         wait("OP renders the inspected custom model and exact texture in a detached preview", lambda:
-             preview_matches("CUSTOM", "PUBLIC", "showcase-fixture", texture) and get(staff, "previewModel") == "true")
+             preview_matches("CUSTOM", "showcase-fixture", texture) and get(staff, "previewModel") == "true")
         require(get(staff, "inLevel") == "false" and get(staff, "publisherKind") == "NONE"
                 and get(staff, "pulls") == get(staff, "inspectionPulls"), "Custom preview used ordinary world tracking")
         yaw = get(staff, "previewYaw")
@@ -304,8 +307,7 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
         note("Cold cross-dimension preview used only inspection-bound pulls, cancelled on close, rotated the detached custom avatar, and cleared access on demotion.")
 
 
-    if not args.reconnect_baseline:
-        verify_inspection()
+    verify_inspection()
 
     server("experience-near initial")
     wait("both observers actually bind the selected texture", observers_bound)
@@ -511,7 +513,8 @@ def run_scenario(args, work, signals, watch, restart, marker, wait_for):
     await_state("generated fixture catalog entries", lambda: all(get(role, "localSource") == "true"
                                                                   for role in (PUBLISHER, "ViewerB")))
     require(all(get(role, "operator") == "false" for role in (PUBLISHER, *VIEWERS)), "Expected non-OP policies")
-    require(get(PUBLISHER, "uploads") == "false", "Uploads must start disabled in a fresh fixture")
+    require(all(number(role, "maxPacked") == DEFAULT_UPLOAD_BYTES for role in (PUBLISHER, *VIEWERS)),
+            "Expected the fresh server to report the 8 MB upload cap")
     require(get(PUBLISHER, "publisherKind") == "NONE" or get(PUBLISHER, "publisherMode") == "LOCAL",
             "A fresh authenticated play session is already published")
 
@@ -532,21 +535,14 @@ def run_scenario(args, work, signals, watch, restart, marker, wait_for):
     require(number(PUBLISHER, "offers") == number(PUBLISHER, "up") == 0, "Public mode uploaded the prior local selection")
     note("Entering PUBLIC selected the server's OpenYSM default and sent no model body.")
 
-    client(PUBLISHER, "select disabled")
-    quiescent()
-    require(number(PUBLISHER, "offers") == number(PUBLISHER, "up") == 0 and not custom(PUBLISHER),
-            "Disabled uploads allowed a regular player's public selection to send a package")
-    note("Uploads disabled by policy kept a regular player's explicit selection off the wire.")
-
     normal = "ViewerA"
     client(normal, "manage normal")
-    client(normal, "enable normal")
-    quiescent()
-    require(number(normal, "rows") == 0 and get(PUBLISHER, "uploads") == "false",
-            "Ordinary peer obtained management rows or enabled uploads")
-    server("op")
-    client("ViewerB", "enable operator")
-    await_state("operator enables uploads", lambda: all(get(role, "uploads") == "true" for role in (PUBLISHER, *VIEWERS)))
+    await_state("ordinary player is denied a manager page", lambda: get(normal, "managerStatus") == "denied")
+    require(number(normal, "rows") == 0, "Ordinary player received management rows")
+    client(normal, f"set-cap-raw {LOW_UPLOAD_BYTES} normal")
+    await_state("ordinary player's cap request received a reply", lambda: number(normal, "pages") >= 2)
+    require(get(normal, "managerStatus") == "denied" and number(PUBLISHER, "maxPacked") == DEFAULT_UPLOAD_BYTES,
+            "Ordinary player changed the upload cap")
     client(PUBLISHER, "select public")
     await_state("server-validated publisher appearance", lambda: custom(PUBLISHER))
     size = number(PUBLISHER, "publisherBytes")
@@ -558,7 +554,7 @@ def run_scenario(args, work, signals, watch, restart, marker, wait_for):
     quiescent()
     require(all(number(role, "pulls") == number(role, "down") == 0 and not custom(role) for role in VIEWERS),
             "Distant viewers got a custom reference or body before tracking")
-    note(f"Validated upload used {size} body bytes. Both Nether viewers received zero bytes before tracking.")
+    note(f"An ordinary player uploaded a validated {size}-byte model under the default 8 MB cap. Both Nether viewers received zero bytes before tracking.")
     require(get(PUBLISHER, "publisherModel") == "showcase-fixture", "Published label leaked its internal local identity")
     client(PUBLISHER, "select same active model")
     quiescent()
@@ -566,19 +562,24 @@ def run_scenario(args, work, signals, watch, restart, marker, wait_for):
             and number(PUBLISHER, "up") == size, "Reselecting the same model replaced its publication or uploaded again")
     note("Reselecting the same active local model retained the revision and sent zero additional upload bytes.")
 
+    server("op")
+    await_state("ViewerB is promoted", lambda: get("ViewerB", "operator") == "true")
     client("ViewerB", "manage operator")
-    await_state("operator management across dimensions", lambda: number("ViewerB", "managerCustomRevision") == revision)
+    await_state("operator sees the saved owner across dimensions", lambda:
+                get("ViewerB", "roster") == "Publisher:true:CUSTOM:showcase-fixture"
+                and number("ViewerB", "managerCustomRevision") > 0)
+    saved_revision = number("ViewerB", "managerCustomRevision")
     server("deop")
+    await_state("ViewerB is demoted", lambda: get("ViewerB", "operator") == "false")
     previous_pages = number("ViewerB", "pages")
     client("ViewerB", "manage after-deop")
-    client("ViewerB", "disable after-deop")
-    client("ViewerB", f"revoke {revision} after-deop")
-    quiescent()
-    require(custom(PUBLISHER) and get(PUBLISHER, "uploads") == "true",
-            "De-opped viewer revoked the active appearance or changed limits")
-    require(number("ViewerB", "pages") == previous_pages or number("ViewerB", "rows") == 0,
-            "De-opped viewer received another management listing")
-    note("Normal peers could not read/reconfigure management, and removal of OP blocked revocation and configuration on the same connection.")
+    client("ViewerB", f"set-cap-raw {LOW_UPLOAD_BYTES} after-deop")
+    client("ViewerB", f"revoke {saved_revision} after-deop")
+    await_state("all three management probes are rejected after demotion", lambda:
+                number("ViewerB", "pages") >= previous_pages + 3 and get("ViewerB", "managerStatus") == "denied")
+    require(custom(PUBLISHER) and number(PUBLISHER, "maxPacked") == DEFAULT_UPLOAD_BYTES
+            and number("ViewerB", "rows") == 0, "De-opped viewer obtained a listing, revoked the appearance or changed the cap")
+    note("Normal peers could not read or reconfigure management. Demotion also blocked revocation on the same connection.")
 
     server("hide")
     server("near invisible")
@@ -715,6 +716,7 @@ def run_scenario(args, work, signals, watch, restart, marker, wait_for):
     note("In-flight transfer stopped after eight parts. Late acknowledgement produced no additional part.")
 
     server("op again")
+    await_state("ViewerB is promoted again", lambda: get("ViewerB", "operator") == "true")
     client("ViewerB", "abandon-page")
     await_state("abandoned management request receives a wire reply", lambda: number("ViewerB", "managerProbeId") > 0
                 and number("ViewerB", "managerWireId") == number("ViewerB", "managerProbeId"))
@@ -726,11 +728,11 @@ def run_scenario(args, work, signals, watch, restart, marker, wait_for):
                 and number("ViewerB", "managerAcceptedId") == number("ViewerB", "managerProbeId")
                 and get("ViewerB", "managerAcceptedPage") == "0")
     note("The operator client ignored an abandoned reply and accepted the matching request with its corrected page number.")
-    client("ViewerB", f"revoke {max(0, revision - 1)} operator")
+    client("ViewerB", f"revoke {max(0, saved_revision - 1)} operator")
     quiescent()
     require(custom(PUBLISHER) and number(PUBLISHER, "publisherRevision") == revision,
             "An operator's stale revision removed the current publication")
-    client("ViewerB", f"revoke {revision} operator")
+    client("ViewerB", f"revoke {saved_revision} operator")
     await_state("operator revocation and viewer release", lambda: get(PUBLISHER, "publisherKind") == "DEFAULT"
                 and get("ViewerA", "publisherKind") == "DEFAULT" and get("ViewerA", "publisherAssembly") == "false")
     require(custom("ViewerB", "viewerB") and blob.is_file(), "Revocation destroyed another player's same-hash reference")
@@ -766,10 +768,8 @@ def run_scenario(args, work, signals, watch, restart, marker, wait_for):
     await_state("returning publisher's new custom reference", lambda: custom("ViewerB", "viewerB"))
 
     require(len(body_files(size, digest)) == 1, "Expected one new file before the shutdown test")
-    client("ViewerB", "disable operator")
-    await_state("operator disables uploads and withdraws the second publication", lambda: get("ViewerB", "uploads") == "false"
-                and get("ViewerB", "viewerBKind") == "DEFAULT" and get("ViewerA", "viewerBKind") == "DEFAULT")
-    note("Disabling uploads withdrew the live publication and restored the public default on both clients.")
+    client("ViewerB", "local final-withdrawal")
+    await_state("final voluntary withdrawal releases the replacement body", lambda: not body_files(size, digest))
 
 
 def run_old_peer_scenario(args, work, signals, watch, marker, wait_for):
@@ -803,9 +803,6 @@ def run_old_peer_scenario(args, work, signals, watch, marker, wait_for):
         report(name).get("ready") == "1" for name in ("state-Publisher", "state-ViewerB", "old-ViewerA")))
     operate("commands")
     operate("stage")
-    operate("op")
-    send("ViewerB", "enable operator")
-    await_state("uploads enabled on standalone publisher", lambda: report("state-Publisher").get("uploads") == "true")
     send("Publisher", "public")
     await_state("standalone publisher's public default", lambda: report("state-Publisher").get("publisherKind") == "DEFAULT")
     send("Publisher", "select public")
@@ -905,10 +902,6 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
     for role in VIEWERS:
         send(role, "menu-close permissions")
     note("ViewerA never had a management entry. Online OP promotion exposed ViewerB's entry and a click at 240×160 opened the live management screen. Online demotion hid it on the same home and connection.")
-    server("op playback")
-    await_state("ViewerB can administer uploads again", lambda: state("ViewerB").get("operator") == "true")
-    send("ViewerB", "enable operator")
-    await_state("publisher upload enabled", lambda: state(PUBLISHER).get("uploads") == "true")
     send(PUBLISHER, "public")
     await_state("publisher default", lambda: state(PUBLISHER).get("publisherKind") == "DEFAULT")
     send(PUBLISHER, "select animated")
@@ -1266,9 +1259,6 @@ def run_local_model(args, work, signals, watch, marker, wait_for):
     await_state("model ready in isolated publisher", lambda: report(PUBLISHER).get(ready_key) == "true"
                 and both_viewers(lambda state: state.get("ready") == "1"))
     server("stage")
-    server("op")
-    client("ViewerB", "enable operator")
-    await_state("publisher uploads enabled", lambda: report(PUBLISHER).get("uploads") == "true")
     client(PUBLISHER, "public")
     await_state("publisher starts from public default", lambda: report(PUBLISHER).get("publisherKind") == "DEFAULT")
     if args.model_motion:
@@ -1351,12 +1341,16 @@ def run_local_model(args, work, signals, watch, marker, wait_for):
 
 def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, restart, marker, wait_for):
     roles = (PUBLISHER, *VIEWERS)
-    expected = {"uploads": "true", "maxPacked": "786432", "maxUnpacked": "1572864", "uploadsGlobal": "3",
-                "uploadWindow": "2", "pullsPerClient": "1", "pullsGlobal": "5"}
+    ordinary, staff = VIEWERS
+    global_config = work / "server/config/openysm_showcase-server.toml"
+    config = work / "server/world/serverconfig" / global_config.name if args.migrate_policy else global_config
 
     def state(role):
         path = signals / f"state-{role}"
         return dict(line.split("=", 1) for line in path.read_text().splitlines()) if path.is_file() else {}
+
+    def get(role, key):
+        return state(role).get(key, "")
 
     def await_state(description, predicate):
         wait_for(description, predicate, watch, args.timeout)
@@ -1367,59 +1361,69 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
         path = signals / ack
         await_state(command, lambda: path.is_file() and path.read_text() == command)
 
-    def policy_matches(role):
-        report = state(role)
-        return all(report.get(field) == value for field, value in expected.items())
+    def policy_matches(peers, packed):
+        return all(get(role, "maxPacked") == str(packed) for role in peers)
 
     def server_bodies():
         return list((work / "server").glob("**/openysm_showcase/saved-looks/*.look"))
+
+    def owner_offline():
+        return PUBLISHER not in (signals / "server-presence").read_text().split()
 
     def note(message):
         with (work / "scenario.txt").open("a", encoding="utf-8") as evidence:
             evidence.write(message + "\n")
         print(message, flush=True)
 
-    await_state("initial LookProtocol policy", lambda: all(state(role).get("ready") == "1" for role in roles))
-    require(state(PUBLISHER).get("uploads") == "false" and state(PUBLISHER).get("maxPacked") != expected["maxPacked"],
-            "Fresh server already has the restart scenario limits")
-    scope = state(PUBLISHER)["serverScope"]
-    address = state(PUBLISHER)["serverAddress"]
-    action("stage")
-    action("op")
-    action("restart-limits", "ViewerB")
-    await_state("custom operator limits on all three clients", lambda: all(map(policy_matches, roles)))
-    action("public", PUBLISHER)
-    await_state("publisher's default before explicit selection", lambda: state(PUBLISHER).get("publisherKind") == "DEFAULT")
-    action("select pre-restart", PUBLISHER)
-    await_state("custom publication exists before shutdown", lambda: state(PUBLISHER).get("publisherKind") == "CUSTOM"
-                and len(server_bodies()) == 1)
-    action("near pre-restart")
-    await_state("tracked custom model was actually rendered before shutdown", lambda: state("ViewerA").get("publisherRendered") == "true")
-    (old_body,) = server_bodies()
-    model, texture, digest = (state(PUBLISHER)[key] for key in ("publisherModel", "publisherTexture", "publisherSha"))
-    note("OP changed all showcase limits and the publisher was rendered with an active custom model before shutdown.")
+    def check_config(mb):
+        require(tomllib.loads(config.read_text()).get("showcase") == {"MaxUploadMB": mb},
+                "Server config did not persist exactly the numeric Showcase cap in MB")
 
-    action("deop")
-    await_state("OP change was revoked before rejoin", lambda: state("ViewerB").get("operator") == "false")
-    (world_scope,) = (work / "server").glob("*/openysm_showcase/server-scope")
-    require(world_scope.read_text() == scope, "Server scope does not match its existing world file")
-    signals, watch = reboot()
-    await_state("the restarted observers negotiate all seven persisted limits", lambda: all(map(policy_matches, VIEWERS)))
-    require(all(state(role).get("serverScope") == scope for role in VIEWERS) and world_scope.read_text() == scope,
-            "Restart did not reopen the same dedicated world identity")
-    require(server_bodies() == [old_body] and hashlib.sha256(old_body.read_bytes()).hexdigest() == digest
-            and not (signals / f"joined-{PUBLISHER}").exists(),
-            "Restart must retain the verified body without publishing it for a disconnected player")
+    await_state("initial Showcase policy on all three peers", lambda:
+                all(get(role, "ready") == "1" for role in roles))
+    initial_cap = 786_432 if args.migrate_policy else DEFAULT_UPLOAD_BYTES
+    require(policy_matches(roles, initial_cap), "Expected the initial upload cap in the negotiated policy")
+    check_config(initial_cap / (1 << 20))
+    if args.migrate_policy:
+        require(tomllib.loads(global_config.read_text())["showcase"]["MaxUploadMB"] == 1.0,
+                "Global fallback upload cap was not migrated independently of the world override")
+        note("The legacy world override of 786432 bytes migrated to 0.75 MB and took precedence over the migrated 1 MB global cap. Obsolete Showcase settings were removed from the active config.")
+    scope, address = (get(PUBLISHER, key) for key in ("serverScope", "serverAddress"))
+    action("stage")
+    action("public", PUBLISHER)
+    await_state("ordinary publisher starts with public default", lambda: get(PUBLISHER, "publisherKind") == "DEFAULT")
+    action("select pre-restart", PUBLISHER)
+    await_state("ordinary player publishes a saved custom model", lambda: get(PUBLISHER, "publisherKind") == "CUSTOM"
+                and len(server_bodies()) == 1)
+    (old_body,) = server_bodies()
+    report = state(PUBLISHER)
+    model, texture, digest = (report[key] for key in ("publisherModel", "publisherTexture", "publisherSha"))
+    size = int(report["publisherBytes"])
+    require(size > LOW_UPLOAD_BYTES and report["up"] == str(size) and report["operator"] == "false",
+            "Ordinary publisher did not send the full fixture above the forthcoming cap")
+
     action("op")
-    await_state("management permissions restored after server restart", lambda: state("ViewerB").get("operator") == "true")
-    action("manage operator", "ViewerB")
-    await_state("operator receives both online peers and no public model before the publisher connects", lambda:
-                state("ViewerB").get("managerStatus") == "ok" and state("ViewerB").get("rows") == "2"
-                and state("ViewerB").get("managerCustomRevision") == "0"
-                and int(state("ViewerB").get("managerAcceptedId", "0")) > 0)
-    require(state("ViewerA").get("down") == "0" and state("ViewerA").get("publisherKind") == "NONE",
-            "Observer received the old publication before the publisher connected")
-    note("The same world retained all limits and the approved body. The roster listed the two online peers, with no publication for the disconnected owner.")
+    await_state("ViewerB can manage saved looks", lambda: get(staff, "operator") == "true")
+    action("model-menu cap", staff)
+    action("admin-open cap", staff)
+    await_state("cap editor belongs to a loaded administration page", lambda:
+                get(staff, "roster") == f"Publisher:true:CUSTOM:{model}")
+    action("admin-cap", staff)
+    action("save-cap-mb 0.125", staff)
+    await_state("operator's 0.125 MB cap is acknowledged on all peers", lambda:
+                policy_matches(roles, LOW_UPLOAD_BYTES) and get(staff, "managerStatus") == "updated")
+    check_config(0.125)
+    action("menu-close cap", staff)
+
+    action("public", ordinary)
+    await_state("second ordinary player starts with public default", lambda: get(ordinary, "viewerAKind") == "DEFAULT")
+    action("select over-cap", ordinary)
+    await_state("ordinary client's oversized fixture is rejected", lambda: get(ordinary, "clientStatus") == "upload_limit")
+    rejected = state(ordinary)
+    require(rejected.get("offers") == rejected.get("up") == "0" and server_bodies() == [old_body],
+            f"Oversized selection sent {rejected.get('offers')} offers and {rejected.get('up')} bytes. "
+            f"Saved files after rejection: {server_bodies()}")
+
 
     def matches_original(role):
         report = state(role)
@@ -1427,43 +1431,120 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
                 and report.get("publisherModel") == model and report.get("publisherTexture") == texture
                 and report.get("publisherSha") == digest)
 
+    # ViewerA is cold. ViewerB stays in the Nether and must use inspection after restart.
+    action("near-viewer-a before-reboot")
+    await_state("cold observer downloads and renders the grandfathered body", lambda:
+                matches_original(ordinary) and get(ordinary, "publisherRendered") == "true"
+                and get(ordinary, "down") == str(size))
+    note(f"The OP size control saved 0.125 MB ({LOW_UPLOAD_BYTES} bytes). A new {size}-byte selection failed without uploading, and the original body still downloaded and rendered.")
+
+    action("deop")
+    await_state("staff will reconnect with ordinary permissions", lambda: get(staff, "operator") == "false")
+    (world_scope,) = (work / "server").glob("*/openysm_showcase/server-scope")
+    require(world_scope.read_text() == scope, "Server scope does not match its existing world file")
+
+    (owner_record,) = old_body.parent.glob("*.json")
+    allowed_names = {PUBLISHER, owner_record.stem} if args.migrate_policy else {PUBLISHER}
+
+    def offline_row_name():
+        name, sep, details = get(staff, "roster").partition(":")
+        return name if sep and name in allowed_names and details == f"false:CUSTOM:{model}" else ""
+
+    def remove_record_name():
+        # A legacy record and its vanilla name cache may both lack the display name.
+        record = json.loads(owner_record.read_text())
+        require(record.pop("name") == PUBLISHER, "Fixture saved record lacks the publisher name")
+        owner_record.write_text(json.dumps(record), encoding="utf-8")
+
+    signals, watch = reboot(remove_record_name if args.migrate_policy else None)
+    await_state("only the two observers negotiate the persisted cap", lambda: policy_matches(VIEWERS, LOW_UPLOAD_BYTES))
+    check_config(0.125)
+    require(all(get(role, "serverScope") == scope for role in VIEWERS) and world_scope.read_text() == scope,
+            "Restart did not reopen the same dedicated world identity")
+    require(server_bodies() == [old_body] and hashlib.sha256(old_body.read_bytes()).hexdigest() == digest
+            and owner_offline(), "Restart did not retain the approved offline body")
+    action("stress-away offline-preview")
+    await_state("both observers are in the Nether without the publisher entity", lambda:
+                all(get(role, "dimension") == "minecraft:the_nether" and get(role, "inLevel") == "false" for role in VIEWERS))
+
+    action("op")
+    await_state("staff gets management permissions after server restart", lambda: get(staff, "operator") == "true")
+    action("model-menu offline", staff)
+    action("admin-open offline", staff)
+    await_state("OP sees the sole saved player while offline", offline_row_name)
+    row_name = offline_row_name()
+    saved_revision = int(get(staff, "managerCustomRevision"))
+    require(saved_revision > 0 and get(staff, "down") == "0", "Roster had an invalid version or preloaded an unselected body")
+
+    action("manage offline", ordinary)
+    await_state("ordinary player cannot list offline saved players", lambda: get(ordinary, "managerStatus") == "denied")
+    action("inspect-raw offline", ordinary)
+    await_state("ordinary offline inspection request is denied", lambda:
+                get(ordinary, "inspectionProbeId") == get(ordinary, "inspectionWireId")
+                and get(ordinary, "inspectionWireStatus") == "denied")
+    require(get(ordinary, "inspectionWireLook") == "false" and get(ordinary, "rows") == "0",
+            "Ordinary player learned offline appearance data")
+    action(f"pull-inspection 1000005 {saved_revision}", ordinary)
+    await_state("ordinary player cannot pull the offline body via inspection", lambda:
+                get(ordinary, "failedId") == "1000005" and get(ordinary, "failedStatus") == "denied")
+    action(f"revoke {saved_revision} offline", ordinary)
+    await_state("ordinary player cannot revoke the offline model", lambda:
+                get(ordinary, "pages") == "2" and get(ordinary, "managerStatus") == "denied")
+    require(get(ordinary, "down") == "0" and get(ordinary, "publisherKind") == "NONE" and old_body.is_file(),
+            "An ordinary observer received or removed the offline appearance")
+
+    action(f"inspect-row {row_name[:8]} offline", staff)
+    await_state("OP receives, assembles and draws the selected offline body on a detached avatar", lambda:
+                get(staff, "inspectionSha") == digest and get(staff, "inspectionRevision") == str(saved_revision)
+                and get(staff, "previewModel") == "true" and get(staff, "previewTexture") == texture
+                and bool(get(staff, "previewAvatar")) and get(staff, "previewAvatar") != get(staff, "inspectionOwner"))
+    require(owner_offline() and get(staff, "inLevel") == "false" and get(staff, "publisherKind") == "NONE"
+            and get(staff, "down") == str(size) and get(staff, "pulls") == get(staff, "inspectionPulls"),
+            "Offline preview was served through ordinary world tracking or did not download exactly its selected body")
+    action("inspect-screenshot offline", staff)
+    await_state("offline preview screenshot", lambda: (signals / f"screenshot-{staff}").is_file())
+    action("admin-close offline", staff)
+    action("menu-close offline", staff)
+    note("After restart the OP found the offline saved owner and rendered its exact model through inspection from the Nether. An ordinary player was denied listing, inspection, pull, and revoke.")
+
     rejoin_publisher()
-    await_state("the publisher negotiates the same server and restores its own PUBLIC custom appearance", lambda:
-                policy_matches(PUBLISHER) and state(PUBLISHER).get("clientMode") == "PUBLIC" and matches_original(PUBLISHER))
-    require(state(PUBLISHER).get("serverScope") == scope and state(PUBLISHER).get("serverAddress") == address,
-            "The publisher did not rejoin the original world and configured address")
+    await_state("owner restores the retained appearance above the current cap", lambda:
+                policy_matches((PUBLISHER,), LOW_UPLOAD_BYTES) and get(PUBLISHER, "clientMode") == "PUBLIC"
+                and matches_original(PUBLISHER))
+    require((get(PUBLISHER, "serverScope"), get(PUBLISHER, "serverAddress")) == (scope, address),
+            "Publisher rejoined a different world or address")
     action("near post-restart")
     await_state("both observers render the restored appearance", lambda:
-                all(matches_original(role) and state(role).get("publisherRendered") == "true" for role in VIEWERS))
-    report = state(PUBLISHER)
-    require(server_bodies() == [old_body] and hashlib.sha256(old_body.read_bytes()).hexdigest() == digest
-            and report.get("offers") == report.get("up") == "0",
-            "The new publisher session did not recover the verified body without a new upload")
-    note("The new session negotiated the original scope and both observers rendered the retained appearance with zero reupload.")
+                all(matches_original(role) and get(role, "publisherRendered") == "true" for role in VIEWERS))
+    require(server_bodies() == [old_body] and get(PUBLISHER, "offers") == get(PUBLISHER, "up") == "0",
+            "New owner session reuploaded or replaced the verified body")
+    note("The owner restored the stored appearance above the new cap with zero reupload.")
 
-    (publisher_preference,) = (work / PUBLISHER / "config/openysm_showcase/server-appearances").glob("*.json")
-    stale_preference = publisher_preference.read_bytes()
-    action(f"revoke {report['publisherRevision']} operator", "ViewerB")
-    await_state("OP revocation clears the saved appearance and releases its body", lambda:
-                state(PUBLISHER).get("uploadStatus") == "revoked" and state(PUBLISHER).get("publisherKind") == "DEFAULT"
-                and all(state(role).get("publisherKind") == "DEFAULT" for role in VIEWERS) and not server_bodies())
-    restart(PUBLISHER, suffix="-revoked-reconnect")
-    await_state("the revoked publisher negotiates its new connection using the public default", lambda:
-                policy_matches(PUBLISHER) and state(PUBLISHER).get("clientMode") == "PUBLIC"
-                and state(PUBLISHER).get("publisherKind") == "DEFAULT" and state(PUBLISHER).get("localSource") == "true")
+    def revoke_while_offline():
+        require(owner_offline(), "Expected owner to disconnect before revocation")
+        action("model-menu revoke", staff)
+        action("admin-open revoke", staff)
+        await_state("the relogged owner is now offline with the same saved revision", lambda:
+                    bool(offline_row_name())
+                    and get(staff, "managerCustomRevision") == str(saved_revision))
+        action(f"revoke {saved_revision - 1} operator", staff)
+        await_state("stale revocation is denied", lambda: get(staff, "managerStatus") == "stale")
+        require(old_body.is_file() and owner_offline(), "Stale revision removed the offline body")
+        action(f"inspect-row {offline_row_name()[:8]} revoke", staff)
+        action("admin-revoke open", staff)
+        action("admin-revoke confirm", staff)
+        await_state("OP revokes the disconnected owner and retires the last body", lambda:
+                    get(staff, "managerStatus") == "revoked" and get(staff, "roster") == "" and not server_bodies())
+
+    restart(PUBLISHER, revoke_while_offline, suffix="-revoked-reconnect")
+    await_state("cold owner with stale saved preference falls back to Public default", lambda:
+                policy_matches((PUBLISHER,), LOW_UPLOAD_BYTES) and get(PUBLISHER, "clientMode") == "PUBLIC"
+                and get(PUBLISHER, "publisherKind") == "DEFAULT" and get(PUBLISHER, "localSource") == "true"
+                and get(PUBLISHER, "clientStatus") == "restore_unavailable"
+                and get(PUBLISHER, "selfModel") == get(PUBLISHER, "publisherModel"))
     action("near post-revoke")
-    await_state("both observers see the reconnected publisher's default", lambda:
-                all(state(role).get("publisherKind") == "DEFAULT" for role in VIEWERS))
-    require(state(PUBLISHER).get("offers") == state(PUBLISHER).get("up") == "0" and not server_bodies(),
-            "The publisher automatically restored an OP-revoked model")
-    note("After confirmed OP revocation and a new publisher JVM, the source was still available locally and Public used the default with zero offers or uploaded bytes.")
-
-    restart(PUBLISHER, lambda: publisher_preference.write_bytes(stale_preference), suffix="-stale-preference")
-    await_state("a stale pre-revocation preference cannot restore a withdrawn appearance", lambda:
-                state(PUBLISHER).get("publisherKind") == "DEFAULT"
-                and state(PUBLISHER).get("clientStatus") == "restore_unavailable")
-    require(state(PUBLISHER).get("offers") == state(PUBLISHER).get("up") == "0" and not server_bodies(),
-            "A stale client preference bypassed the durable OP withdrawal")
-    await_state("terminal recovery selects the acknowledged default for the owner", lambda:
-                state(PUBLISHER).get("selfModel") == state(PUBLISHER).get("publisherModel"))
-    note("A stale client preference could not undo an OP withdrawal. The owner returned to the approved default, with zero upload traffic.")
+    await_state("both observers see the original owner's public default", lambda:
+                all(get(role, "publisherKind") == "DEFAULT" for role in VIEWERS))
+    require(get(PUBLISHER, "offers") == get(PUBLISHER, "up") == "0" and not server_bodies(),
+            "A stale preference republished the revoked appearance")
+    note("The OP revoked the model while its owner was offline. The owner's next login kept Public mode and returned to the default with zero offers or upload bytes.")

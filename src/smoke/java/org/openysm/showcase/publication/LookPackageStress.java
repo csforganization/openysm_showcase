@@ -64,7 +64,7 @@ public final class LookPackageStress {
                 "hash includes the complete packed frame");
         check(descriptor.equals(LookPackage.pack(model, target, packed.length, descriptor.unpackedBytes())), "exact pack limits");
         check(Arrays.equals(packed, Files.readAllBytes(target)), "exact pack bytes with exact limits");
-        reject(LookPackage.Problem.SIZE, () -> LookPackage.pack(model, target, packed.length - 1, BODY_LIMIT));
+        reject(LookPackage.Problem.PACKED_SIZE, () -> LookPackage.pack(model, target, packed.length - 1, BODY_LIMIT));
         reject(LookPackage.Problem.SIZE, () -> LookPackage.pack(model, target, PACKED_LIMIT, descriptor.unpackedBytes() - 1));
 
         byte[] suffixed = Arrays.copyOf(packed, packed.length + 1);

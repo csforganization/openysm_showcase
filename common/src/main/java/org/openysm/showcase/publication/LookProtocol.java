@@ -17,11 +17,17 @@ import java.util.UUID;
 
 /** Versioned independently of Showcase’s directory transport and runtime package. */
 public final class LookProtocol {
-    public static final int VERSION = 5;
+    public static final int VERSION = 6;
     public static final int CHUNK_BYTES = 24 * 1024;
     public static final int PULL_WINDOW = 8;
-    public static final int MAX_PACKED = 32 * 1024 * 1024;
-    public static final int MAX_UNPACKED = 64 * 1024 * 1024;
+    public static final int BYTES_PER_MB = 1 << 20;
+    public static final int MIN_PACKED = 64 * 1024;
+    public static final int MAX_PACKED = 32 * BYTES_PER_MB;
+    public static final int MAX_UNPACKED = 64 * BYTES_PER_MB;
+    public static final int DEFAULT_UPLOADS_GLOBAL = 4;
+    public static final int DEFAULT_UPLOAD_WINDOW = 4;
+    public static final int DEFAULT_PULLS_PER_CLIENT = 2;
+    public static final int DEFAULT_PULLS_GLOBAL = 16;
     public static final int MAX_ACTION_TICKS = 20 * 60 * 5;
     public static final int MAX_VALUES = 64;
     public static final int MAX_EVENT_ARGUMENTS = 16;
@@ -37,13 +43,9 @@ public final class LookProtocol {
     private static final int ACTION_FLAG = 1 << 5;
     private static final HexFormat SHA256_HEX = HexFormat.of();
 
-    public record Limits(boolean uploads, int maxPacked, int maxUnpacked, int uploadsGlobal,
-                         int uploadWindow, int pullsPerClient, int pullsGlobal) {
+    public record Limits(int maxPacked) {
         public boolean valid() {
-            return maxPacked >= 64 * 1024 && maxPacked <= MAX_PACKED
-                    && maxUnpacked >= maxPacked && maxUnpacked <= MAX_UNPACKED
-                    && uploadsGlobal >= 1 && uploadsGlobal <= 32 && uploadWindow >= 1 && uploadWindow <= 8
-                    && pullsPerClient >= 1 && pullsPerClient <= 8 && pullsGlobal >= 1 && pullsGlobal <= 64;
+            return maxPacked >= MIN_PACKED && maxPacked <= MAX_PACKED;
         }
     }
 
@@ -79,7 +81,7 @@ public final class LookProtocol {
     public record ChangeLimits(long requestId, int page, Limits limits) implements Request {}
     public record Revoke(long requestId, int page, UUID owner, long revision) implements Request {}
     /** A null target closes the matching inspection. */
-    public record Inspect(long requestId, UUID target) implements Request {}
+    public record Inspect(long requestId, UUID target, long revision) implements Request {}
 
     public sealed interface Reply permits Policy, Appearance, Gone, UploadPermit, UploadResult, PullPart,
             PullFailed, ManagerPage, AppearanceState, ModelEvent, FormAction, Inspection {}
@@ -93,8 +95,7 @@ public final class LookProtocol {
     public record UploadResult(long intent, boolean ok, String status) implements Reply {}
     public record PullPart(long id, int offset, byte[] bytes) implements Reply {}
     public record PullFailed(long id, String status) implements Reply {}
-    public record Row(UUID player, String name, long revision, Mode mode, Kind kind, String model, int bytes,
-                      boolean pending) {}
+    public record Row(UUID player, String name, long revision, Kind kind, String model, int bytes, boolean online) {}
     public record ManagerPage(long requestId, int page, boolean more, Limits limits, String status, List<Row> rows) implements Reply {}
     /** A scoped view of one player's effective appearance, kept outside the world render state. */
     public record Inspection(long requestId, Appearance look, String status) implements Reply {}
@@ -152,7 +153,7 @@ public final class LookProtocol {
             }
             case Inspect m -> {
                 b.writeByte(13); b.writeVarLong(m.requestId); b.writeBoolean(m.target != null);
-                if (m.target != null) b.writeUUID(m.target);
+                if (m.target != null) { b.writeUUID(m.target); b.writeVarLong(m.revision); }
             }
             case Restore m -> {
                 b.writeByte(14); b.writeVarLong(m.intent); text(b, m.model);
@@ -203,8 +204,8 @@ public final class LookProtocol {
                 b.writeByte(7); b.writeVarLong(m.requestId); b.writeVarInt(m.page); b.writeBoolean(m.more); limits(b, m.limits); text(b, m.status);
                 b.writeVarInt(m.rows.size());
                 for (Row row : m.rows) {
-                    b.writeUUID(row.player); text(b, row.name); b.writeVarLong(row.revision); b.writeEnum(row.mode); b.writeEnum(row.kind);
-                    text(b, row.model); b.writeVarInt(row.bytes); b.writeBoolean(row.pending);
+                    b.writeUUID(row.player); text(b, row.name); b.writeVarLong(row.revision); b.writeEnum(row.kind);
+                    text(b, row.model); b.writeVarInt(row.bytes); b.writeBoolean(row.online);
                 }
             }
             case AppearanceState m -> {
@@ -259,7 +260,7 @@ public final class LookProtocol {
 
     private static Inspect readInspect(FriendlyByteBuf b) {
         long requestId = b.readVarLong();
-        return new Inspect(requestId, b.readBoolean() ? b.readUUID() : null);
+        return b.readBoolean() ? new Inspect(requestId, b.readUUID(), b.readVarLong()) : new Inspect(requestId, null, 0);
     }
 
     private static Inspection readInspection(FriendlyByteBuf b) {
@@ -355,7 +356,7 @@ public final class LookProtocol {
         if (count < 0 || count > PAGE_ROWS) throw new IllegalArgumentException("Invalid management page length");
         List<Row> rows = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            rows.add(new Row(b.readUUID(), text(b), b.readVarLong(), b.readEnum(Mode.class), b.readEnum(Kind.class),
+            rows.add(new Row(b.readUUID(), text(b), b.readVarLong(), b.readEnum(Kind.class),
                     text(b), b.readVarInt(), b.readBoolean()));
         }
         return new ManagerPage(requestId, page, more, limits, status, List.copyOf(rows));
@@ -370,12 +371,10 @@ public final class LookProtocol {
     private static void text(FriendlyByteBuf b, String value) { b.writeUtf(value, 128); }
 
     private static void limits(FriendlyByteBuf b, Limits l) {
-        b.writeBoolean(l.uploads); b.writeVarInt(l.maxPacked); b.writeVarInt(l.maxUnpacked);
-        b.writeVarInt(l.uploadsGlobal); b.writeVarInt(l.uploadWindow);
-        b.writeVarInt(l.pullsPerClient); b.writeVarInt(l.pullsGlobal);
+        b.writeVarInt(l.maxPacked);
     }
     private static Limits limits(FriendlyByteBuf b) {
-        return new Limits(b.readBoolean(), b.readVarInt(), b.readVarInt(), b.readVarInt(), b.readVarInt(), b.readVarInt(), b.readVarInt());
+        return new Limits(b.readVarInt());
     }
 
     private static void values(FriendlyByteBuf b, Map<String, Float> values) {

@@ -18,14 +18,12 @@ import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.publication.LookProtocol.Appearance;
 import org.openysm.showcase.publication.LookProtocol.Kind;
 import org.openysm.showcase.publication.LookProtocol.ManagerPage;
-import org.openysm.showcase.publication.LookProtocol.Mode;
 import org.openysm.showcase.publication.LookProtocol.Row;
 import org.openysm.showcase.publication.client.ShowcaseClient;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -276,11 +274,12 @@ public final class ShowcaseAdminScreen extends Screen {
     }
 
     private void inspectSelected() {
-        if (!permitted() || selectedPlayer == null) return;
+        Row row = selectedRow();
+        if (!permitted() || row == null) return;
         long previous = inspectionId;
         resetPreview();
         preview.showMessage(text("admin.preview_loading"));
-        inspectionId = ShowcaseClient.inspect(selectedPlayer);
+        inspectionId = ShowcaseClient.inspect(row.player(), row.revision());
         if (inspectionId == 0) {
             ShowcaseClient.stopInspection(previous);
             failInspection(text("admin.preview_unavailable"));
@@ -337,14 +336,6 @@ public final class ShowcaseAdminScreen extends Screen {
         inspectedLook = look;
         var info = connection.getPlayerInfo(look.player());
         var skin = info == null ? DefaultPlayerSkin.get(look.player()) : info.getSkin();
-        boolean local = localOnly(look.mode(), look.kind());
-        if (local || look.kind() == Kind.VANILLA || look.kind() == Kind.FORCED_VANILLA) {
-            Component note = local ? text("admin.preview_local") : Component.empty();
-            preview.showAvatar(skin, "", "", null, Map.of(), note);
-            inspectionDeadline = 0;
-            inspectionFailed = false;
-            return;
-        }
         ModelAssembly assembly = null;
         if (look.kind() == Kind.CUSTOM) {
             assembly = ShowcaseClient.inspectionAssembly();
@@ -397,16 +388,14 @@ public final class ShowcaseAdminScreen extends Screen {
 
     private void confirmRevoke() {
         Row row = selectedRow();
-        Appearance look = inspectedLook;
-        if (!permitted() || !canRevoke(row, look) || deadline != 0) return;
+        if (!permitted() || row == null || deadline != 0) return;
         int targetPage = page.page();
-        String model = look.model().isEmpty() ? kind(look.kind()).getString() : look.model();
         BooleanConsumer decision = confirmed -> {
-            if (confirmed && permitted()) startRequest(ShowcaseClient.revoke(targetPage, look.player(), look.revision()));
+            if (confirmed && permitted()) startRequest(ShowcaseClient.revoke(targetPage, row.player(), row.revision()));
             minecraft.gui.setScreen(this);
         };
         minecraft.gui.setScreen(new ConfirmScreen(decision,
-                text("admin.revoke"), text("admin.revoke_confirm", row.name(), fit(model, 132), look.revision()),
+                text("admin.revoke"), text("admin.revoke_confirm", row.name(), fit(row.model(), 132), row.revision()),
                 text("admin.revoke_short"), CommonComponents.GUI_CANCEL) {
             @Override
             protected void addButtons(LinearLayout layout) {
@@ -419,12 +408,6 @@ public final class ShowcaseAdminScreen extends Screen {
         });
     }
 
-    private static boolean canRevoke(Row row, Appearance look) {
-        return row != null && look != null && row.player().equals(look.player()) && look.mode() == Mode.PUBLIC
-                && (look.kind() == Kind.CUSTOM || look.kind() == Kind.DIRECTORY
-                || row.revision() == look.revision() && row.pending());
-    }
-
     private void updateWidgets() {
         boolean permitted = permitted();
         boolean ready = permitted && deadline == 0;
@@ -432,7 +415,7 @@ public final class ShowcaseAdminScreen extends Screen {
         limits.active = ready && page != null;
         previous.active = ready && page != null && (page.page() > 0 || rowOffset > 0);
         next.active = ready && page != null && (rowOffset < lastLocalPage(page) || page.more());
-        revoke.active = ready && canRevoke(selectedRow(), inspectedLook);
+        revoke.active = ready && selectedRow() != null;
         retry.visible = permitted && inspectionFailed && selectedPlayer != null;
         retry.active = ready && retry.visible;
         if (getFocused() == retry && !retry.visible || getFocused() == preview && !preview.active) clearFocus();
@@ -444,7 +427,9 @@ public final class ShowcaseAdminScreen extends Screen {
             if (Objects.equals(row, displayedRows.get(i))) continue;
             displayedRows.set(i, row);
             if (row != null) {
-                button.setMessage(Component.literal(fit(row.name(), button.getWidth() - 12)));
+                String presence = presence(row).getString();
+                int nameWidth = button.getWidth() - font.width(" · " + presence) - 12;
+                button.setMessage(Component.literal(fit(row.name(), nameWidth) + " · " + presence));
                 button.setTooltip(Tooltip.create(rowInfo(row)));
             } else if (getFocused() == button) {
                 clearFocus();
@@ -465,18 +450,11 @@ public final class ShowcaseAdminScreen extends Screen {
     }
 
     private Component rowInfo(Row row) {
-        Component kind = effectiveKind(row.mode(), row.kind());
-        if (row.pending()) kind = text("admin.pending_kind", kind);
-        String model = localOnly(row.mode(), row.kind()) || row.model().isEmpty() ? "—" : row.model();
-        return text("admin.row_details", row.name(), model, kind, row.revision(), row.bytes());
+        return text("admin.row_details", row.name(), presence(row), row.model(), kind(row.kind()), row.revision(), row.bytes());
     }
 
-    private static Component effectiveKind(Mode mode, Kind kind) {
-        return localOnly(mode, kind) ? text("mode.local") : kind(kind);
-    }
-
-    private static boolean localOnly(Mode mode, Kind kind) {
-        return mode == Mode.LOCAL && kind != Kind.FORCED_DIRECTORY && kind != Kind.FORCED_VANILLA;
+    private static Component presence(Row row) {
+        return text(row.online() ? "admin.online" : "admin.offline");
     }
 
     private static Component kind(Kind kind) {
@@ -520,11 +498,9 @@ public final class ShowcaseAdminScreen extends Screen {
 
     private void drawSelection(GuiGraphicsExtractor graphics, Row row, int mouseX, int mouseY) {
         Appearance look = inspectedLook;
-        Component kind = look == null ? effectiveKind(row.mode(), row.kind()) : effectiveKind(look.mode(), look.kind());
-        if (row.pending() && (look == null || look.revision() == row.revision())) kind = text("admin.pending_kind", kind);
-        boolean localOnly = look == null ? localOnly(row.mode(), row.kind()) : localOnly(look.mode(), look.kind());
-        String model = localOnly ? "" : look == null ? row.model() : look.model();
-        String texture = localOnly || look == null ? "" : look.texture();
+        Component kind = kind(look == null ? row.kind() : look.kind());
+        String model = look == null ? row.model() : look.model();
+        String texture = look == null ? "" : look.texture();
         int limit = preview.getWidth();
         int x = preview.getX();
         int y = preview.getBottom() + 4;

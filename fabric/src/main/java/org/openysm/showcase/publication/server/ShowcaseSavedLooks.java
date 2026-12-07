@@ -14,6 +14,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Pattern;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -25,10 +26,18 @@ final class ShowcaseSavedLooks {
     private static final Pattern KEY = Pattern.compile("[a-f0-9]{64}");
     private static final Gson GSON = new Gson();
     final Path directory;
-    private final Map<UUID, Entry> entries = new HashMap<>();
+    private final Map<UUID, Snapshot> entries = new HashMap<>();
+    // Keep old client revisions from matching a newly opened server session.
+    private long revision = ThreadLocalRandom.current().nextLong(1L << 52);
     private boolean complete = true;
 
-    record Entry(String model, String texture, UUID blob, LookPackage.Descriptor body) {
+    record Snapshot(long revision, Entry entry) {}
+
+    record Entry(String model, String texture, UUID blob, LookPackage.Descriptor body, String name) {
+        Entry(String model, String texture, UUID blob, LookPackage.Descriptor body) {
+            this(model, texture, blob, body, null);
+        }
+
         boolean valid() {
             return model != null && texture != null && ShowcaseServer.safeText(model, false)
                     && ShowcaseServer.safeText(texture, body != null)
@@ -57,16 +66,22 @@ final class ShowcaseSavedLooks {
                     continue;
                 }
                 Entry entry = read(file);
-                if (entry != null) entries.put(player, entry);
+                if (entry != null) entries.put(player, new Snapshot(nextRevision(), entry));
                 else complete = false;
             }
         }
     }
 
     Path packagePath(UUID blob) { return directory.resolve(blob + ".look"); }
-    boolean references(UUID blob) { return entries.values().stream().anyMatch(entry -> blob.equals(entry.blob())); }
+    boolean references(UUID blob) { return entries.values().stream().anyMatch(saved -> blob.equals(saved.entry().blob())); }
     private Path recordPath(UUID player) { return directory.resolve(player + ".json"); }
-    Entry get(UUID player) { return entries.get(player); }
+    long nextRevision() { return ++revision; }
+    Snapshot snapshot(UUID player) { return entries.get(player); }
+    Map<UUID, Snapshot> snapshots() { return Map.copyOf(entries); }
+    Entry get(UUID player) {
+        Snapshot saved = snapshot(player);
+        return saved == null ? null : saved.entry();
+    }
     boolean complete() { return complete; }
 
     private static Entry read(Path path) {
@@ -83,7 +98,7 @@ final class ShowcaseSavedLooks {
     }
 
     boolean put(UUID player, Entry entry) {
-        if (entry.equals(entries.get(player))) return true;
+        if (entry.equals(get(player))) return true;
         if (!entry.valid() || entries.size() >= MAX_PLAYERS && !entries.containsKey(player)) return false;
         Path temp = null;
         try {
@@ -92,7 +107,7 @@ final class ShowcaseSavedLooks {
             temp = Files.createTempFile(directory, "record-", ".tmp");
             Files.write(temp, bytes);
             Files.move(temp, recordPath(player), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            entries.put(player, entry);
+            entries.put(player, new Snapshot(nextRevision(), entry));
             return true;
         } catch (IOException failure) {
             OpenYsmShowcase.LOGGER.warn("[Showcase] Could not persist a player's appearance", failure);

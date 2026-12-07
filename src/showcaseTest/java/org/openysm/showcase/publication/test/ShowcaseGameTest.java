@@ -98,6 +98,7 @@ public final class ShowcaseGameTest {
                 server.getPlayerList().getPlayer("ViewerB").getAbilities().flying = true;
                 server.getPlayerList().getPlayer("ViewerB").onUpdateAbilities();
             }
+            case "near-viewer-a" -> command(server, "execute in minecraft:overworld run tp ViewerA " + LOCATIONS.get("ViewerA"));
             case "near" -> {
                 command(server, "execute in minecraft:overworld run tp ViewerA " + LOCATIONS.get("ViewerA"));
                 command(server, "execute in minecraft:overworld run tp ViewerB " + LOCATIONS.get("ViewerB"));

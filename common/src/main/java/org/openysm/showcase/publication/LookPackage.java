@@ -39,7 +39,7 @@ public final class LookPackage {
     public record Descriptor(String sha256, int packedBytes, int unpackedBytes) {}
 
     /** Stable diagnostic categories; they do not change the runtime package format. */
-    public enum Problem { AUDIO, EXPRESSION, TEXTURE, SIZE }
+    public enum Problem { AUDIO, EXPRESSION, TEXTURE, SIZE, PACKED_SIZE }
 
     public static final class Rejected extends IOException {
         @java.io.Serial
@@ -62,13 +62,13 @@ public final class LookPackage {
         checkLimits(maxPacked, maxUnpacked);
         MessageDigest sha256 = digest();
         try (var file = new BufferedOutputStream(Files.newOutputStream(target), BUFFER_BYTES)) {
-            var packed = new LimitedOutput(new DigestOutputStream(file, sha256), maxPacked);
+            var packed = new LimitedOutput(new DigestOutputStream(file, sha256), maxPacked, Problem.PACKED_SIZE);
             var header = new DataOutputStream(packed);
             header.writeInt(MAGIC);
             header.writeInt(VERSION);
             try (var compressed = LookPackageFrame.output(packed)) {
                 var body = new BufferedOutputStream(compressed, BUFFER_BYTES);
-                var raw = new LimitedOutput(body, maxUnpacked);
+                var raw = new LimitedOutput(body, maxUnpacked, Problem.SIZE);
                 LookPackagePayload.write(new DataOutputStream(raw), raw::remaining, model);
                 body.flush();
                 compressed.closeWithoutClosingParentStream();
@@ -188,9 +188,12 @@ public final class LookPackage {
     private static final class LimitedOutput extends FilterOutputStream {
         private int remaining;
 
-        LimitedOutput(OutputStream target, int remaining) {
+        private final Problem problem;
+
+        LimitedOutput(OutputStream target, int remaining, Problem problem) {
             super(target);
             this.remaining = remaining;
+            this.problem = problem;
         }
 
         int remaining() { return remaining; }
@@ -208,7 +211,7 @@ public final class LookPackage {
         }
 
         private void spend(int length) throws IOException {
-            if (length > remaining) throw rejected(Problem.SIZE, "size limit exceeded while packing");
+            if (length > remaining) throw rejected(problem, "size limit exceeded while packing");
             remaining -= length;
         }
     }

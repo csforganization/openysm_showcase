@@ -5,7 +5,6 @@ import org.openysm.showcase.capability.AuthModelsCapability;
 import org.openysm.showcase.capability.ModelInfoCapability;
 import org.openysm.showcase.config.ServerConfig;
 import org.openysm.showcase.model.ServerModelManager;
-import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.publication.LookProtocol.*;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
@@ -20,6 +19,7 @@ import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.permissions.Permissions;
+import net.minecraft.server.players.NameAndId;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.storage.LevelResource;
 import org.jetbrains.annotations.Nullable;
@@ -42,7 +42,6 @@ import static org.openysm.showcase.publication.LookProtocol.PAGE_ROWS;
 public final class ShowcaseServer {
     private static final Map<MinecraftServer, ShowcaseServer> SERVERS = new HashMap<>();
     private static final int POLICY_POLL_TICKS = 20;
-    private static final int INSPECTION_UPDATE_TICKS = 4;
     private static final double MAX_VALUE_MAGNITUDE = 1_000_000;
 
     private final MinecraftServer server;
@@ -53,8 +52,6 @@ public final class ShowcaseServer {
     private final Map<Peer, ActiveInspection> inspections = new LinkedHashMap<>();
     private Limits limits = ServerConfig.getShowcaseLimits();
     private Defaults defaults = currentDefaults();
-    private long revision;
-    private long tick;
     private int untilPolicyPoll = POLICY_POLL_TICKS;
 
     private ShowcaseServer(MinecraftServer server, ShowcaseFiles files) {
@@ -144,10 +141,6 @@ public final class ShowcaseServer {
         }
     }
 
-    Limits limits() {
-        return limits;
-    }
-
     boolean canChoose(Peer peer) {
         return ServerConfig.CAN_SWITCH_MODEL.get() && !hasLegacyOverride(peer);
     }
@@ -180,12 +173,7 @@ public final class ShowcaseServer {
                 }
             }
             case UploadPart part -> transfers.uploadPart(peer, part, now);
-            case Pull pull -> {
-                if (peer.pullRate.take(now)) {
-                    refreshLimits();
-                    transfers.pull(peer, pull, now);
-                }
-            }
+            case Pull pull -> { if (peer.pullRate.take(now)) transfers.pull(peer, pull, now); }
             case PullAck ack -> transfers.ack(peer, ack, now);
             case CancelPull cancel -> transfers.cancel(peer, cancel);
             case Cosmetics cosmetics -> { if (peer.cosmeticsRate.take(now)) cosmetics(peer, cosmetics); }
@@ -205,7 +193,7 @@ public final class ShowcaseServer {
             return;
         }
         if (previous != null) disconnect(previous.connection);
-        Peer peer = new Peer(player, ++revision);
+        Peer peer = new Peer(player, files.saved.nextRevision());
         peer.helloRate.take(System.nanoTime());
         applyLegacyOverride(peer);
         peers.put(peer.id, peer);
@@ -242,7 +230,9 @@ public final class ShowcaseServer {
             } else if (!peer.directoryRate.take(now)) {
                 peer.selectFailure = "rate_limited";
             } else if (canChoose(peer) && directoryUsable(peer, select.directory(), select.texture())) {
-                if (files.saved.put(peer.id, new ShowcaseSavedLooks.Entry(select.directory(), select.texture(), null, null))) {
+                var entry = new ShowcaseSavedLooks.Entry(select.directory(), select.texture(), null, null,
+                        peer.player().getScoreboardName());
+                if (save(peer, entry)) {
                     peer.kind = Kind.DIRECTORY;
                     peer.model = select.directory();
                     peer.texture = select.texture();
@@ -271,7 +261,6 @@ public final class ShowcaseServer {
         peer.kind = Kind.DEFAULT;
         peer.model = peer.texture = "";
         peer.selectFailure = null;
-        refreshLimits();
         if (applyLegacyOverride(peer) || !canChoose(peer)) {
             failRestore(peer, "switch_denied");
             return;
@@ -280,7 +269,8 @@ public final class ShowcaseServer {
             failRestore(peer, "rate_limited");
             return;
         }
-        ShowcaseSavedLooks.Entry saved = files.saved.get(peer.id);
+        var snapshot = files.saved.snapshot(peer.id);
+        var saved = snapshot == null ? null : snapshot.entry();
         if (saved == null || !saved.model().equals(request.model())
                 || !(saved.body() == null ? "" : saved.body().sha256()).equals(request.hash())) {
             failRestore(peer, "restore_unavailable");
@@ -288,6 +278,7 @@ public final class ShowcaseServer {
         }
         if (saved.body() == null) {
             if (directoryUsable(peer, saved.model(), saved.texture())) {
+                peer.saved = snapshot;
                 peer.kind = Kind.DIRECTORY;
                 peer.model = saved.model();
                 peer.texture = saved.texture();
@@ -295,19 +286,14 @@ public final class ShowcaseServer {
             } else failRestore(peer, "directory_denied");
             return;
         }
-        if (!limits.uploads() || !ShowcaseTransfers.fits(limits, saved.body().packedBytes(), saved.body().unpackedBytes())) {
-            failRestore(peer, limits.uploads() ? "size_limit" : "uploads_disabled");
-            return;
-        }
+        peer.saved = snapshot;
         peer.restoring = true;
         transfers.restoreSaved(saved, content -> {
             if (!connected(peer) || !peer.restoring || peer.intent != request.intent()) return;
             peer.restoring = false;
-            if (content == null || !saved.equals(files.saved.get(peer.id))) failRestore(peer, "restore_unavailable");
+            if (content == null || snapshot != files.saved.snapshot(peer.id)) failRestore(peer, "restore_unavailable");
             else if (!canChoose(peer)) failRestore(peer, "switch_denied");
-            else if (!limits.uploads() || !ShowcaseTransfers.fits(limits, saved.body().packedBytes(), saved.body().unpackedBytes())) {
-                failRestore(peer, limits.uploads() ? "size_limit" : "uploads_disabled");
-            } else {
+            else {
                 content.references++;
                 applyPublication(peer, saved.model(), saved.texture(), content);
             }
@@ -315,8 +301,15 @@ public final class ShowcaseServer {
     }
 
     private void failRestore(Peer peer, String reason) {
+        peer.saved = null;
         peer.selectFailure = reason;
         pendingSelects.add(peer);
+    }
+
+    private boolean save(Peer peer, ShowcaseSavedLooks.Entry entry) {
+        if (!files.saved.put(peer.id, entry)) return false;
+        peer.saved = files.saved.snapshot(peer.id);
+        return true;
     }
 
     private boolean forgetSaved(UUID owner) {
@@ -383,8 +376,9 @@ public final class ShowcaseServer {
             send(peer, new UploadResult(peer.intent, false, "appearance_save_failed"));
             return;
         }
-        var saved = new ShowcaseSavedLooks.Entry(offer.label(), offer.texture(), files.preservedId(content.path), content.descriptor);
-        if (!files.saved.put(peer.id, saved)) {
+        var saved = new ShowcaseSavedLooks.Entry(offer.label(), offer.texture(), files.preservedId(content.path),
+                content.descriptor, peer.player().getScoreboardName());
+        if (!save(peer, saved)) {
             transfers.release(content);
             send(peer, new UploadResult(peer.intent, false, "appearance_save_failed"));
             return;
@@ -394,7 +388,7 @@ public final class ShowcaseServer {
     }
 
     private void applyPublication(Peer peer, String model, String texture, ShowcaseTransfers.Content content) {
-        peer.revision = ++revision;
+        peer.revision = files.saved.nextRevision();
         peer.kind = Kind.CUSTOM;
         peer.model = model;
         peer.texture = texture;
@@ -407,9 +401,10 @@ public final class ShowcaseServer {
 
     private void clearPublication(Peer peer) {
         pendingSelects.remove(peer);
-        peer.revision = ++revision;
+        peer.revision = files.saved.nextRevision();
         peer.offerAllowed = false;
         peer.restoring = false;
+        peer.saved = null;
         transfers.stopUpload(peer, null);
         if (peer.content != null) {
             transfers.cancelTarget(peer.id, "stale");
@@ -462,9 +457,11 @@ public final class ShowcaseServer {
         }
         if (newKeys + peer.values.size() > MAX_VALUES) return;
         if (!peer.texture.equals(cosmetics.texture())) {
-            var saved = files.saved.get(peer.id);
-            if (saved == null || !files.saved.put(peer.id,
-                    new ShowcaseSavedLooks.Entry(saved.model(), cosmetics.texture(), saved.blob(), saved.body()))) {
+            var current = peer.saved;
+            if (current == null || current != files.saved.snapshot(peer.id)) return;
+            var saved = current.entry();
+            if (!save(peer, new ShowcaseSavedLooks.Entry(saved.model(), cosmetics.texture(), saved.blob(), saved.body(),
+                    peer.player().getScoreboardName()))) {
                 send(peer, new UploadResult(peer.intent, false, "appearance_save_failed"));
                 return;
             }
@@ -518,9 +515,6 @@ public final class ShowcaseServer {
             clearPublication(peer);
             transfers.cancelViewer(peer, null);
         }
-        for (var entry : List.copyOf(inspections.entrySet())) {
-            if (entry.getValue().connection == handler) stopInspection(entry.getKey(), "stale");
-        }
     }
 
     private void tick() {
@@ -553,7 +547,7 @@ public final class ShowcaseServer {
             for (Peer peer : peers.values()) {
                 sendPolicy(peer);
                 if (peer.kind == Kind.DEFAULT) {
-                    peer.revision = ++revision;
+                    peer.revision = files.saved.nextRevision();
                     broadcast(peer, appearance(peer));
                 }
             }
@@ -600,58 +594,57 @@ public final class ShowcaseServer {
     private void applyLimits(Limits next) {
         limits = next;
         for (Peer peer : peers.values()) {
-            if (peer.content != null && !next.uploads()) {
-                withdraw(peer, "uploads_disabled");
-            } else if (peer.content != null && !ShowcaseTransfers.fits(next,
-                    peer.content.descriptor.packedBytes(), peer.content.descriptor.unpackedBytes())) {
-                withdraw(peer, "size_limit");
-            } else {
-                transfers.enforceUploadLimits(peer);
-            }
+            transfers.enforceUploadLimits(peer);
             sendPolicy(peer);
         }
     }
 
     private String revoke(Peer actor, Revoke request) {
-        Peer target = peers.get(request.owner());
-        if (request.revision() <= 0 || target == null || !connected(target)
-                || target.mode != Mode.PUBLIC || target.revision != request.revision()
-                || (target.kind != Kind.CUSTOM && target.kind != Kind.DIRECTORY
-                && target.upload == null && !target.offerAllowed)) {
+        UUID owner = request.owner();
+        var saved = files.saved.snapshot(owner);
+        if (saved == null || saved.revision() != request.revision()) {
             OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} received stale revocation for owner {} revision {}",
-                    actor.id, request.owner(), request.revision());
+                    actor.id, owner, request.revision());
             return "stale";
         }
-        if (!forgetSaved(target.id)) return "appearance_save_failed";
-        withdraw(target, "revoked");
-        OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} revoked owner {} revision {} (current revision {})",
-                actor.id, target.id, request.revision(), target.revision);
+        if (!forgetSaved(owner)) return "appearance_save_failed";
+        Peer target = peers.get(owner);
+        if (target != null && connected(target) && target.saved == saved) withdraw(target, "revoked");
+        OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} revoked owner {} revision {}",
+                actor.id, owner, request.revision());
         return "revoked";
     }
 
     private void managerPage(Peer actor, int requestedPage, long requestId, String status) {
-        List<ServerPlayer> rows = server.getPlayerList().getPlayers().stream()
-                .filter(ShowcaseServer::accepting)
-                .sorted(Comparator.comparing(ServerPlayer::getScoreboardName).thenComparing(ServerPlayer::getUUID))
+        var rows = files.saved.snapshots().entrySet().stream()
+                .map(entry -> savedRow(entry.getKey(), entry.getValue()))
+                .sorted(Comparator.comparing(Row::name).thenComparing(Row::player))
                 .toList();
         int page = Math.clamp(requestedPage, 0, Math.max(0, (rows.size() - 1) / PAGE_ROWS));
         int from = page * PAGE_ROWS;
         int to = Math.min(rows.size(), from + PAGE_ROWS);
-        List<Row> results = new ArrayList<>(to - from);
-        for (int i = from; i < to; i++) {
-            ServerPlayer player = rows.get(i);
-            Peer peer = livePeer(player);
-            Appearance look = sharedAppearance(player, peer);
-            results.add(new Row(look.player(), player.getScoreboardName(), look.revision(), look.mode(), look.kind(),
-                    look.model(), look.packedBytes(), peer != null && peer.upload != null));
+        send(actor, new ManagerPage(requestId, page, to < rows.size(), limits, status, rows.subList(from, to)));
+    }
+
+    private Row savedRow(UUID owner, ShowcaseSavedLooks.Snapshot snapshot) {
+        var entry = snapshot.entry();
+        ServerPlayer player = server.getPlayerList().getPlayer(owner);
+        boolean online = accepting(player);
+        String name = online ? player.getScoreboardName() : entry.name();
+        if (name == null || !safeText(name, false)) {
+            name = server.services().nameToIdCache().get(owner).map(NameAndId::name)
+                    .filter(cached -> safeText(cached, false)).orElseGet(owner::toString);
         }
-        send(actor, new ManagerPage(requestId, page, to < rows.size(), limits, status, results));
+        var body = entry.body();
+        return new Row(owner, name, snapshot.revision(), body == null ? Kind.DIRECTORY : Kind.CUSTOM,
+                entry.model(), body == null ? 0 : body.packedBytes(), online);
     }
 
     private void inspect(Peer actor, Inspect request, long now) {
         ActiveInspection active = inspections.get(actor);
         long requestId = request.requestId();
-        if (request.target() == null) {
+        UUID owner = request.target();
+        if (owner == null) {
             if (active != null && active.id == requestId) stopInspection(actor, null);
             return;
         }
@@ -662,35 +655,34 @@ public final class ShowcaseServer {
             if (actor.inspectionRejectionRate.take(now)) send(actor, new Inspection(requestId, null, "rate_limited"));
             return;
         }
-        ServerPlayer target = server.getPlayerList().getPlayer(request.target());
-        String reason = inspectionBlockReason(actor, target);
-        if (reason != null) {
-            if (reason.equals("denied")) sendPolicy(actor);
-            send(actor, new Inspection(requestId, null, reason));
-        } else {
-            Appearance look = sharedAppearance(target, livePeer(target));
-            if (send(actor, new Inspection(requestId, look, "ok"))) {
-                inspections.put(actor, new ActiveInspection(requestId, target.connection, look));
-            }
+        if (!operator(actor)) {
+            sendPolicy(actor);
+            send(actor, new Inspection(requestId, null, "denied"));
+            return;
+        }
+        var snapshot = files.saved.snapshot(owner);
+        if (snapshot == null || snapshot.revision() != request.revision()) {
+            send(actor, new Inspection(requestId, null, "stale"));
+            return;
+        }
+        var saved = snapshot.entry();
+        var body = saved.body();
+        Appearance look = new Appearance(owner, snapshot.revision(), 0, Mode.PUBLIC,
+                body == null ? Kind.DIRECTORY : Kind.CUSTOM, saved.model(), saved.texture(),
+                body == null ? "" : body.sha256(), body == null ? 0 : body.packedBytes(),
+                body == null ? 0 : body.unpackedBytes(), "", 0, 0, Map.of());
+        if (send(actor, new Inspection(requestId, look, "ok"))) {
+            inspections.put(actor, new ActiveInspection(requestId, owner, snapshot));
         }
     }
 
     private void refreshInspections() {
-        boolean update = ++tick % INSPECTION_UPDATE_TICKS == 0;
-        if (inspections.isEmpty()) return;
         for (var entry : List.copyOf(inspections.entrySet())) {
             Peer actor = entry.getKey();
-            ActiveInspection inspection = entry.getValue();
-            ServerPlayer target = currentTarget(inspection);
-            String reason = inspectionBlockReason(actor, target);
-            if (reason != null) {
-                stopInspection(actor, connected(actor) ? reason : null);
-            } else if (update) {
-                Appearance look = sharedAppearance(target, livePeer(target));
-                if (!look.equals(inspection.sent)) {
-                    if (!send(actor, new Inspection(inspection.id, look, "ok"))) stopInspection(actor, null);
-                    else inspection.sent = look;
-                }
+            if (!connected(actor)) stopInspection(actor, null);
+            else {
+                String reason = inspectionBlockReason(actor, entry.getValue());
+                if (reason != null) stopInspection(actor, reason);
             }
         }
     }
@@ -702,24 +694,18 @@ public final class ShowcaseServer {
         if (reason != null) send(actor, new Inspection(inspection.id, null, reason));
     }
 
-    private ServerPlayer currentTarget(ActiveInspection inspection) {
-        ServerPlayer target = server.getPlayerList().getPlayer(inspection.sent.player());
-        return target != null && target.connection == inspection.connection ? target : null;
+    private String inspectionBlockReason(Peer actor, ActiveInspection inspection) {
+        if (!operator(actor)) return "denied";
+        return inspection == null || files.saved.snapshot(inspection.owner) != inspection.saved ? "stale" : null;
     }
 
-    private String inspectionBlockReason(Peer actor, ServerPlayer target) {
-        if (!connected(actor) || !operator(actor)) return "denied";
-        return accepting(target) ? null : "stale";
-    }
-
-    private String inspectionPullBlockReason(Peer actor, Peer target, Pull pull) {
+    private String inspectionPullBlockReason(Peer actor, Pull pull) {
+        if (!connected(actor)) return "denied";
         ActiveInspection inspection = inspections.get(actor);
-        ServerPlayer player = inspection == null ? null : currentTarget(inspection);
-        String reason = inspectionBlockReason(actor, player);
+        String reason = inspectionBlockReason(actor, inspection);
         if (reason != null) return reason;
-        if (target == null || !connected(target) || inspection.id != pull.inspectionId() || player != target.player()
-                || !pull.target().equals(target.id) || inspection.sent.revision() != pull.revision()
-                || target.revision != pull.revision() || target.mode != Mode.PUBLIC || target.kind != Kind.CUSTOM) return "stale";
+        if (inspection.id != pull.inspectionId() || !inspection.owner.equals(pull.target())
+                || inspection.saved.revision() != pull.revision() || inspection.saved.entry().body() == null) return "stale";
         return null;
     }
 
@@ -752,30 +738,6 @@ public final class ShowcaseServer {
                 actionExpired ? 0 : peer.actionStart, actionExpired ? 0 : peer.actionEnd, Map.copyOf(peer.values));
     }
 
-    private Appearance sharedAppearance(ServerPlayer player, Peer peer) {
-        if (peer != null) return appearance(peer, 0);
-        var capability = ModelInfoCapability.get(player).orElse(null);
-        Kind kind = Kind.VANILLA;
-        String model = "";
-        String texture = "";
-        if (capability != null) {
-            if (capability.isDisabled()) {
-                kind = Kind.FORCED_VANILLA;
-            } else if (capability.isMandatory() || NetworkHandler.isPlayerConnected(player)) {
-                String selected = capability.getModelId();
-                String skin = capability.getSelectTexture();
-                if (safeText(selected, false) && safeText(skin, false)
-                        && ServerModelManager.getServerModelInfo().containsKey(selected)) {
-                    kind = capability.isMandatory() ? Kind.FORCED_DIRECTORY : Kind.DIRECTORY;
-                    model = selected;
-                    texture = skin;
-                }
-            }
-        }
-        Mode mode = kind == Kind.DIRECTORY ? Mode.PUBLIC : Mode.VANILLA;
-        return new Appearance(player.getUUID(), 0, 0, mode, kind, model, texture, "", 0, 0, "", 0, 0, Map.of());
-    }
-
     private void broadcast(Peer peer, Reply message) {
         send(peer, message);
         broadcastTracking(peer, message);
@@ -792,11 +754,6 @@ public final class ShowcaseServer {
 
     Peer peer(UUID uuid) {
         return peers.get(uuid);
-    }
-
-    private Peer livePeer(ServerPlayer player) {
-        Peer peer = peers.get(player.getUUID());
-        return peer != null && peer.connection == player.connection && peer.player() == player ? peer : null;
     }
 
     boolean connected(Peer peer) {
@@ -832,8 +789,13 @@ public final class ShowcaseServer {
             return player.isInvisibleTo(viewer.player()) && !player.isCurrentlyGlowing() ? "not_visible" : null;
         }
 
-        @Override public String inspectionPullBlockReason(Peer actor, Peer target, Pull pull) {
-            return ShowcaseServer.this.inspectionPullBlockReason(actor, target, pull);
+        @Override public String inspectionPullBlockReason(Peer actor, Pull pull) {
+            return ShowcaseServer.this.inspectionPullBlockReason(actor, pull);
+        }
+
+        @Override public ShowcaseSavedLooks.Entry inspectionEntry(Peer actor, Pull pull) {
+            ActiveInspection inspection = inspections.get(actor);
+            return inspection == null ? null : inspection.saved.entry();
         }
 
         @Override public void publish(Peer peer, Offer offer, ShowcaseTransfers.Content content) {
@@ -860,17 +822,7 @@ public final class ShowcaseServer {
 
     private record Defaults(String model, String texture) {}
 
-    private static final class ActiveInspection {
-        final long id;
-        final ServerGamePacketListenerImpl connection;
-        Appearance sent;
-
-        ActiveInspection(long id, ServerGamePacketListenerImpl connection, Appearance sent) {
-            this.id = id;
-            this.connection = connection;
-            this.sent = sent;
-        }
-    }
+    private record ActiveInspection(long id, UUID owner, ShowcaseSavedLooks.Snapshot saved) {}
 
     /** Appearance keys retain their authored text, including Minecraft formatting markers. */
     static boolean safeText(String value, boolean allowEmpty) {
@@ -916,6 +868,7 @@ public final class ShowcaseServer {
         boolean offerAllowed;
         boolean restoring;
         String selectFailure;
+        ShowcaseSavedLooks.Snapshot saved;
         ShowcaseTransfers.Content content;
         ShowcaseTransfers.Upload upload;
 

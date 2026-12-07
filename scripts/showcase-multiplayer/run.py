@@ -27,7 +27,7 @@ API = "0.161.1+26.2"
 GAMETEST = "4.0.23+4a7fa0819e"
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.11+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.12+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -140,7 +140,7 @@ def build_fixture(javac, work, client, mod, api, gametest, mode):
     if mode == "smoke":
         del mixins["client"]
         metadata["entrypoints"]["client"].pop()
-    if mode in ("actions", "experience"):
+    if mode in ("actions", "experience", "restart-policy"):
         mixins["client"].append("ModelMenuTooltipAccessor")
     if mode == "actions":
         mixins["client"].extend(("ActionSeekMixin", "AnimationObservationMixin", "AudioObservationMixin"))
@@ -148,9 +148,8 @@ def build_fixture(javac, work, client, mod, api, gametest, mode):
         mixins["client"].append("AnimationObservationMixin")
     if mode == "experience":
         mixins["client"].extend(("PackObservationMixin", "WorldAppearanceObservationMixin", "VanillaAppearanceObservationMixin"))
-        with zipfile.ZipFile(mod) as archive:
-            if "org/openysm/showcase/client/gui/AdminLookPreview.class" in archive.namelist():
-                mixins["client"].append("AdminPreviewObservationMixin")
+    if mode in ("experience", "restart-policy"):
+        mixins["client"].append("AdminPreviewObservationMixin")
     with zipfile.ZipFile(fixture, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("fabric.mod.json", json.dumps(metadata))
         archive.writestr(mixin_name, json.dumps(mixins))
@@ -304,7 +303,9 @@ def main():
     mode.add_argument("--stress-rounds", type=int, nargs="?", const=6, choices=range(2, 13), metavar="2..12",
                       help="Run six real clients with simultaneous model publication (default six rounds).")
     mode.add_argument("--restart-policy", action="store_true",
-                      help="Verify limits persistence, temporary body cleanup and client restoration across a server restart.")
+                      help="Verify the upload cap across restart, restoration and management of a saved offline player.")
+    mode.add_argument("--migrate-policy", action="store_true",
+                      help="Seed a legacy upload policy and verify cap migration, restart and the saved-player roster.")
     parser.add_argument("--action-source", type=Path, help="Use an exported MXC of the generated action fixture with --actions.")
     parser.add_argument("--player-cache", action="store_true", help="Verify per-player disk cache replacement in the main scenario.")
     parser.add_argument("--picker-refresh", action="store_true", help="Exercise rescanning the model picker with --experience.")
@@ -367,7 +368,8 @@ def export_evidence(work, destination):
         raise RuntimeError("Evidence directory must be outside the isolated instance")
     destination.mkdir(parents=True, exist_ok=False)
     for source in (work / "scenario.txt", work / "gametest.xml", work / "gametest-restarted.xml",
-                   work / "signals/server-io-stats", work / "signals/inspection-custom.png"):
+                   work / "signals/server-io-stats", work / "signals/inspection-custom.png",
+                   work / "signals-restarted/inspection-offline.png"):
         if source.is_file():
             shutil.copyfile(source, destination / source.name)
     print(f"Showcase evidence: {destination}", flush=True)
@@ -384,17 +386,13 @@ def run(args, work):
         server_mod = work / ("server-input-" + server_source.name)
         shutil.copyfile(server_source, server_mod)
         print(f"Dedicated server OpenYSM SHA-256: {hashlib.sha256(server_mod.read_bytes()).hexdigest()}", flush=True)
-    if args.experience:
-        with zipfile.ZipFile(mod) as archive:
-            version = json.loads(archive.read("fabric.mod.json"))["version"]
-            args.reconnect_baseline = (version == "1.2.0-dev.7+mc26.2"
-                                       and "org/openysm/showcase/client/gui/AdminLookPreview.class" not in archive.namelist())
+    restart_policy = args.restart_policy or args.migrate_policy
     java_home = args.jdk or os.environ.get("JAVA_HOME")
     java = str(Path(java_home).resolve() / "bin/java") if java_home else "java"
     javac = str(Path(java_home).resolve() / "bin/javac") if java_home else "javac"
     client, server, api, gametest, natives, assets, asset_index, main_class = launch_inputs(args.gradle_home.resolve(), work)
     mode = ("smoke" if args.bind_smoke else "actions" if args.actions else "experience" if args.experience
-            else "model-motion" if args.model_motion else "current")
+            else "model-motion" if args.model_motion else "restart-policy" if restart_policy else "current")
     env = sanitized_env()
     processors = 2 if args.stress_rounds else 4
     if args.stress_rounds:
@@ -419,6 +417,14 @@ def run(args, work):
         old_fixture = build_fixture(javac, work, client, old_mod, api, gametest, "old-peer")
     serv_dir = work / "server"
     setup_instance(serv_dir, [server_mod, api, gametest, fixture])
+    if args.migrate_policy:
+        # The dedicated GameTest uses the default world directory. Give the world override a distinct cap.
+        for directory, packed in (("config", 1_048_576), ("world/serverconfig", 786_432)):
+            config = serv_dir / directory / "openysm_showcase-server.toml"
+            config.parent.mkdir(parents=True)
+            config.write_text(f"[showcase]\nAllowUploads = false\nMaxPackedBytes = {packed}\n"
+                              "MaxUnpackedBytes = 1572864\nUploadsGlobal = 3\nUploadWindow = 2\n"
+                              "PullsPerClient = 1\nPullsGlobal = 5\n", encoding="utf-8")
     roles = (*ROLES, *STRESS_PUBLISHERS[1:]) if args.stress_rounds else ROLES
     client_dirs = {role: work / role for role in roles}
     max_fps = 20 if args.stress_rounds else 30
@@ -430,7 +436,7 @@ def run(args, work):
         (directory / "options.txt").write_text("renderDistance:3\nsimulationDistance:5\n"
                                                f"pauseOnLostFocus:false\nenableVsync:false\nmaxFps:{max_fps}\n"
                                                "soundCategory_master:0.0\n"
-                                               + ("guiScale:1\n" if args.experience or args.actions and role == "ViewerA" else ""))
+                                               + ("guiScale:1\n" if args.experience or restart_policy or args.actions and role == "ViewerA" else ""))
 
     imported_id = "showcase-fixture.ysm"
     action_id = "showcase-fixture"
@@ -483,6 +489,8 @@ def run(args, work):
         else:
             for role in ("Publisher", "ViewerB"):
                 make_model(client_dirs[role], with_action=args.actions, sound=sound if role == "Publisher" else None)
+        if restart_policy:
+            make_model(client_dirs["ViewerA"])
         if args.player_cache:
             for role in ("Publisher", "ViewerB"):
                 make_model(client_dirs[role], name="showcase-shared", seed=1208)
@@ -593,15 +601,17 @@ def run(args, work):
             run_experience(args, work, signals, watch, restart, marker, wait_for)
         elif args.local_model or args.staged_upload:
             run_local_model(args, work, signals, watch, marker, wait_for)
-        elif args.restart_policy:
+        elif restart_policy:
             from scenario import run_restart_policy
 
-            def reboot():
+            def reboot(while_stopped=None):
                 nonlocal signals, server_process, watch
                 finish_server(server_process, signals)
                 for _, process in watch[1:]:
                     terminate(process)
                 # Keep the dedicated world, config and mod artifacts. Replace only the run signals and JVMs.
+                if while_stopped is not None:
+                    while_stopped()
                 signals = work / "signals-restarted"
                 observers = tuple(role for role in roles if role != "Publisher")
                 server_process = boot_server(signals, port, "-restarted", initial_roles=observers)

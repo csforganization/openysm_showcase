@@ -114,14 +114,14 @@ public final class ShowcaseClient {
     public static Policy policy() { return current == null ? null : current.policy; }
     public static ManagerPage manager() { return current == null ? null : current.manager; }
 
-    public static long inspect(UUID target) {
+    public static long inspect(UUID target, long revision) {
         Session session = current;
         if (session == null || target == null || session.policy == null || !session.policy.operator()) return 0;
         long id = session.beginManagerRequest();
-        if (id == 0 || !session.send(new Inspect(id, target))) return 0;
+        if (id == 0 || !session.send(new Inspect(id, target, revision))) return 0;
         var previous = session.inspection;
         if (previous != null && previous.look() != null) TRANSFERS.retry(previous.look().sha256());
-        session.inspection = new ShowcaseInspection(id, target);
+        session.inspection = new ShowcaseInspection(id, target, revision);
         session.refreshWanted(false);
         return id;
     }
@@ -453,7 +453,7 @@ public final class ShowcaseClient {
             var previous = inspection;
             inspection = null;
             if (previous != null) {
-                send(new Inspect(previous.id, null));
+                send(new Inspect(previous.id, null, 0));
                 refreshWanted(false);
             }
         }
@@ -707,11 +707,9 @@ public final class ShowcaseClient {
             previewTexture = texture;
             ShowcaseModels.applyLocal(model, texture, false);
             requestSelection("", "");
-            if (policy.limits().uploads()) {
-                String label = ClientModelManager.localShowcaseLabel(model);
-                if (label != null) TRANSFERS.upload(this, intent, model, label, texture);
-                else status = "pack_failed";
-            } else status = "uploads_disabled";
+            String label = ClientModelManager.localShowcaseLabel(model);
+            if (label != null) TRANSFERS.upload(this, intent, model, label, texture);
+            else status = "pack_failed";
         }
 
         private boolean texture(String model, String texture) {
@@ -799,7 +797,7 @@ public final class ShowcaseClient {
                     } else if (result.intent() == intent) {
                         if (result.status().equals("directory_denied") || result.status().equals("switch_denied")
                                 || result.status().equals("rate_limited") || result.status().equals("appearance_save_failed")
-                                || result.status().equals("restore_unavailable") || result.status().equals("uploads_disabled")
+                                || result.status().equals("restore_unavailable")
                                 || result.status().equals("size_limit")) {
                             if (resumeChoice != null && own != null && own.intent() == intent && own.kind() == Kind.DEFAULT) {
                                 // A pending local source was only a preview until the server accepted restoration.
@@ -841,7 +839,6 @@ public final class ShowcaseClient {
                 manager = null;
                 clearInspection();
             }
-            if (!incoming.limits().uploads()) TRANSFERS.disableUpload(this);
             if (!first) return;
             String scope = scope();
             UUID account = client.getUser().getProfileId();

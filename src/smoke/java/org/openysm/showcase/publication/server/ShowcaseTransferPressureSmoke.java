@@ -33,7 +33,7 @@ public final class ShowcaseTransferPressureSmoke {
     private static final int WIRE_WINDOW_BYTES = CHUNK_BYTES * PULL_WINDOW;
     private static final int PULL_COUNT = 64;
     private static final int MEMORY_BUDGET = 16 << 20;
-    private static final Limits LIMITS = new Limits(true, MAX_PACKED, MAX_UNPACKED, 32, 8, 8, PULL_COUNT);
+    private static final Limits LIMITS = new Limits(MAX_PACKED);
 
     public static void main(String[] args) throws Exception {
         try (var logging = Configurator.initialize(new DefaultConfiguration())) {
@@ -49,7 +49,10 @@ public final class ShowcaseTransferPressureSmoke {
                 fixture.cancelInspection();
                 fixture.cancelAndReopen();
                 fixture.storageAndUpload(cycle);
-                if (cycle == 0) fixture.partialSavedIndex();
+                if (cycle == 0) {
+                    fixture.uploadThreshold();
+                    fixture.partialSavedIndex();
+                }
             }
         }
         System.out.println("Showcase transfer pressure passed: 3 cycles, 1 Mbps, 64 pulls, 8 per viewer");
@@ -63,6 +66,7 @@ public final class ShowcaseTransferPressureSmoke {
         final Map<Peer, ArrayDeque<Reply>> replies = new HashMap<>();
         final Map<Peer, Long> inspectionIds = new HashMap<>();
         final Map<Peer, Peer> inspectionTargets = new HashMap<>();
+        Limits limits = LIMITS;
         long now = SECOND;
         long id;
 
@@ -80,7 +84,11 @@ public final class ShowcaseTransferPressureSmoke {
             return peer;
         }
 
-        @Override public Limits limits() { return LIMITS; }
+        @Override public Limits limits() { return limits; }
+        @Override public int uploadsGlobal() { return 32; }
+        @Override public int uploadWindow() { return 8; }
+        @Override public int pullsPerClient() { return 8; }
+        @Override public int pullsGlobal() { return PULL_COUNT; }
         @Override public long now() { return now; }
         @Override public int bandwidthMbps() { return 1; }
         @Override public boolean canChoose(Peer peer) { return connected(peer); }
@@ -89,11 +97,15 @@ public final class ShowcaseTransferPressureSmoke {
         @Override public boolean hasLegacyOverride(Peer peer) { return false; }
         @Override public boolean sameLevel(Peer viewer, Peer owner) { return inspectionTargets.get(viewer) != owner; }
         @Override public String pullBlockReason(Peer viewer, Peer owner) { return sameLevel(viewer, owner) ? null : "not_tracking"; }
-        @Override public String inspectionPullBlockReason(Peer actor, Peer owner, Pull pull) {
+        @Override public String inspectionPullBlockReason(Peer actor, Pull pull) {
             Long id = inspectionIds.get(actor);
             if (id == null) return "denied";
-            return id == pull.inspectionId() && owner != null && inspectionTargets.get(actor) == owner
-                    && owner.revision == pull.revision() ? null : "stale";
+            Peer target = inspectionTargets.get(actor);
+            return id == pull.inspectionId() && target != null && target.id.equals(pull.target())
+                    && target.revision == pull.revision() ? null : "stale";
+        }
+        @Override public ShowcaseSavedLooks.Entry inspectionEntry(Peer actor, Pull pull) {
+            return files.saved.get(pull.target());
         }
         @Override public boolean send(Peer peer, Reply reply) { return replies.get(peer).offer(reply); }
         @Override public void publish(Peer peer, Offer offer, ShowcaseTransfers.Content content) {
@@ -189,7 +201,11 @@ public final class ShowcaseTransferPressureSmoke {
             var first = replies.get(firstOperator);
             var second = replies.get(secondOperator);
             var world = replies.get(observer);
-            upload(target, pack(887, 256, 220));
+            Model inspected = pack(887, 256, 220);
+            upload(target, inspected);
+            target.content.path = files.preservePackage(target.content.path);
+            var saved = new ShowcaseSavedLooks.Entry("fixture", "skin0", files.preservedId(target.content.path), inspected.descriptor());
+            check(files.saved.put(target.id, saved), "saved inspection fixture");
             upload(otherTarget, pack(888, 256, 220));
             inspectionTargets.put(firstOperator, target);
             inspectionTargets.put(secondOperator, target);
@@ -224,6 +240,8 @@ public final class ShowcaseTransferPressureSmoke {
             withdraw(target);
             withdraw(otherTarget);
             inspectionTargets.remove(secondOperator);
+            check(files.saved.remove(target.id), "withdraw saved inspection fixture");
+            transfers.retireSaved(saved);
             await(() -> files.reservedBytes() == 0);
         }
 
@@ -426,6 +444,26 @@ public final class ShowcaseTransferPressureSmoke {
             transfers.release(owner.content);
             owner.content = null;
             owner.revision++;
+        }
+
+        void uploadThreshold() throws Exception {
+            Model model = pack(10_000, 256, 220);
+            int bytes = model.bytes().length;
+            Peer owner = addPeer();
+            try {
+                limits = new Limits(bytes - 1);
+                offer(owner, model);
+                check(replies.get(owner).remove().equals(new UploadResult(1, false, "size_limit")),
+                        "one byte over the cap is rejected before admission");
+                check(owner.upload == null && files.reservedBytes() == 0, "failed offer reserves no storage");
+                limits = new Limits(bytes);
+                upload(owner, model);
+                check(owner.content.descriptor.equals(model.descriptor()), "equal to the cap is accepted and validated");
+                withdraw(owner);
+                await(() -> files.reservedBytes() == 0);
+            } finally {
+                limits = LIMITS;
+            }
         }
 
         void partialSavedIndex() throws Exception {

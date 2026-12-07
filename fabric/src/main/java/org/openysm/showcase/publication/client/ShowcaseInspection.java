@@ -9,20 +9,20 @@ import java.util.UUID;
 final class ShowcaseInspection {
     final long id;
     final UUID target;
+    private final long revision;
     private Inspection response;
     private String transferStatus = "";
 
-    ShowcaseInspection(long id, UUID target) {
+    ShowcaseInspection(long id, UUID target, long revision) {
         this.id = id;
         this.target = target;
+        this.revision = revision;
     }
 
     void accept(Inspection incoming) {
         Appearance look = incoming.look();
-        if (incoming.requestId() != id || look != null && !target.equals(look.player())) return;
-        Appearance previous = look();
-        if (look != null && previous != null && look.revision() < previous.revision()) return;
-        if (look == null || previous == null || look.revision() != previous.revision()) transferStatus = "";
+        if (incoming.requestId() != id || look != null && (!target.equals(look.player()) || revision != look.revision())) return;
+        if (look == null || look() == null) transferStatus = "";
         response = incoming;
     }
 

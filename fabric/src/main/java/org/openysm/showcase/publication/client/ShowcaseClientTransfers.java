@@ -182,13 +182,6 @@ final class ShowcaseClientTransfers {
         if (upload != null) upload.cancelled = true;
     }
 
-    void disableUpload(Connection connection) {
-        if (order != null && order.connection() == connection || upload != null && upload.connection == connection && !upload.cancelled) {
-            cancelUpload();
-            connection.uploadStatus("uploads_disabled");
-        }
-    }
-
     void uploadResult(Connection connection, UploadResult result) {
         if (upload == null || upload.connection != connection || result.intent() != upload.intent || upload.cancelled) return;
         if (result.ok() && (!upload.offered || upload.packed == null || upload.sent != upload.packed.descriptor().packedBytes())) return;
@@ -214,10 +207,6 @@ final class ShowcaseClientTransfers {
         if (upload == null && order != null && order.connection() == connection) {
             UploadOrder next = order;
             order = null;
-            if (!connection.limits().uploads()) {
-                connection.uploadStatus("uploads_disabled");
-                return;
-            }
             upload = new UploadTransfer(next, connection.limits());
             UploadTransfer transfer = upload;
             transfer.packJob = job(uploadWorker, () -> pack(transfer));
@@ -268,7 +257,8 @@ final class ShowcaseClientTransfers {
             case AUDIO -> "pack_audio";
             case EXPRESSION -> "pack_expression";
             case TEXTURE -> "pack_texture";
-            case SIZE -> "upload_limit";
+            case SIZE -> "pack_unpacked";
+            case PACKED_SIZE -> "upload_limit";
         };
     }
 
@@ -276,7 +266,7 @@ final class ShowcaseClientTransfers {
         if (transfer.cancelled || transfer.offered || !transfer.acknowledged || transfer.packed == null) return;
         LookPackage.Descriptor descriptor = transfer.packed.descriptor();
         Limits current = transfer.connection.limits();
-        if (!current.uploads() || descriptor.packedBytes() > current.maxPacked() || descriptor.unpackedBytes() > current.maxUnpacked()) {
+        if (descriptor.packedBytes() > current.maxPacked()) {
             stopUpload(transfer, "upload_limit");
             return;
         }
@@ -303,7 +293,7 @@ final class ShowcaseClientTransfers {
         Path file = Files.createTempFile("openysm-showcase-", ".pack");
         boolean keep = false;
         try {
-            var descriptor = LookPackage.pack(source, file, transfer.limits.maxPacked(), transfer.limits.maxUnpacked());
+            var descriptor = LookPackage.pack(source, file, transfer.limits.maxPacked(), MAX_UNPACKED);
             if (transfer.cancelled) return null;
             keep = true;
             return new Packed(file, descriptor);
@@ -414,9 +404,9 @@ final class ShowcaseClientTransfers {
         noteCacheOwners(connection, consumers);
         flushCacheOwners(now);
         if (wanted.isEmpty() || connection.tickNow() < nextPullAttempt
-                || pulls.size() >= Math.min(MAX_PULLS, connection.limits().pullsPerClient())) return;
+                || pulls.size() >= DEFAULT_PULLS_PER_CLIENT) return;
         cooldowns.values().removeIf(until -> until <= connection.tickNow());
-        int room = Math.min(MAX_PULLS, connection.limits().pullsPerClient()) - pulls.size();
+        int room = DEFAULT_PULLS_PER_CLIENT - pulls.size();
         if (connection.scope() == null) {
             wanted.values().forEach(item -> connection.pullStatus(item, "cache_unavailable"));
             return;

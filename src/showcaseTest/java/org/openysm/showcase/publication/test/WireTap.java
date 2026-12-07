@@ -23,6 +23,7 @@ public final class WireTap {
     static final AtomicInteger PAGES = new AtomicInteger();
     static volatile LookProtocol.Policy policy;
     static volatile LookProtocol.ManagerPage manager;
+    static volatile LookProtocol.Inspection inspection;
     static volatile LookProtocol.PullFailed failure;
     static volatile LookProtocol.UploadResult upload;
     static final AtomicInteger CANCELLATION_PARTS = new AtomicInteger();
@@ -98,16 +99,6 @@ public final class WireTap {
         preview = new PreviewObservation(model, texture, dummy, yaw);
     }
 
-    static Object member(Object object, String name) {
-        try {
-            return object.getClass().getMethod(name).invoke(object);
-        } catch (NoSuchMethodException absentInBaseline) {
-            return null;
-        } catch (ReflectiveOperationException failure) {
-            throw new IllegalStateException(failure);
-        }
-    }
-
     private static void trace(String event) {
         System.out.println("[showcase-fixture " + System.currentTimeMillis() + "] " + event);
     }
@@ -123,16 +114,15 @@ public final class WireTap {
             case LookProtocol.UploadPart part -> UP_BYTES.addAndGet(part.bytes().length);
             case LookProtocol.Pull pull -> {
                 PULLS.incrementAndGet();
-                if (member(pull, "inspectionId") instanceof Long id && id > 0) INSPECTION_PULLS.incrementAndGet();
+                if (pull.inspectionId() > 0) INSPECTION_PULLS.incrementAndGet();
                 trace("send pull %d for %s revision %d".formatted(pull.id(), pull.target(), pull.revision()));
             }
             case LookProtocol.PullAck ack -> trace("send ack %d at offset %d".formatted(ack.id(), ack.offset()));
             case LookProtocol.CancelPull cancel -> trace("send cancel %d".formatted(cancel.id()));
-            default -> {
-                if (message.getClass().getSimpleName().equals("Inspect") && member(message, "target") == null) {
-                    INSPECTION_STOPS.incrementAndGet();
-                }
+            case LookProtocol.Inspect inspect -> {
+                if (inspect.target() == null) INSPECTION_STOPS.incrementAndGet();
             }
+            default -> { }
         }
     }
 
@@ -161,6 +151,7 @@ public final class WireTap {
             case LookProtocol.Gone gone -> {
                 if (isPublisher(gone.player())) trace("receive gone at revision %d".formatted(gone.revision()));
             }
+            case LookProtocol.Inspection result -> inspection = result;
             case LookProtocol.UploadResult result -> upload = result;
             default -> { }
         }

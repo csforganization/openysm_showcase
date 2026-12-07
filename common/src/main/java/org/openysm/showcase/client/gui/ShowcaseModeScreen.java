@@ -125,7 +125,6 @@ public final class ShowcaseModeScreen extends Screen {
             y = drawBody(graphics, status(currentStatus), left, y, bottom);
         }
         if (ShowcaseClient.available() && policy != null) {
-            if (!policy.limits().uploads()) y = drawBody(graphics, text("mode.default_only"), left, y, bottom);
             drawBody(graphics, text("mode.server_default", policy.defaultModel(), policy.defaultTexture()), left, y, bottom);
         } else {
             drawBody(graphics, text("status.unavailable"), left, y, bottom);

@@ -64,7 +64,7 @@ public final class LookPackageSmoke {
             check(stream.read() == 127, "one frame consumed");
             assertModel(decoded);
 
-            rejected(Problem.SIZE, () -> LookPackage.pack(model, second, descriptor.packedBytes() - 1, MAX));
+            rejected(Problem.PACKED_SIZE, () -> LookPackage.pack(model, second, descriptor.packedBytes() - 1, MAX));
             rejected(Problem.SIZE, () -> LookPackage.pack(model, second, MAX, descriptor.unpackedBytes() - 1));
             rejected(() -> LookPackage.validate(first, packed.length - 1, MAX));
             rejected(() -> LookPackage.readExact(new ByteArrayInputStream(packed), packed.length, descriptor.unpackedBytes() + 1));

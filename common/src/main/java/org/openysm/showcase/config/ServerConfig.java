@@ -1,10 +1,21 @@
 package org.openysm.showcase.config;
 
+import com.electronwill.nightconfig.core.CommentedConfig;
+import com.electronwill.nightconfig.toml.TomlParser;
+import com.electronwill.nightconfig.toml.TomlWriter;
+import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.publication.LookProtocol;
 import com.google.common.collect.Lists;
 import net.neoforged.neoforge.common.ModConfigSpec;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.List;
+
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static org.openysm.showcase.publication.LookProtocol.BYTES_PER_MB;
 
 public class ServerConfig {
 
@@ -26,48 +37,39 @@ public class ServerConfig {
 
     public static ModConfigSpec.ConfigValue<List<String>> CLIENT_NOT_DISPLAY_MODELS;
 
-    private static final int MIB = 1024 * 1024;
-    private static final LookProtocol.Limits SHOWCASE_DEFAULTS =
-            new LookProtocol.Limits(false, 8 * MIB, 32 * MIB, 4, 4, 2, 16);
+    private static final double DEFAULT_UPLOAD_MB = 8;
+    private static final String UPLOAD_KEY = "MaxUploadMB";
+    private static final String UPLOAD_COMMENT = "Maximum uploaded model package size in MB (1 MB = 1048576 bytes)";
     private static ModConfigSpec showcaseSpec;
-    private static ModConfigSpec.BooleanValue showcaseUploads;
-    private static ModConfigSpec.IntValue showcaseMaxPacked;
-    private static ModConfigSpec.IntValue showcaseMaxUnpacked;
-    private static ModConfigSpec.IntValue showcaseUploadsGlobal;
-    private static ModConfigSpec.IntValue showcaseUploadWindow;
-    private static ModConfigSpec.IntValue showcasePullsPerClient;
-    private static ModConfigSpec.IntValue showcasePullsGlobal;
+    private static ModConfigSpec.DoubleValue showcaseUploadMb;
 
     public static ModConfigSpec buildSpec() {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
         defineOptions(builder);
-        defineShowcase(builder);
+        builder.push("showcase");
+        showcaseUploadMb = builder.comment(UPLOAD_COMMENT).defineInRange(UPLOAD_KEY, DEFAULT_UPLOAD_MB,
+                (double) LookProtocol.MIN_PACKED / BYTES_PER_MB, (double) LookProtocol.MAX_PACKED / BYTES_PER_MB);
+        builder.pop();
         showcaseSpec = builder.build();
         return showcaseSpec;
     }
 
     public static LookProtocol.Limits getShowcaseLimits() {
-        if (showcaseSpec == null || !showcaseSpec.isLoaded()) {
-            return SHOWCASE_DEFAULTS;
-        }
-        int unpacked = showcaseMaxUnpacked.get();
-        return new LookProtocol.Limits(showcaseUploads.get(), Math.min(showcaseMaxPacked.get(), unpacked), unpacked,
-                showcaseUploadsGlobal.get(), showcaseUploadWindow.get(), showcasePullsPerClient.get(), showcasePullsGlobal.get());
+        double mb = showcaseSpec != null && showcaseSpec.isLoaded() ? showcaseUploadMb.get() : DEFAULT_UPLOAD_MB;
+        return new LookProtocol.Limits((int) Math.round(mb * BYTES_PER_MB));
     }
 
-    /** Update all values in the registered spec and save once, with rollback on failure. */
     public static void saveShowcaseLimits(LookProtocol.Limits limits) {
         if (!limits.valid() || showcaseSpec == null || !showcaseSpec.isLoaded()) {
-            throw new IllegalStateException("Invalid limits or server config unavailable");
+            throw new IllegalStateException("Invalid upload size or server config unavailable");
         }
-        var previous = new LookProtocol.Limits(showcaseUploads.get(), showcaseMaxPacked.get(), showcaseMaxUnpacked.get(),
-                showcaseUploadsGlobal.get(), showcaseUploadWindow.get(), showcasePullsPerClient.get(), showcasePullsGlobal.get());
+        double previous = showcaseUploadMb.get();
         try {
-            setShowcaseLimits(limits);
+            showcaseUploadMb.set((double) limits.maxPacked() / BYTES_PER_MB);
             showcaseSpec.save();
         } catch (RuntimeException failure) {
             try {
-                setShowcaseLimits(previous);
+                showcaseUploadMb.set(previous);
             } catch (RuntimeException rollbackFailure) {
                 failure.addSuppressed(rollbackFailure);
             }
@@ -75,29 +77,42 @@ public class ServerConfig {
         }
     }
 
-    private static void setShowcaseLimits(LookProtocol.Limits limits) {
-        showcaseUploads.set(limits.uploads());
-        showcaseMaxPacked.set(limits.maxPacked());
-        showcaseMaxUnpacked.set(limits.maxUnpacked());
-        showcaseUploadsGlobal.set(limits.uploadsGlobal());
-        showcaseUploadWindow.set(limits.uploadWindow());
-        showcasePullsPerClient.set(limits.pullsPerClient());
-        showcasePullsGlobal.set(limits.pullsGlobal());
+    /** Run before config loading removes obsolete fields. The source may be a default template. */
+    public static void migrateUploadSize(Path source, Path destination) {
+        if (!Files.isRegularFile(source, NOFOLLOW_LINKS)) return;
+        try {
+            CommentedConfig config;
+            try (var input = Files.newBufferedReader(source)) {
+                config = new TomlParser().parse(input);
+            }
+            if (config.contains("showcase." + UPLOAD_KEY)
+                    || !config.contains("showcase.MaxPackedBytes") && !config.contains("showcase.MaxUnpackedBytes")) return;
+            int packed = oldBytes(config, "showcase.MaxPackedBytes", 8 * BYTES_PER_MB, LookProtocol.MAX_PACKED);
+            int unpacked = oldBytes(config, "showcase.MaxUnpackedBytes", 32 * BYTES_PER_MB, LookProtocol.MAX_UNPACKED);
+            config.set("showcase." + UPLOAD_KEY, (double) Math.min(packed, unpacked) / BYTES_PER_MB);
+            config.setComment("showcase." + UPLOAD_KEY, UPLOAD_COMMENT);
+            Path directory = destination.getParent();
+            Files.createDirectories(directory);
+            Path temp = Files.createTempFile(directory, "showcase-config-", ".tmp");
+            try {
+                try (var output = Files.newBufferedWriter(temp)) {
+                    new TomlWriter().write(config, output);
+                }
+                Files.move(temp, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+        } catch (IOException | RuntimeException failure) {
+            OpenYsmShowcase.LOGGER.warn("[Showcase] Could not migrate the previous upload size", failure);
+        }
     }
 
-    private static void defineShowcase(ModConfigSpec.Builder builder) {
-        builder.push("showcase");
-        showcaseUploads = builder.comment("Allow players to publish their own render packages")
-                .define("AllowUploads", SHOWCASE_DEFAULTS.uploads());
-        showcaseMaxPacked = builder.comment("Maximum compressed package size in bytes")
-                .defineInRange("MaxPackedBytes", SHOWCASE_DEFAULTS.maxPacked(), 64 * 1024, LookProtocol.MAX_PACKED);
-        showcaseMaxUnpacked = builder.comment("Maximum unpacked package size in bytes")
-                .defineInRange("MaxUnpackedBytes", SHOWCASE_DEFAULTS.maxUnpacked(), 64 * 1024, LookProtocol.MAX_UNPACKED);
-        showcaseUploadsGlobal = builder.defineInRange("UploadsGlobal", SHOWCASE_DEFAULTS.uploadsGlobal(), 1, 32);
-        showcaseUploadWindow = builder.defineInRange("UploadWindow", SHOWCASE_DEFAULTS.uploadWindow(), 1, 8);
-        showcasePullsPerClient = builder.defineInRange("PullsPerClient", SHOWCASE_DEFAULTS.pullsPerClient(), 1, 8);
-        showcasePullsGlobal = builder.defineInRange("PullsGlobal", SHOWCASE_DEFAULTS.pullsGlobal(), 1, 64);
-        builder.pop();
+    private static int oldBytes(CommentedConfig config, String key, int fallback, int max) {
+        Object value = config.get(key);
+        if (value instanceof Number number && number.longValue() >= LookProtocol.MIN_PACKED && number.longValue() <= max) {
+            return number.intValue();
+        }
+        return fallback;
     }
 
     private static void defineOptions(ModConfigSpec.Builder builder) {

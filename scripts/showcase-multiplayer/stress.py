@@ -68,15 +68,11 @@ def run_stress(rounds, publishers, work, signals, watch, restart, marker, wait_f
     wait("six policies and local fixture catalogs", lambda: all(state(role).get("ready") == "1" for role in roles)
          and all(state(role).get("localSource") == state(role).get("sharedSource") == "true" for role in publishers))
     server("stress-stage")
-    server("op")
-    clients(("ViewerB",), "stress-limits")
-    wait("four upload slots and two pulls per viewer", lambda: all(
-        state(role).get("uploads") == "true" and state(role).get("uploadsGlobal") == "4"
-        and state(role).get("uploadWindow") == "2" and state(role).get("pullsPerClient") == "2" for role in roles))
-    server("deop")
+    require(all(state(role).get("operator") == "false" and state(role).get("maxPacked") == str(8 << 20)
+                for role in roles), "Fresh peers did not get the default upload cap without OP")
     clients(publishers, "public begin")
     wait("publishers accepted public mode", lambda: all(state(role).get("selfKind") == "DEFAULT" for role in publishers))
-    note(f"Stress setup: {len(publishers)} producers, {len(VIEWERS)} observing Fabric clients, {rounds} cycles, one dedicated server.")
+    note(f"Stress setup: {len(publishers)} non-OP publishers, {len(VIEWERS)} observers, {rounds} cycles, default 8 MB cap.")
 
     total_upload = 0
     total_download = 0
