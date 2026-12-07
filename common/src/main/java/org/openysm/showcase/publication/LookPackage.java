@@ -39,7 +39,7 @@ public final class LookPackage {
     public record Descriptor(String sha256, int packedBytes, int unpackedBytes) {}
 
     /** Stable diagnostic categories; they do not change the runtime package format. */
-    public enum Problem { AUDIO, EXPRESSION, TEXTURE, SIZE, PACKED_SIZE }
+    public enum Problem { AUDIO, EXPRESSION, KEYFRAMES, TEXTURE, SIZE, PACKED_SIZE }
 
     public static final class Rejected extends IOException {
         @java.io.Serial

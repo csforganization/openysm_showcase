@@ -263,6 +263,7 @@ final class ShowcaseClientTransfers {
         return switch (rejected.problem()) {
             case AUDIO -> "pack_audio";
             case EXPRESSION -> "pack_expression";
+            case KEYFRAMES -> "pack_keyframes";
             case TEXTURE -> "pack_texture";
             case SIZE -> "pack_unpacked";
             case PACKED_SIZE -> "upload_limit";

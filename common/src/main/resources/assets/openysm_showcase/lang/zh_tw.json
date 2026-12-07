@@ -430,5 +430,6 @@
   "gui.openysm_showcase.showcase.status.updated": "傳輸限額已儲存。",
   "gui.openysm_showcase.showcase.status.revoked": "已撤下此玩家儲存的外觀。",
   "gui.openysm_showcase.showcase.status.uploads_disabled": "伺服器已關閉玩家上傳。",
+  "gui.openysm_showcase.showcase.status.pack_keyframes": "此模型的動畫關鍵影格總數超過公開上限。",
   "gui.openysm_showcase.showcase.status.pack_unpacked": "此模型解包後超過執行套件的安全上限。"
 }

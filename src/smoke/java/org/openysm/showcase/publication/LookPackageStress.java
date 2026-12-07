@@ -108,7 +108,7 @@ public final class LookPackageStress {
         for (int index = 0; index < 1025; index++) {
             var channel = new RawBoneAnimation();
             channel.boneName = geometry.bones.get(index).name;
-            if (index < 32) {
+            if (index < 48) {
                 for (int frame = 0; frame < 4096; frame++) {
                     var keyframe = new RawKeyframe();
                     keyframe.timestamp = frame;
@@ -125,7 +125,7 @@ public final class LookPackageStress {
             rotation.add(repeated);
         }
         var descriptor = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
-        check(descriptor.unpackedBytes() == 27_767_723, "exact v5 model body size");
+        check(descriptor.unpackedBytes() == 28_685_131, "exact v5 model body size");
         check(LookPackage.validate(target, descriptor.packedBytes(), descriptor.unpackedBytes()).equals(descriptor), "model limit validation");
         RawYsmModel decoded;
         try (var stream = Files.newInputStream(target)) {
@@ -145,8 +145,8 @@ public final class LookPackageStress {
         check(Arrays.equals(lastFace.positions[3], face.positions[3]) && Float.floatToRawIntBits(lastFace.normal[0]) == 0x80000000,
                 "face coordinate limits, signed zero and subnormal");
         var channels = decoded.mainEntity.animationFiles.get("main").animations.get("limit").boneAnimations;
-        check(channels.stream().mapToInt(channel -> channel.rotation.size()).sum() == 131_072, "exact keyframe total");
-        var lastFrame = channels.get(31).rotation.getLast();
+        check(channels.stream().mapToInt(channel -> channel.rotation.size()).sum() == 196_608, "exact keyframe total");
+        var lastFrame = channels.get(47).rotation.getLast();
         check(lastFrame.timestamp == 4095f && lastFrame.postData[0].equals(-0f) && lastFrame.postData[1].equals(1f)
                 && lastFrame.postData[2].equals(2047.5f), "last keyframe preserves vector and time");
         check(channels.get(1025).boneName.equals("bone0") && channels.getLast().boneName.equals("bone1024"),
@@ -160,7 +160,7 @@ public final class LookPackageStress {
         reject(() -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT));
         firstChannel.rotation.removeLast();
         rotation.getLast().rotation.add(firstChannel.rotation.getFirst());
-        reject(() -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT));
+        reject(LookPackage.Problem.KEYFRAMES, () -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT));
         rotation.getLast().rotation.clear();
 
         model.mainEntity.armModel = new RawGeometry();

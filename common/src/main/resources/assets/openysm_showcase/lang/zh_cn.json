@@ -599,6 +599,7 @@
   "gui.openysm_showcase.showcase.status.pack_failed": "无法准备此模型的公开数据。",
   "gui.openysm_showcase.showcase.status.pack_audio": "模型音轨损坏或超过公开音轨限额。",
   "gui.openysm_showcase.showcase.status.pack_expression": "动画表达式的文本超过公开限额。",
+  "gui.openysm_showcase.showcase.status.pack_keyframes": "此模型的动画关键帧总数超过公开上限。",
   "gui.openysm_showcase.showcase.status.pack_texture": "未公开：贴图格式或尺寸不受支持。可换一个模型。",
   "gui.openysm_showcase.showcase.status.upload_timeout": "上传超时。",
   "gui.openysm_showcase.showcase.status.upload_protocol": "上传因协议错误而中断。",

@@ -5,12 +5,15 @@ import org.openysm.showcase.model.ServerModelManager;
 import org.openysm.showcase.network.NetworkHandler;
 import io.netty.channel.embedded.EmbeddedChannel;
 import org.openysm.showcase.network.message.S2CModelSyncPayload;
+import org.openysm.showcase.util.ItemTagsConstants;
 import java.nio.ByteBuffer;
 
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 
 public final class OpenYsmGameTest {
     @GameTest(maxTicks = 200)
@@ -21,6 +24,20 @@ public final class OpenYsmGameTest {
             if (!ServerModelManager.getServerModelInfo().containsKey("default")) helper.fail("Default model not in server catalog");
             if (ModelInfoCapability.get(helper.makeMockServerPlayerInLevel()).isEmpty()) helper.fail("Player has no model component");
         });
+    }
+
+    @GameTest
+    public void loadsItemTagsForModelAnimations(GameTestHelper helper) {
+        if (!new ItemStack(Items.DIAMOND_SWORD).is(ItemTagsConstants.SWORDS)) {
+            helper.fail("The diamond sword must match sword-specific model animations");
+        }
+        if (!new ItemStack(Items.DIAMOND_PICKAXE).is(ItemTagsConstants.PICKAXES)) {
+            helper.fail("The pickaxe must match pickaxe-specific model animations");
+        }
+        if (new ItemStack(Items.STICK).is(ItemTagsConstants.SWORDS)) {
+            helper.fail("An ordinary stick must not match sword animations");
+        }
+        helper.succeed();
     }
 
     @GameTest

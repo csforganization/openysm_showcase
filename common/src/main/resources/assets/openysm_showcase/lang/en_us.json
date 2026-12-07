@@ -599,6 +599,7 @@
   "gui.openysm_showcase.showcase.status.pack_failed": "This model could not be prepared for sharing.",
   "gui.openysm_showcase.showcase.status.pack_audio": "A model sound is malformed or exceeds the audio limits.",
   "gui.openysm_showcase.showcase.status.pack_expression": "The animation expression text exceeds the publishing limits.",
+  "gui.openysm_showcase.showcase.status.pack_keyframes": "This model has too many animation keyframes to share.",
   "gui.openysm_showcase.showcase.status.pack_texture": "Not shared: unsupported texture format or size. Try another model.",
   "gui.openysm_showcase.showcase.status.upload_timeout": "The upload timed out.",
   "gui.openysm_showcase.showcase.status.upload_protocol": "The upload was interrupted by a protocol error.",

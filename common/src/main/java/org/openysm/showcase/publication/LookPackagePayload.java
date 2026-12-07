@@ -41,7 +41,7 @@ final class LookPackagePayload {
     private static final int MAX_ANIMATIONS = 2048;
     private static final int MAX_BONE_ANIMATIONS = 32768;
     private static final int MAX_BONE_NAME_REFS = 1024;
-    private static final int MAX_KEYFRAMES = 131072;
+    private static final int MAX_KEYFRAMES = 196_608;
     private static final int MAX_CONTROLLERS = 256;
     private static final int MAX_STATES = 2048;
     private static final int MAX_CONTROLLER_EDGES = 8192;
@@ -735,6 +735,8 @@ final class LookPackagePayload {
     private List<RawKeyframe> channel(List<RawKeyframe> values) throws IOException {
         int size = count(in == null ? values.size() : 0, 4096, 6, "keyframes");
         if (size == 0) throw invalid("empty marked animation channel");
+        keyframes += size;
+        if (keyframes > MAX_KEYFRAMES) throw rejected(Problem.KEYFRAMES, "total keyframe limit exceeded");
         List<RawKeyframe> channel = materialize ? new ArrayList<>(size) : values;
         float previous = -1f;
         for (int i = 0; i < size; i++) {
@@ -749,7 +751,6 @@ final class LookPackagePayload {
     }
 
     private void keyframe(RawKeyframe raw, float timestamp) throws IOException {
-        if (++keyframes > MAX_KEYFRAMES) throw invalid("total keyframe limit exceeded");
         int flags;
         if (out != null) {
             if (raw.interpolationMode < 0 || raw.interpolationMode > 2) throw invalid("invalid keyframe interpolation");
