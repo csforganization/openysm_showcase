@@ -33,9 +33,9 @@ abstract class VanillaAppearanceObservationMixin {
                                         CallbackInfoReturnable<Boolean> callback) {
         if (!WireTap.isPublisher(player.getUUID()) || ModelPreviewRenderer.isPreview() || state.isInvisibleToPlayer) return;
         if (!callback.getReturnValue()) {
-            WireTap.observeWorldBody(player, "vanilla", "", false);
+            WireTap.observeWorldBody(player, "vanilla", "", "", false);
         } else if (WireTap.worldBodySubmissions() == openysm_showcase$beforeBody) {
-            WireTap.observeWorldBody(player, "missing", "", false);
+            WireTap.observeWorldBody(player, "missing", "", "", false);
         }
     }
 }

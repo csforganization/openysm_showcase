@@ -311,7 +311,9 @@ public final class ScenarioClient implements ClientModInitializer {
                         .append("worldDrawFirstModel=").append(draw.firstModel()).append('\n')
                         .append("worldDrawMismatches=").append(draw.mismatches()).append('\n')
                         .append("worldDrawTextureMatches=").append(draw.textureMatches()).append('\n')
-                        .append("worldDrawDying=").append(draw.dying()).append('\n');
+                        .append("worldDrawDying=").append(draw.dying()).append('\n')
+                        .append("worldDrawAction=").append(draw.action()).append('\n')
+                        .append("worldDrawFirstAction=").append(draw.firstAction()).append('\n');
             }
             appendExperience(state, selfCapability, publisher, publisherCapability);
         }
@@ -486,6 +488,11 @@ public final class ScenarioClient implements ClientModInitializer {
             case "public" -> ShowcaseClient.setMode(LookProtocol.Mode.PUBLIC);
             case "vanilla" -> ShowcaseClient.setMode(LookProtocol.Mode.VANILLA);
             case "play" -> ShowcaseModels.playSelectedAction(input[1]);
+            case "death-action" -> {
+                if (!Minecraft.getInstance().player.isDeadOrDying() || !ShowcaseClient.sendAction(input[1], 0)) {
+                    throw new IllegalStateException("Expected an action request from the dying publisher");
+                }
+            }
             case "motion-camera" -> Minecraft.getInstance().options.setCameraType(CameraType.THIRD_PERSON_BACK);
             case "motion-roaming" -> {
                 var cap = PlayerCapability.get(Minecraft.getInstance().player).orElseThrow();

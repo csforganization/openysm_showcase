@@ -43,13 +43,14 @@ public final class WireTap {
     }
 
     record WorldObservation(Player entity, Player viewer, int instance, long submissions, String model, String texture,
-                            String firstModel, int mismatches, boolean dying, boolean textureMatches) {}
+                            String firstModel, int mismatches, boolean dying, boolean textureMatches,
+                            String action, String firstAction) {}
 
     public static long worldBodySubmissions() {
         return world == null ? 0 : world.submissions();
     }
 
-    public static void observeWorldBody(Player player, String model, String texture, boolean textureMatches) {
+    public static void observeWorldBody(Player player, String model, String texture, String action, boolean textureMatches) {
         if (!isPublisher(player.getUUID())) return;
         Player viewer = Minecraft.getInstance().player;
         WorldObservation last = world;
@@ -59,7 +60,7 @@ public final class WireTap {
         int mismatches = (last == null ? 0 : last.mismatches()) + (wrong ? 1 : 0);
         world = new WorldObservation(player, viewer, last == null ? 1 : last.instance() + (replaced ? 1 : 0),
                 last == null ? 1 : last.submissions() + 1, model, texture, replaced ? model : last.firstModel(),
-                mismatches, player.isDeadOrDying(), textureMatches);
+                mismatches, player.isDeadOrDying(), textureMatches, action, replaced ? action : last.firstAction());
     }
     record MotionObservation(String lastAction, int graph) {}
 

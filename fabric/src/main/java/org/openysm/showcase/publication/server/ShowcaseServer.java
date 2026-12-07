@@ -6,6 +6,7 @@ import org.openysm.showcase.capability.ModelInfoCapability;
 import org.openysm.showcase.config.ServerConfig;
 import org.openysm.showcase.model.ServerModelManager;
 import org.openysm.showcase.publication.LookProtocol.*;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.EntityTrackingEvents;
@@ -82,6 +83,12 @@ public final class ShowcaseServer {
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             ShowcaseServer state = SERVERS.get(server);
             if (state != null) state.disconnect(handler);
+        });
+        ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
+            if (entity instanceof ServerPlayer player) {
+                ShowcaseServer state = SERVERS.get(player.level().getServer());
+                if (state != null) state.endActionOnDeath(player);
+            }
         });
         EntityTrackingEvents.STOP_TRACKING.register((entity, viewer) -> {
             if (entity instanceof ServerPlayer target) {
@@ -392,8 +399,7 @@ public final class ShowcaseServer {
         peer.kind = Kind.CUSTOM;
         peer.model = model;
         peer.texture = texture;
-        peer.action = "";
-        peer.actionStart = peer.actionEnd = 0;
+        peer.clearAction();
         peer.values.clear();
         peer.content = content;
         broadcast(peer, appearance(peer));
@@ -411,8 +417,7 @@ public final class ShowcaseServer {
             transfers.release(peer.content);
             peer.content = null;
         }
-        peer.action = "";
-        peer.actionStart = peer.actionEnd = 0;
+        peer.clearAction();
         peer.values.clear();
     }
 
@@ -440,6 +445,14 @@ public final class ShowcaseServer {
                 && intent == peer.intent && revision == peer.revision && canChoose(peer);
     }
 
+    private void endActionOnDeath(ServerPlayer player) {
+        Peer peer = peers.get(player.getUUID());
+        if (peer == null || peer.connection != player.connection || peer.player() != player || peer.action.isEmpty()) return;
+        peer.clearAction();
+        // The appearance belongs to the connection, but the action ends with this entity's life.
+        broadcast(peer, new AppearanceState(peer.id, peer.revision, peer.texture, true, "", 0, 0, Map.of()));
+    }
+
     private void cosmetics(Peer peer, Cosmetics cosmetics) {
         if (peer.mode != Mode.PUBLIC || (peer.kind != Kind.DIRECTORY && peer.kind != Kind.CUSTOM)
                 || cosmetics.intent() != peer.intent || cosmetics.revision() != peer.revision) return;
@@ -447,6 +460,7 @@ public final class ShowcaseServer {
         if (!canChoose(peer)) return;
         if (peer.kind == Kind.DIRECTORY && !directoryUsable(peer, peer.model, cosmetics.texture())) return;
         if (cosmetics.setAction() && (!safeText(cosmetics.action(), true)
+                || !cosmetics.action().isEmpty() && !peer.player().isAlive()
                 || cosmetics.actionTicks() < 0 || cosmetics.actionTicks() > MAX_ACTION_TICKS)) return;
         Map<String, Float> delta = cosmetics.values();
         int newKeys = 0;
@@ -881,6 +895,11 @@ public final class ShowcaseServer {
             this.id = id;
             this.connection = connection;
             this.revision = revision;
+        }
+
+        void clearAction() {
+            action = "";
+            actionStart = actionEnd = 0;
         }
 
         ServerPlayer player() {

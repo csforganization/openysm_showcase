@@ -65,8 +65,11 @@ def make_model(instance, name="showcase-fixture", with_action=False, storage="op
                 "sound_effects": {"0.4": {"effect": "fixture_pop"}},
                 "bones": {"head": {"position": ["math.random(2, 3)", 0, 0]}},
             }
+        animations["extra2"] = {"loop": True, "animation_length": 2.0,
+                                "bones": {"head": {"rotation": {"0.0": [0, 0, 0], "1.0": [0, 90, 0],
+                                                                 "2.0": [0, 0, 0]}}}}
         (model / "extra.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": animations}))
-        (model / "info.json").write_text(json.dumps({"extra_animation_names": ["Long turn", "Short turn"]}))
+        (model / "info.json").write_text(json.dumps({"extra_animation_names": ["Long turn", "Short turn", "Looping turn"]}))
 
 
 def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
@@ -348,17 +351,30 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
     for role in VIEWERS:
         client(role, f"expect-world-look {digest} {texture}")
     wait("both observers submit published geometry before death", lambda: all(map(draws_public, VIEWERS)))
-    views_before = {role: state(role) for role in VIEWERS}
     server("experience-spawnpoint Publisher 0 81 0 in-view")
+    client(PUBLISHER, "play extra2 before-death")
+    wait("both observers draw the ongoing looping action", lambda:
+         all(draws_public(role) and get(role, "publisherAction") == get(role, "worldDrawAction") == "extra2"
+             and get(role, "publisherActionEnd") == "-1" for role in VIEWERS))
+    views_before = {role: state(role) for role in VIEWERS}
+
     def verify_dying():
-        wait("both observers still draw the custom model while its owner is dying", lambda:
-             all(draws_public(role) and get(role, "worldDrawDying") == "true" for role in VIEWERS))
+        wait("both observers draw the dying owner's custom model with the action cleared", lambda:
+             all(draws_public(role) and get(role, "worldDrawDying") == "true"
+                 and not get(role, "publisherAction") and not get(role, "worldDrawAction") for role in VIEWERS))
+        client(PUBLISHER, "death-action extra2")
 
     respawn(PUBLISHER, "in-view", verify_dying)
     wait("the recreated local player retains its approved look", owner_bound)
     wait("both observers render the actual replacement in view without repositioning", lambda:
          all(draws_public(role) and int(get(role, "worldDrawInstance")) > int(views_before[role]["worldDrawInstance"])
              for role in VIEWERS))
+    first_actions = tuple(get(role, "worldDrawFirstAction") for role in VIEWERS)
+    current_actions = tuple(get(role, "worldDrawAction") for role in VIEWERS)
+    published_actions = tuple(get(role, "publisherAction") for role in VIEWERS)
+    note(f"Looping action after respawn (ViewerA, ViewerB): first={first_actions}, drawn={current_actions}, published={published_actions}.")
+    require(first_actions == current_actions == published_actions == ("", ""),
+            "The previous life's looping action reached the new player entity")
     for role in VIEWERS:
         require(get(role, "publisherRevision") == views_before[role]["publisherRevision"], "Respawn created a new publication")
     require(publication_work() == (1, 1, size), "Death or respawn resubmitted the appearance")
@@ -370,13 +386,20 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
                        for role in VIEWERS)
     require(mismatches == (0, 0), f"Warm respawn submitted a wrong model or skipped body geometry: {mismatches}")
     note(f"Near-respawn mismatched body attempts on ViewerA and ViewerB: {mismatches} across death and 20+ sustained draws after respawn.")
+    require(all(not get(role, "worldDrawAction") for role in VIEWERS), "A previous action appeared after the first frame")
+
+    client(PUBLISHER, "play extra0 after-respawn")
+    wait("a fresh finite action plays on the respawned owner", lambda:
+         all(draws_public(role) and get(role, "worldDrawAction") == "extra0"
+             and int(get(role, "publisherActionEnd")) > 0 for role in VIEWERS))
 
     server("experience-spawnpoint ViewerA 0 81 -4 observer")
     observer_draws = int(get("ViewerA", "worldDrawCount"))
     respawn("ViewerA", "observer")
-    wait("respawned observer sees the same publisher in the world", lambda:
-         draws_public("ViewerA") and int(get("ViewerA", "worldDrawCount")) > observer_draws)
-    note("A respawned viewer submitted the other player's approved model and texture on its new local entity.")
+    wait("the respawned observer sees the living publisher's ongoing action", lambda:
+         draws_public("ViewerA") and int(get("ViewerA", "worldDrawCount")) > observer_draws
+         and get("ViewerA", "worldDrawAction") == "extra0")
+    note("The respawned owner could play a new finite action. The observer's own death left that living player's action active.")
 
     server("experience-distant-viewer prepare")
     wait("out-of-range viewer loses its world appearance reference", lambda:
@@ -390,8 +413,11 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
     losing_down = get("ViewerA", "down")
     losing_pulls = get("ViewerA", "pulls")
     server("experience-spawnpoint Publisher 192 81 0 distant")
+    require(get("ViewerA", "worldDrawAction") == "extra0", "The finite action ended before the second death")
     respawn(PUBLISHER, "distant")
     wait("stationary distant viewer sees the owner at the other spawn point", lambda: draws_public("ViewerB"))
+    require(get("ViewerB", "worldDrawFirstAction") == get("ViewerB", "publisherAction") == "",
+            "The finite action appeared on the owner at the distant respawn point")
     wait("the original viewer loses its pairing when the owner respawns outside range", lambda:
          get("ViewerA", "publisherKind") == "NONE" and get("ViewerA", "publisherEntityInView") == "false")
     wait("respawn terminated the old tracking pair's active transfer", lambda:

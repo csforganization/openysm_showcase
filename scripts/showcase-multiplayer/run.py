@@ -27,7 +27,7 @@ API = "0.161.1+26.2"
 GAMETEST = "4.0.23+4a7fa0819e"
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.13+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.14+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -461,7 +461,7 @@ def run(args, work):
                 custom.mkdir(parents=True)
                 shutil.copyfile(source, custom / action_id)
         elif args.experience:
-            make_model(client_dirs["Publisher"], size=1152, alternate_texture=True)
+            make_model(client_dirs["Publisher"], with_action=True, size=1152, alternate_texture=True)
             make_model(client_dirs["ViewerA"], name="private-fixture", size=32, alternate_texture=True)
             make_model(serv_dir, name="directory-fixture", size=32, alternate_texture=True)
         elif args.local_model:

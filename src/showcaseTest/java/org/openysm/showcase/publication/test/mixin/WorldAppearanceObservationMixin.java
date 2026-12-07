@@ -26,7 +26,8 @@ interface WorldAppearanceObservationMixin {
         if (entity instanceof PlayerCapability player && !ModelPreviewRenderer.isPreview() && !material.isOutline()
                 && collector != null && !model.getGeoModel().bakedBones().isEmpty()
                 && model.getMatrixData().length >= model.getGeoModel().bakedBones().size() * 12L) {
-            WireTap.observeWorldBody(player.getEntity(), player.getModelId(), player.getCurrentTextureName(),
+            String action = player.isModelSwitching() ? player.getSelectedModelId() : "";
+            WireTap.observeWorldBody(player.getEntity(), player.getModelId(), player.getCurrentTextureName(), action,
                     player.isModelReady() && texture.equals(player.getTextureLocation()));
         }
     }
