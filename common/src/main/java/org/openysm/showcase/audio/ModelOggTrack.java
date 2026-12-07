@@ -1,4 +1,4 @@
-package org.openysm.showcase.publication;
+package org.openysm.showcase.audio;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -6,19 +6,32 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 
 /** Bounds the input to the observer's streaming audio reader before it assembles packets. */
-final class LookPackageOgg {
+public final class ModelOggTrack {
     private static final int PAGE_HEADER_BYTES = 27;
     private static final int MAX_PACKET_BYTES = 256 * 1024;
     private static final int MAX_PACKET_PAGES = 32;
     private static final int MAX_PAGES = 16_384;
     private static final int MAX_SECONDS = 30 * 60;
+    private static final int OPUS_RATE = 48_000;
     private static final int[] CRC_TABLE = crcTable();
     private static final byte[] OPUS_HEAD = "OpusHead".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] OPUS_TAGS = "OpusTags".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] VORBIS_HEAD = "\1vorbis".getBytes(StandardCharsets.US_ASCII);
 
-    private LookPackageOgg() {}
+    private ModelOggTrack() {}
 
-    static void check(byte[] data) throws IOException {
+    public static void check(byte[] data) throws IOException {
+        check(data, 0);
+    }
+
+    /** Checks an MXC Opus track against its declared per-channel PCM frames at 48 kHz. */
+    public static void validateOpus(byte[] data, long pcmFrames) throws IOException {
+        if (pcmFrames <= 0 || pcmFrames > (long) OPUS_RATE * MAX_SECONDS) throw invalid();
+        check(data, pcmFrames);
+    }
+
+    private static void check(byte[] data, long pcmFrames) throws IOException {
+        boolean mxcOpus = pcmFrames > 0;
         ByteBuffer bytes = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
         int cursor = 0;
         int serial = 0;
@@ -26,7 +39,10 @@ final class LookPackageOgg {
         int pages = 0;
         int packetBytes = 0;
         int packetPages = 0;
+        int headerPackets = 0;
+        int preSkip = 0;
         long maxGranule = 0;
+        long lastGranule = 0;
         boolean active = false;
         while (cursor < data.length) {
             if (++pages > MAX_PAGES || data.length - cursor < PAGE_HEADER_BYTES || bytes.getInt(cursor) != 0x5367674f) {
@@ -37,7 +53,7 @@ final class LookPackageOgg {
             int pageSerial = bytes.getInt(cursor + 14);
             int sequence = bytes.getInt(cursor + 18);
             if ((flags & 2) != 0) {
-                if (active) throw invalid(); // chained audio is allowed, multiplexed streams are not
+                if (active || (mxcOpus && (pages != 1 || sequence != 0))) throw invalid();
                 active = true;
                 serial = pageSerial;
                 nextSequence = sequence;
@@ -47,29 +63,51 @@ final class LookPackageOgg {
             int lacingStart = cursor + PAGE_HEADER_BYTES;
             if (laces == 0 || laces > data.length - lacingStart) throw invalid();
             int body = lacingStart + laces;
-            int pageEnd = body;
-            for (int i = 0; i < laces; i++) pageEnd += bytes.get(lacingStart + i) & 0xff;
-            if (pageEnd > data.length || bytes.getInt(cursor + 22) != checksum(data, cursor, pageEnd)) throw invalid();
+            int bodyBytes = 0;
+            for (int i = 0; i < laces; i++) bodyBytes += bytes.get(lacingStart + i) & 0xff;
+            if (bodyBytes > data.length - body) throw invalid();
+            int pageEnd = body + bodyBytes;
+            if (bytes.getInt(cursor + 22) != checksum(data, cursor, pageEnd)) throw invalid();
+            long granule = bytes.getLong(cursor + 6);
             if ((flags & 2) != 0) {
                 // Vorbis and Opus identification packets each finish on the starting page.
                 int idBytes = bytes.get(lacingStart) & 0xff;
                 if (idBytes == 255) throw invalid();
                 maxGranule = (long) sampleRate(bytes, body, idBytes) * MAX_SECONDS;
+                if (mxcOpus) {
+                    if (idBytes != 19 || !matches(bytes, body, OPUS_HEAD) || bytes.get(body + 18) != 0
+                            || laces != 1 || flags != 2 || granule != 0) throw invalid();
+                    preSkip = Short.toUnsignedInt(bytes.getShort(body + 10));
+                    maxGranule += preSkip;
+                }
             }
-            long granule = bytes.getLong(cursor + 6);
             if (granule < -1 || granule > maxGranule) throw invalid();
+            if (mxcOpus && granule >= 0) {
+                if (granule < lastGranule) throw invalid();
+                lastGranule = granule;
+            }
             if (++packetPages > MAX_PACKET_PAGES) throw invalid();
             for (int i = 0; i < laces; i++) {
                 int lace = bytes.get(lacingStart + i) & 0xff;
+                if (mxcOpus && headerPackets == 1 && packetBytes == 0
+                        && (lace < OPUS_TAGS.length || !matches(bytes, body, OPUS_TAGS))) throw invalid();
                 packetBytes += lace;
+                body += lace;
                 if (packetBytes > MAX_PACKET_BYTES) throw invalid();
                 if (lace < 255) {
+                    if (mxcOpus) {
+                        if (headerPackets >= 2 && packetBytes == 0) throw invalid();
+                        if (headerPackets < 3) headerPackets++;
+                    }
                     packetBytes = 0;
                     packetPages = i + 1 < laces ? 1 : 0;
                 }
             }
             if ((flags & 4) != 0) {
                 if (packetPages != 0) throw invalid();
+                if (mxcOpus && (headerPackets < 3 || granule - preSkip != pcmFrames)) {
+                    throw new IOException("MXC Opus terminal granule does not match the declared PCM frames");
+                }
                 active = false;
             }
             cursor = pageEnd;
@@ -130,6 +168,6 @@ final class LookPackageOgg {
     }
 
     private static IOException invalid() {
-        return LookPackage.rejected(LookPackage.Problem.AUDIO, "invalid or out-of-bounds Ogg stream");
+        return new IOException("Invalid or out-of-bounds model Ogg stream");
     }
 }

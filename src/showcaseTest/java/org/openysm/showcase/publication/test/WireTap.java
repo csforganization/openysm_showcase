@@ -36,10 +36,10 @@ public final class WireTap {
         return PUBLISHER.equals(owner);
     }
 
-    public static void observeAnimation(float entry, float exit, float running, float timeline, float sync,
+    public static void observeAnimation(float entry, float exit, float running, float timeline, float nextUnit, float sync,
                                         boolean particle, String radio) {
         if (Float.isFinite(entry)) {
-            animation = new AnimationObservation(entry, exit, running, timeline, sync, particle, radio);
+            animation = new AnimationObservation(entry, exit, running, timeline, nextUnit, sync, particle, radio);
         }
     }
 
@@ -47,7 +47,7 @@ public final class WireTap {
         CUSTOM_SOUNDS.incrementAndGet();
     }
 
-    record AnimationObservation(float entry, float exit, float running, float timeline, float sync,
+    record AnimationObservation(float entry, float exit, float running, float timeline, float nextUnit, float sync,
                                 boolean particle, String radio) { }
 
     private static void trace(String event) {

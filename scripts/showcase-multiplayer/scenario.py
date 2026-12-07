@@ -448,7 +448,7 @@ def run_old_peer_scenario(args, work, signals, watch, marker, wait_for):
     print(message, flush=True)
 
 
-def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for):
+def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, action_id):
     def await_state(description, predicate):
         wait_for(description, predicate, watch, args.timeout)
 
@@ -564,6 +564,11 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for):
          "model function with a loop and random math, queued a custom model sound, and assembled both attachment "
          "types and model scales from the publication.")
 
+    if args.action_source:
+        await_state("the next independent MXC timeline unit ran after a bare return", lambda:
+                    all(state(role).get("parityNextUnit") == "43.0" for role in VIEWERS))
+        note("Early return skipped the rest of its MXC timeline unit, and a separate unit still ran on both observers.")
+
     await_state("observers accepted a particle spawned by the timeline script", lambda:
                 all(state(role).get("parityParticle") == "true" for role in VIEWERS))
     note("The published timeline's ysm.particle call succeeded on both observers.")
@@ -633,7 +638,7 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for):
                 state(PUBLISHER).get("directoryCardReady") == "true")
     send(PUBLISHER, "pick-directory apply")
     await_state("the same-named server card publishes its directory reference", lambda:
-                state(PUBLISHER).get("publisherKind") == "DIRECTORY" and state(PUBLISHER).get("publisherModel") == "showcase-fixture")
+                state(PUBLISHER).get("publisherKind") == "DIRECTORY" and state(PUBLISHER).get("publisherModel") == action_id)
     require(int(state(PUBLISHER)["up"]) == before, "Selecting a server directory card uploaded the local model")
     note("The two cards selected their own sources. The legacy favorite and the star button marked only the local card, and choosing the server card uploaded zero model bytes.")
 

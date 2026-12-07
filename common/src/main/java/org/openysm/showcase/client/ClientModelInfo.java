@@ -23,11 +23,11 @@ public final class ClientModelInfo {
     @NotNull
     private final ServerModelInfo info;
 
-    private final Map<String, OuterFileTexture> avatarTextures;
+    private final Map<Integer, OuterFileTexture> avatarTextures;
 
     private final Map<String, OuterFileTexture> guiTextures;
 
-    public ClientModelInfo(MainModelData mainModelData, ProjectileModelFiles[] projectileModelFiles, VehicleModelFiles[] vehicleModelFiles, ModelExtraResourcesFile extraResources, @NotNull ServerModelInfo info, Map<String, OuterFileTexture> avatarTextures, Map<String, OuterFileTexture> guiTextures) {
+    public ClientModelInfo(MainModelData mainModelData, ProjectileModelFiles[] projectileModelFiles, VehicleModelFiles[] vehicleModelFiles, ModelExtraResourcesFile extraResources, @NotNull ServerModelInfo info, Map<Integer, OuterFileTexture> avatarTextures, Map<String, OuterFileTexture> guiTextures) {
         this.mainModelData = mainModelData;
         this.projectileModelFiles = projectileModelFiles;
         this.vehicleModelFiles = vehicleModelFiles;
@@ -53,7 +53,7 @@ public final class ClientModelInfo {
         return this.extraResources;
     }
 
-    public Map<String, OuterFileTexture> getAvatarTextures() {
+    public Map<Integer, OuterFileTexture> getAvatarTextures() {
         return this.avatarTextures;
     }
 

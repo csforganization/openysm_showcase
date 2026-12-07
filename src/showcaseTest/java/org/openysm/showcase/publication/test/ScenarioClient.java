@@ -32,7 +32,7 @@ import net.minecraft.resources.Identifier;
 
 /** Inputs use the same controller as the production UI. Direct requests exercise server checks. */
 public final class ScenarioClient implements ClientModInitializer {
-    private static final String MODEL_PATH = "showcase-fixture";
+    private static final String MODEL_PATH = System.getProperty("showcase.test.actionModel", "showcase-fixture");
     private static final String MODEL = ClientModelCatalog.localKey(MODEL_PATH);
     private static final String IMPORTED_MODEL = ClientModelCatalog.localKey(
             System.getProperty("showcase.test.model", MODEL_PATH + ".ysm"));
@@ -171,6 +171,7 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("parityExit=").append(animation == null ? Float.NaN : animation.exit()).append('\n')
                 .append("parityRunning=").append(animation == null ? Float.NaN : animation.running()).append('\n')
                 .append("parityTimeline=").append(animation == null ? Float.NaN : animation.timeline()).append('\n')
+                .append("parityNextUnit=").append(animation == null ? Float.NaN : animation.nextUnit()).append('\n')
                 .append("paritySync=").append(animation == null ? Float.NaN : animation.sync()).append('\n')
                 .append("parityParticle=").append(animation != null && animation.particle()).append('\n')
                 .append("parityRadio=").append(animation == null ? "" : animation.radio()).append('\n')

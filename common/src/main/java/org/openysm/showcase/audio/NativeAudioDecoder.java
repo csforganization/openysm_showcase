@@ -2,21 +2,38 @@ package org.openysm.showcase.audio;
 
 import io.netty.buffer.ByteBufInputStream;
 import io.netty.buffer.Unpooled;
+import org.openysm.showcase.shaded.concentus.OpusDecoder;
 import org.openysm.showcase.shaded.gagravarr.ogg.OggFile;
+import org.openysm.showcase.shaded.gagravarr.ogg.OggPacket;
+import org.openysm.showcase.shaded.gagravarr.ogg.OggPacketReader;
 import org.openysm.showcase.shaded.gagravarr.opus.OpusAudioData;
 import org.openysm.showcase.shaded.gagravarr.opus.OpusFile;
-import org.openysm.showcase.shaded.concentus.OpusDecoder;
+import org.openysm.showcase.shaded.gagravarr.opus.OpusPacketFactory;
 
 import javax.sound.sampled.UnsupportedAudioFileException;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.ShortBuffer;
+import java.util.ArrayDeque;
 
 public class NativeAudioDecoder {
+    private static final int MAX_PACKET_FRAMES = 5_760;
+    private static final int MAX_PAGE_PACKETS = 255;
+
+    private final ArrayDeque<OggPacket> pagePackets = new ArrayDeque<>();
     private boolean inputSet = false;
     private int channels;
+    private int streamId;
+    private int preSkip;
+    private long decodedFrames;
+    private long lastGranule;
+    private long granuleOrigin;
+    private long frameLimit;
+    private boolean endOfStream;
     private OggFile oggFile;
-    private OpusFile opusFile;
+    private OggPacketReader packetReader;
+    private OggPacket nextPacket;
     private OpusDecoder opusDecoder;
     private ByteBuffer opusPcmBuffer;
     private ShortBuffer opusPcmShortBuffer;
@@ -27,22 +44,27 @@ public class NativeAudioDecoder {
             throw new IllegalArgumentException("input is not direct buffer");
         }
 
+        reset();
         try {
             this.oggFile = new OggFile(new ByteBufInputStream(Unpooled.wrappedBuffer(input.slice())));
-
-            try {
-                this.opusFile = new OpusFile(this.oggFile);
-            } catch (IllegalArgumentException e) {
-                throw new UnsupportedAudioFileException("File is not a valid Opus audio stream.");
-            }
-
-            this.channels = opusFile.getInfo().getNumChannels();
+            this.packetReader = oggFile.getPacketReader();
+            var opusFile = new OpusFile(packetReader);
+            var info = opusFile.getInfo();
+            this.streamId = opusFile.getSid();
+            this.channels = info.getNumChannels();
             if (this.channels != 1 && this.channels != 2) {
                 throw new UnsupportedAudioFileException("Unsupported Opus channels: " + this.channels);
             }
 
-            this.opusDecoder = new OpusDecoder(48000, this.channels);
-            this.decodePcmArray = new short[5760 * this.channels];
+            this.preSkip = info.getPreSkip();
+            this.decodedFrames = 0;
+            this.lastGranule = 0;
+            this.granuleOrigin = -1;
+            this.frameLimit = Long.MAX_VALUE;
+            this.endOfStream = false;
+            this.opusDecoder = new OpusDecoder(48_000, this.channels);
+            this.opusDecoder.setGain((short) info.getOutputGain());
+            this.decodePcmArray = new short[MAX_PACKET_FRAMES * this.channels];
 
             if (this.opusPcmBuffer == null || this.opusPcmBuffer.capacity() < this.decodePcmArray.length * 2) {
                 this.opusPcmBuffer = ByteBuffer.allocateDirect(this.decodePcmArray.length * 2).order(ByteOrder.nativeOrder());
@@ -91,24 +113,25 @@ public class NativeAudioDecoder {
                     if (output.remaining() < 2) break;
                 }
 
-                OpusAudioData audioData = opusFile.getNextAudioPacket();
-                if (audioData == null) {
-                    break; // EOF
-                }
-
-                byte[] data = audioData.getData();
-                if (data == null || data.length == 0) continue;
+                if (pagePackets.isEmpty() && !readPage()) break;
+                OggPacket packet = pagePackets.removeFirst();
+                byte[] data = packet.getData();
+                if (data.length == 0 || !(OpusPacketFactory.create(packet) instanceof OpusAudioData)) continue;
 
                 try {
-                    int decodedSamplesPerChannel = opusDecoder.decode(data, 0, data.length, decodePcmArray, 0, 5760, false);
-                    if (decodedSamplesPerChannel > 0) {
-                        int totalShorts = decodedSamplesPerChannel * this.channels;
-                        opusPcmBuffer.clear();
-                        opusPcmShortBuffer.clear();
-                        opusPcmShortBuffer.put(decodePcmArray, 0, totalShorts);
-                        opusPcmBuffer.position(0);
-                        opusPcmBuffer.limit(totalShorts * 2);
-                    }
+                    int packetFrames = opusDecoder.decode(data, 0, data.length, decodePcmArray, 0, MAX_PACKET_FRAMES, false);
+                    if (packetFrames <= 0) continue;
+
+                    int skip = (int) Math.clamp(preSkip - decodedFrames, 0, packetFrames);
+                    int end = (int) Math.clamp(frameLimit - decodedFrames, 0, packetFrames);
+                    decodedFrames += packetFrames;
+                    if (end <= skip) continue;
+
+                    int totalShorts = (end - skip) * channels;
+                    opusPcmBuffer.clear();
+                    opusPcmShortBuffer.clear();
+                    opusPcmShortBuffer.put(decodePcmArray, skip * channels, totalShorts);
+                    opusPcmBuffer.limit(totalShorts * 2);
                 } catch (Exception ex) {
                     System.err.println("Opus decode error on valid payload: " + ex.getMessage());
                 }
@@ -120,6 +143,42 @@ public class NativeAudioDecoder {
             e.printStackTrace();
             return -100;
         }
+    }
+
+    private boolean readPage() throws IOException {
+        if (endOfStream) return false;
+
+        // The first completed audio page can establish a nonzero granule origin.
+        if (granuleOrigin < 0 && lastGranule > 0 && decodedFrames > 0) {
+            granuleOrigin = Math.max(0, lastGranule - decodedFrames);
+        }
+
+        OggPacket packet = nextPacket != null ? nextPacket : packetReader.getNextPacketWithSid(streamId);
+        if (packet == null) return false;
+        nextPacket = null;
+        int sequence = packet.getSequenceNumber();
+        long granule = packet.getGranulePosition();
+
+        // The reader exposes EOS on the last packet only, but cropping can span the page.
+        while (true) {
+            pagePackets.addLast(packet);
+            if (packet.isEndOfStream()) {
+                endOfStream = true;
+                if (granule > 0 && granule >= lastGranule && granule >= preSkip) {
+                    frameLimit = granule - Math.max(0, granuleOrigin);
+                }
+                break;
+            }
+            if (pagePackets.size() == MAX_PAGE_PACKETS) break;
+            packet = packetReader.getNextPacketWithSid(streamId);
+            if (packet == null) break;
+            if (packet.getSequenceNumber() != sequence || packet.getGranulePosition() != granule) {
+                nextPacket = packet;
+                break;
+            }
+        }
+        lastGranule = Math.max(lastGranule, granule);
+        return true;
     }
 
     public void reset() {
@@ -134,12 +193,15 @@ public class NativeAudioDecoder {
 
     private void destroyEngines() {
         try {
-            if (this.opusFile != null) this.opusFile.close();
             if (this.oggFile != null) this.oggFile.close();
-        } catch (Throwable ex) {ex.printStackTrace();}
+        } catch (IOException ex) {
+            ex.printStackTrace();
+        }
         this.opusDecoder = null;
-        this.opusFile = null;
         this.oggFile = null;
+        this.packetReader = null;
+        this.nextPacket = null;
+        this.pagePackets.clear();
 
         if (this.opusPcmBuffer != null) {
             this.opusPcmBuffer.clear();

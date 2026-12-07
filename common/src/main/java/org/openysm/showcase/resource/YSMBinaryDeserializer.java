@@ -1,5 +1,6 @@
 package org.openysm.showcase.resource;
 
+import org.openysm.showcase.resource.mxc.MxcAuthorAvatar;
 import org.openysm.showcase.resource.pojo.RawYsmModel;
 import io.netty.buffer.Unpooled;
 import org.openysm.showcase.internal.security.YSMByteBuf;
@@ -653,9 +654,12 @@ public class YSMBinaryDeserializer implements AutoCloseable{
                 avatar.height = reader.readVarInt();
                 avatar.format = reader.readVarInt();
                 avatar.unknownFlag = reader.readVarInt();
-                if (i < model.metadata.authors.size()) {
-                    model.metadata.authors.get(i).avatar = avatar.name;
-                    model.metadata.authors.get(i).avatarImage = avatar;
+                int authorIndex = format >= 32 ? MxcAuthorAvatar.authorIndex(avatar.name) : -1;
+                if (authorIndex < 0) authorIndex = i;
+                if (authorIndex < model.metadata.authors.size()) {
+                    var author = model.metadata.authors.get(authorIndex);
+                    author.avatar = avatar.name;
+                    author.avatarImage = avatar;
                 } else {
                     model.metadata.extraAvatars.add(avatar);
                 }

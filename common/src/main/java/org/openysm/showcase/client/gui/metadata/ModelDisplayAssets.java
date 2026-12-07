@@ -11,11 +11,11 @@ public class ModelDisplayAssets {
 
     private boolean isAuthModel;
 
-    private final Map<String, OuterFileTexture> authorAvatars;
+    private final Map<Integer, OuterFileTexture> authorAvatars;
 
     private final Map<String, AbstractTexture> guiTextures;
 
-    public ModelDisplayAssets(String selectedTexture, boolean isAuth, Map<String, OuterFileTexture> authorAvatars, Map<String, AbstractTexture> guiTextures) {
+    public ModelDisplayAssets(String selectedTexture, boolean isAuth, Map<Integer, OuterFileTexture> authorAvatars, Map<String, AbstractTexture> guiTextures) {
         this.selectedTexture = selectedTexture;
         this.isAuthModel = isAuth;
         this.authorAvatars = authorAvatars;
@@ -34,8 +34,9 @@ public class ModelDisplayAssets {
         this.isAuthModel = isModelReady;
     }
 
-    public Map<String, OuterFileTexture> getAuthorAvatars() {
-        return this.authorAvatars;
+    @Nullable
+    public OuterFileTexture getAuthorAvatar(int authorIndex) {
+        return this.authorAvatars.get(authorIndex);
     }
 
     @Nullable

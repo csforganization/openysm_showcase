@@ -35,6 +35,7 @@ import org.openysm.showcase.model.format.ServerModelInfo;
 import org.openysm.showcase.resource.models.*;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoBone;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoModel;
+import org.openysm.showcase.resource.mxc.MxcAuthorAvatar;
 import org.openysm.showcase.resource.pojo.RawYsmModel;
 import org.openysm.showcase.util.data.OrderedStringMap;
 import org.openysm.showcase.util.data.StringMapPair;
@@ -399,12 +400,7 @@ public class YSMClientMapper {
 
             mainTextures.put(rt.name, modelTexture(rt, img));
         }
-        Map<String, OuterFileTexture> avatarTextures = new LinkedHashMap<>();
-        for (RawYsmModel.RawMetadata.Author author : raw.metadata.authors) {
-            if (author.avatarImage == null) continue;
-            OuterFileTexture tex = toTexture(author.avatarImage.data, author.avatarImage.format, author.avatarImage.width, author.avatarImage.height);
-            avatarTextures.put(author.avatarImage.name, tex);
-        }
+        Map<Integer, OuterFileTexture> avatarTextures = buildAvatarTextures(raw.metadata, raw.formatVersion);
         OrderedStringMap<String, OuterFileTexture> textureMap = buildTextureMap(mainTextures);
 
         GeometryDescription context = buildContext(raw.mainEntity.mainModel);
@@ -449,6 +445,28 @@ public class YSMClientMapper {
         } finally {
             Vector3v.endConstantPooling();
         }
+    }
+
+    static Map<Integer, OuterFileTexture> buildAvatarTextures(RawYsmModel.RawMetadata metadata, int format) {
+        Map<Integer, OuterFileTexture> indexed = new LinkedHashMap<>();
+        Map<String, OuterFileTexture> named = new LinkedHashMap<>();
+        for (int i = 0; i < metadata.authors.size(); i++) {
+            var author = metadata.authors.get(i);
+            var avatar = author.avatarImage;
+            if (avatar == null) continue;
+            OuterFileTexture texture = toTexture(avatar.data, avatar.format, avatar.width, avatar.height);
+            if (format >= 32 && Objects.equals(avatar.name, author.avatar) && MxcAuthorAvatar.authorIndex(avatar.name) == i) {
+                indexed.put(i, texture);
+            } else {
+                named.put(avatar.name, texture);
+            }
+        }
+        // Older models look up avatar image names globally by the author's display name.
+        for (int i = 0; i < metadata.authors.size() && !named.isEmpty(); i++) {
+            OuterFileTexture texture = named.get(metadata.authors.get(i).name);
+            if (texture != null) indexed.putIfAbsent(i, texture);
+        }
+        return indexed;
     }
 
     private static GeoModel buildMesh(RawYsmModel.RawGeometry rawGeo, GeometryDescription context, int textureCount, TranslucencyScanner scanner, boolean allCutout) {

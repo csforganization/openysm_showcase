@@ -18,6 +18,7 @@ import org.openysm.showcase.resource.YSMBinaryDeserializer;
 import org.openysm.showcase.resource.YSMBinarySerializer;
 import org.openysm.showcase.resource.YSMClientMapper;
 import org.openysm.showcase.resource.YSMFolderDeserializer;
+import org.openysm.showcase.resource.mxc.MxcModelImporter;
 import org.openysm.showcase.resource.models.MainModelInfo;
 import org.openysm.showcase.resource.pojo.RawYsmModel;
 import org.openysm.showcase.publication.server.ShowcaseServer;
@@ -120,6 +121,7 @@ public final class ServerModelManager {
     private static final Gson GSON = new Gson();
     private static final int CATALOG_VERSION = 3;
     private static final byte[] BINARY_IMPORT_REVISION = "OpenYSM Showcase binary import 1\0".getBytes(StandardCharsets.US_ASCII);
+    private static final Object MXC_IMPORT_LOCK = new Object();
 
     private static RateLimiter bandwidthLimiter = null;
     private static Semaphore threadLimiter = null;
@@ -656,7 +658,7 @@ public final class ServerModelManager {
         if (searchRoot == null || !Files.isDirectory(searchRoot)) return;
 
         List<Path> modelFolders = new ArrayList<>();
-        List<Path> ysmFiles = new ArrayList<>();
+        List<Path> binaryFiles = new ArrayList<>();
 
         try {
             Files.walkFileTree(searchRoot, EnumSet.of(FileVisitOption.FOLLOW_LINKS), Integer.MAX_VALUE, new SimpleFileVisitor<>() {
@@ -676,8 +678,9 @@ public final class ServerModelManager {
 
                 @Override
                 public @NotNull FileVisitResult visitFile(@NotNull Path file, @NotNull BasicFileAttributes attrs) {
-                    if (attrs.isRegularFile() && file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".ysm")) {
-                        ysmFiles.add(file);
+                    String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
+                    if (attrs.isRegularFile() && (name.endsWith(".ysm") || name.endsWith(".mxc"))) {
+                        binaryFiles.add(file);
                     }
                     return FileVisitResult.CONTINUE;
                 }
@@ -702,7 +705,8 @@ public final class ServerModelManager {
             Path source = sourceOverride != null ? sourceOverride : dir;
             processModelFolder(dir, modelId, source, cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup);
         });
-        ysmFiles.parallelStream().forEach(file -> processYsmFile(file, searchRoot, prefix, cacheDir, loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup, sourceOverride));
+        binaryFiles.parallelStream().forEach(file -> processBinaryModel(file, searchRoot, prefix, cacheDir,
+                loaded, authIds, validCaches, isAuth, previousCatalog, nextCatalog, snapshots, sourceGroup, sourceOverride));
     }
 
     private static boolean keepExistingArchiveEntry(Path archive, String modelId, String key,
@@ -745,45 +749,58 @@ public final class ServerModelManager {
         }
     }
 
-    private static void processYsmFile(Path file, Path searchRoot, String prefix, Path cacheDir, Map<String, ServerModelData> loaded, Set<String> authIds, Set<String> validCaches, boolean isAuth, CatalogFile previousCatalog, Map<String, CachedModelMetadata> nextCatalog, ConcurrentMap<String, SourceSnapshot> snapshots, String sourceGroup, @Nullable Path sourceOverride) {
+    private static void processBinaryModel(Path file, Path searchRoot, String prefix, Path cacheDir, Map<String, ServerModelData> loaded, Set<String> authIds, Set<String> validCaches, boolean isAuth, CatalogFile previousCatalog, Map<String, CachedModelMetadata> nextCatalog, ConcurrentMap<String, SourceSnapshot> snapshots, String sourceGroup, @Nullable Path sourceOverride) {
         try {
             String modelId = prefix + searchRoot.relativize(file).toString().replace('\\', '/');
             String key = catalogKey(sourceGroup, modelId);
             CachedModelMetadata previous = previousCatalog.models.get(key);
             if (keepExistingArchiveEntry(sourceOverride, modelId, key, nextCatalog)) return;
             Path source = sourceOverride != null ? sourceOverride : file;
-            SourceSnapshot current = snapshot(source, previous != null ? previous.source : null, snapshots);
+            boolean mxc = isMxcFile(file);
+            SourceSnapshot prior = previous == null ? null : previous.source;
+            SourceSnapshot current = mxc ? snapshot(source, null, snapshots, MxcModelImporter.IMPORT_REVISION)
+                    : snapshot(source, prior, snapshots);
             ServerModelData cached = restoreCachedModel(modelId, previous, current, cacheDir, isAuth, validCaches);
             if (cached != null) {
                 registerModel(key, modelId, cached, previous, current, loaded, authIds, nextCatalog, isAuth);
                 return;
             }
-            byte[] raw = Files.readAllBytes(file);
-            int ysmCryptoVersion = YesModelUtils.getYsmCryptoVersion(raw);
-            if (ysmCryptoVersion == -1) throw new IllegalStateException("Unknown YSM crypto version for file: " + file);
-
-            RawYsmModel rawModel;
-            if (ysmCryptoVersion == 1 || ysmCryptoVersion == 2) {
-                Map<String, byte[]> input = YesModelUtils.input(raw);
-                try (YSMFolderDeserializer deserializer = new YSMFolderDeserializer(input)) {
-                    rawModel = deserializer.deserialize();
+            if (mxc) {
+                synchronized (MXC_IMPORT_LOCK) {
+                    var model = MxcModelImporter.read(file);
+                    registerParsedModel(key, modelId, model, current, cacheDir, loaded, authIds, validCaches, nextCatalog, isAuth);
                 }
             } else {
-                byte[] decrypted = YsmCrypt.decryptYsmFile(raw);
-                try (YSMBinaryDeserializer deserializer = new YSMBinaryDeserializer(decrypted)) {
-                    rawModel = deserializer.deserializeKeepOpen();
-                    // The ordinary cache also carries export metadata from the footer.
-                    MessageDigest digest = newSha256();
-                    digest.update(BINARY_IMPORT_REVISION);
-                    digest.update(decrypted);
-                    rawModel.properties.sha256 = HexFormat.of().formatHex(digest.digest());
-                    deserializer.parseYSMFooter(rawModel);
-                }
+                registerParsedModel(key, modelId, readYsmModel(file), current, cacheDir, loaded, authIds, validCaches, nextCatalog, isAuth);
             }
-
-            registerParsedModel(key, modelId, rawModel, current, cacheDir, loaded, authIds, validCaches, nextCatalog, isAuth);
         } catch (Exception e) {
             OpenYsmShowcase.LOGGER.error("Failed to load binary model at: " + file, e);
+        }
+    }
+
+    private static boolean isMxcFile(Path file) {
+        return file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".mxc");
+    }
+
+    private static RawYsmModel readYsmModel(Path file) throws Exception {
+        byte[] raw = Files.readAllBytes(file);
+        int ysmCryptoVersion = YesModelUtils.getYsmCryptoVersion(raw);
+        if (ysmCryptoVersion == -1) throw new IllegalStateException("Unknown YSM crypto version for file: " + file);
+        if (ysmCryptoVersion == 1 || ysmCryptoVersion == 2) {
+            try (var deserializer = new YSMFolderDeserializer(YesModelUtils.input(raw))) {
+                return deserializer.deserialize();
+            }
+        }
+        byte[] decrypted = YsmCrypt.decryptYsmFile(raw);
+        try (var deserializer = new YSMBinaryDeserializer(decrypted)) {
+            RawYsmModel rawModel = deserializer.deserializeKeepOpen();
+            // The ordinary cache also carries export metadata from the footer.
+            MessageDigest digest = newSha256();
+            digest.update(BINARY_IMPORT_REVISION);
+            digest.update(decrypted);
+            rawModel.properties.sha256 = HexFormat.of().formatHex(digest.digest());
+            deserializer.parseYSMFooter(rawModel);
+            return rawModel;
         }
     }
 
@@ -817,12 +834,21 @@ public final class ServerModelManager {
     }
 
     private static SourceSnapshot snapshot(Path source, @Nullable SourceSnapshot previous, ConcurrentMap<String, SourceSnapshot> snapshots) throws IOException {
-        String cacheKey = source.toAbsolutePath().normalize().toString();
+        return snapshot(source, previous, snapshots, "");
+    }
+
+    private static SourceSnapshot snapshot(Path source, @Nullable SourceSnapshot previous,
+                                           ConcurrentMap<String, SourceSnapshot> snapshots, String importRevision) throws IOException {
+        String cacheKey = importRevision + '\0' + source.toAbsolutePath().normalize();
         SourceSnapshot cached = snapshots.get(cacheKey);
         if (cached != null) return cached;
 
         SourceSnapshot current = new SourceSnapshot();
         MessageDigest aggregate = newSha256();
+        if (!importRevision.isEmpty()) {
+            aggregate.update(importRevision.getBytes(StandardCharsets.US_ASCII));
+            aggregate.update((byte) 0);
+        }
         if (Files.isRegularFile(source)) {
             addSourceFile(source, "$", previous, current, aggregate);
         } else {

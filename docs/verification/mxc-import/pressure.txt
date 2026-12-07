@@ -1,0 +1,48 @@
+./gradlew build verifyNativeJar nativeSmokeTest showcasePressureTest --offline --no-daemon --console=plain
+JAR SHA-256 8705dd7ff549de1660e179c47f44f28ee2b40e6796cc8f7b5c39daeeb4a79584
+
+EncryptedLookCacheSmoke passed
+OpenYSM JNI smoke: disabled, Java geometry verified
+Look package smoke passed (733 packed, 9791 unpacked bytes)
+Legacy root, modern descriptor and .ysm v1/v2 containers passed
+Portable references, authored global paths, and legacy descriptor arrow passed
+MXC duplicate-name sparse avatar and legacy avatar lookup passed
+Official MXC fixture, local body, validated publication and archive checks passed.
+All 3 required Fabric GameTests passed
+7z model archive smoke passed (Unicode nested assets, empty file and staging cleanup)
+Verified standalone mod, components, classes and resources in openysm-showcase-fabric-1.2.0-dev.4+mc26.2.jar
+Verified five renderer and five Zstandard native targets in openysm-showcase-fabric-1.2.0-dev.4+mc26.2.jar
+OpenYSM JNI smoke: native geometry matches Java
+cache cycles=72 lanes=3 receives=216 committed=198 cancelled=18 reopened=12 corruption_recoveries=8 appended_bytes=26247888 committed_bytes=25952976 capacity_bytes=2097152 entries=4
+cache large lanes=3 sizes=[33554432, 5309881, 1048583] appended_bytes=39912896 exact_disk_bytes=39922864
+OpenYSM JNI smoke: disabled, Java geometry verified
+Renderer pressure passed (Java): 2048 bones, 98304 faces, 24 draws, 5357568 vertices checked, 0.29 s
+Look package stress passed (48 concurrent pack/validate/read rounds, 5 chunk sizes, model limits 191519/27767723 bytes, expression limits 1174/8520648 bytes)
+OpenYSM JNI smoke: native geometry matches Java
+Renderer pressure passed (JNI and Java): 2048 bones, 98304 faces, 24 draws, 5357568 vertices checked, 3.89 s
+Showcase transfer pressure passed: 3 cycles, 1 Mbps, 64 pulls, 8 per viewer
+BUILD SUCCESSFUL in 37s
+
+Real TCP stress with isolated 45ms ±7ms / 0.2% simulated loss
+Isolated loopback impairment: 45 ms ± 7 ms per packet, 0.2% loss, seed 4602.
+OpenYSM SHA-256: 8705dd7ff549de1660e179c47f44f28ee2b40e6796cc8f7b5c39daeeb4a79584
+6 Fabric clients joined via real TCP loopback.
+All clients loaded the packaged OpenYSM native library.
+Stress setup: 4 producers, 2 observing Fabric clients, 12 cycles, one dedicated server.
+Four independent publications completed in 4.37s with 4199784 peak reserved upload bytes.
+Cycle 1: 4 distinct independent body files, both viewers rendered in 13.69s, 8399568 downloaded bytes, 48 physical windows and 8399568 read bytes.
+Cycle 2: 1 distinct shared body files, both viewers rendered in 2.71s, 1182364 downloaded bytes, 4 physical windows and 591182 read bytes.
+A restarted observer rendered all four shared appearances with zero requests and zero body bytes.
+Cycle 3: 4 distinct independent body files, both viewers rendered in 1.05s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 4: 1 distinct shared body files, both viewers rendered in 0.60s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 5: 4 distinct independent body files, both viewers rendered in 0.90s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 6: 1 distinct shared body files, both viewers rendered in 0.60s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 7: 4 distinct independent body files, both viewers rendered in 0.90s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 8: 1 distinct shared body files, both viewers rendered in 0.60s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 9: 4 distinct independent body files, both viewers rendered in 0.75s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 10: 1 distinct shared body files, both viewers rendered in 0.60s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 11: 4 distinct independent body files, both viewers rendered in 0.90s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Cycle 12: 1 distinct shared body files, both viewers rendered in 0.60s, 0 downloaded bytes, 0 physical windows and 0 read bytes.
+Stress passed: 48 explicit publications, 39387072 upload bytes, 9581932 cold download bytes, and zero server body files after the final withdrawal.
+FABRIC SHOWCASE PASS.
+Showcase temporary instance cleaned on exit.

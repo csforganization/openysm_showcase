@@ -27,7 +27,7 @@ API = "0.161.1+26.2"
 GAMETEST = "4.0.23+4a7fa0819e"
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.3+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.4+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -289,11 +289,12 @@ def main():
     mode.add_argument("--old-peer", type=Path, help="Run ViewerA with the historical .2 JAR and verify isolation.")
     mode.add_argument("--coinstall", type=Path, help="Require Fabric Loader to reject the supplied old JAR beside the standalone JAR.")
     mode.add_argument("--actions", action="store_true", help="Verify real action playback and full model behavior.")
-    mode.add_argument("--local-model", type=Path, help="Test an explicitly supplied folder, .ysm, .zip or .7z model in isolated clients.")
+    mode.add_argument("--local-model", type=Path, help="Test an explicitly supplied folder, .ysm, .mxc, .zip or .7z model in isolated clients.")
     mode.add_argument("--staged-upload", action="store_true", help="Exercise disk staging with a generated package larger than 4 MiB.")
     mode.add_argument("--stress-rounds", type=int, nargs="?", const=6, choices=range(2, 13), metavar="2..12",
                       help="Run six real clients with simultaneous model publication (default six rounds).")
     mode.add_argument("--restart-policy", action="store_true", help="Verify persisted limits and temporary publication cleanup across a server restart.")
+    parser.add_argument("--action-source", type=Path, help="Use an exported MXC of the generated action fixture with --actions.")
     parser.add_argument("--model-id", help="Authored ID when the chosen archive contains wrapped or grouped models.")
     parser.add_argument("--native", action="store_true", help="Use the packaged OpenYSM native renderer and require it to load on all clients.")
     parser.add_argument("--wan", action="store_true", help="Apply seeded delay and loss to the isolated loopback only.")
@@ -301,6 +302,8 @@ def main():
     parser.add_argument("--evidence-dir", type=Path, help="Save the scenario, GameTest XML and I/O counters outside the temporary instance.")
     parser.add_argument("--keep-work", action="store_true", help="Retain the isolated instance and full logs for debugging.")
     args = parser.parse_args()
+    if args.action_source and (not args.actions or args.action_source.suffix.lower() != ".mxc"):
+        parser.error("--action-source requires --actions and an MXC file")
     if args.model_id and not args.local_model:
         parser.error("--model-id requires --local-model")
     if sys.platform != "linux":
@@ -405,19 +408,27 @@ def run(args, work):
                                                 "soundCategory_master:0.0\n")
 
     imported_id = "showcase-fixture.ysm"
+    action_id = "showcase-fixture"
     # The fixture import should leave the checked-out test sources untouched.
     sys.dont_write_bytecode = True
     if not args.bind_smoke:
         from scenario import make_model, run_scenario, run_old_peer_scenario, run_actions_scenario, run_local_model
         sound = None
-        if args.actions:
+        if args.actions and not args.action_source:
             asset = "minecraft/sounds/random/pop.ogg"
             index = json.loads((assets / "indexes" / f"{asset_index}.json").read_text())
             digest = index["objects"][asset]["hash"]
             sound = (assets / "objects" / digest[:2] / digest).read_bytes()
             if hashlib.sha1(sound).hexdigest() != digest:
                 raise RuntimeError(f"Invalid cached audio asset {asset}")
-        if args.local_model:
+        if args.action_source:
+            source = args.action_source.resolve(strict=True)
+            action_id += args.action_source.suffix
+            for instance in (client_dirs["Publisher"], serv_dir):
+                custom = instance / "config/openysm_showcase/custom"
+                custom.mkdir(parents=True)
+                shutil.copyfile(source, custom / action_id)
+        elif args.local_model:
             source = args.local_model.resolve(strict=True)
             custom = client_dirs["Publisher"] / "config/openysm_showcase/custom"
             custom.mkdir(parents=True)
@@ -428,9 +439,9 @@ def run(args, work):
                 shutil.copytree(source, custom / imported_id)
             else:
                 suffix = args.local_model.suffix
-                if not source.is_file() or suffix.lower() not in (".ysm", ".zip", ".7z"):
-                    raise RuntimeError("Expected a model directory, .ysm, .zip or .7z")
-                imported_id = "showcase-fixture" + (suffix if suffix.lower() == ".ysm" else "")
+                if not source.is_file() or suffix.lower() not in (".ysm", ".mxc", ".zip", ".7z"):
+                    raise RuntimeError("Expected a model directory, .ysm, .mxc, .zip or .7z")
+                imported_id = "showcase-fixture" + (suffix if suffix.lower() in (".ysm", ".mxc") else "")
                 shutil.copyfile(source, custom / ("showcase-fixture" + suffix))
             imported_id = args.model_id or imported_id
         elif args.staged_upload:
@@ -442,7 +453,7 @@ def run(args, work):
         else:
             for role in ("Publisher", "ViewerB"):
                 make_model(client_dirs[role], with_action=args.actions, sound=sound if role == "Publisher" else None)
-        if args.actions:
+        if args.actions and not args.action_source:
             make_model(serv_dir)
         if args.old_peer:
             make_model(serv_dir, name="showcase-directory")
@@ -469,7 +480,7 @@ def run(args, work):
     def java_for(directory, signals, port):
         return [*java_options, f"-Duser.home={directory / 'home'}", f"-Djava.io.tmpdir={directory}",
                 f"-Dshowcase.test.signals={signals}", f"-Dshowcase.test.port={port}",
-                f"-Dshowcase.test.roles={','.join(roles)}"]
+                f"-Dshowcase.test.roles={','.join(roles)}", f"-Dshowcase.test.actionModel={action_id}"]
 
     with ExitStack() as stack:
         def boot_server(signals, port, suffix=""):
@@ -537,7 +548,7 @@ def run(args, work):
         elif args.old_peer:
             run_old_peer_scenario(args, work, signals, watch, marker, wait_for)
         elif args.actions:
-            run_actions_scenario(args, work, signals, watch, restart, marker, wait_for)
+            run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, action_id)
         elif args.local_model or args.staged_upload:
             run_local_model(args, work, signals, watch, marker, wait_for)
         elif args.restart_policy:

@@ -23,6 +23,7 @@ abstract class AnimationObservationMixin {
                 number(storage.getScoped(StringPool.getName("fixture_exit"))),
                 number(storage.getScoped(StringPool.getName("fixture_running"))),
                 number(storage.getScoped(StringPool.getName("fixture_timeline"))),
+                number(storage.getScoped(StringPool.getName("fixture_next_unit"))),
                 number(storage.getScoped(StringPool.getName("fixture_sync"))),
                 Boolean.TRUE.equals(storage.getScoped(StringPool.getName("fixture_particle"))),
                 ValueConversions.asString(storage.getScoped(StringPool.getName("fixture_radio"))));

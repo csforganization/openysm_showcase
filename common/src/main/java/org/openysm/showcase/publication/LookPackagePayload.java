@@ -2,6 +2,7 @@ package org.openysm.showcase.publication;
 
 import org.openysm.showcase.resource.pojo.RawYsmModel;
 import org.openysm.showcase.resource.pojo.RawYsmModel.*;
+import org.openysm.showcase.audio.ModelOggTrack;
 import org.openysm.showcase.publication.LookPackage.Problem;
 
 import java.io.DataInputStream;
@@ -24,7 +25,7 @@ import java.util.function.IntSupplier;
 
 import static org.openysm.showcase.publication.LookPackage.invalid;
 import static org.openysm.showcase.publication.LookPackage.rejected;
-import static org.openysm.showcase.publication.LookPackageTextures.MAX_DIMENSION;
+import static org.openysm.showcase.resource.ModelImageDecoder.MAX_DIMENSION;
 
 /** The current body. Keep the reader and writer on the same field walk. */
 final class LookPackagePayload {
@@ -342,13 +343,21 @@ final class LookPackagePayload {
         if (soundBytes > MAX_TOTAL_SOUND_BYTES) throw invalid("total sound byte limit exceeded");
         // The server streams encoded tracks. The clients check Ogg packet bounds before audio use.
         if (out != null) {
-            LookPackageOgg.check(data);
+            checkSound(data);
             out.write(data);
             return data;
         }
         byte[] sound = mediaBytes(size);
-        if (materialize) LookPackageOgg.check(sound);
+        if (materialize) checkSound(sound);
         return sound;
+    }
+
+    private static void checkSound(byte[] data) throws IOException {
+        try {
+            ModelOggTrack.check(data);
+        } catch (IOException e) {
+            throw rejected(Problem.AUDIO, "invalid or out-of-bounds Ogg stream");
+        }
     }
 
     private void languageFiles(Map<String, RawLanguageFile> values) throws IOException {

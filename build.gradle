@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'org.openysm.showcase'
-version = '1.2.0-dev.3+mc26.2'
+version = '1.2.0-dev.4+mc26.2'
 base { archivesName = 'openysm-showcase-fabric' }
 
 repositories {
@@ -27,6 +27,8 @@ dependencies {
     implementation include('com.github.TartaricAlkaline:ImageStream:b543665ea5')
     implementation include('com.github.luben:zstd-jni:1.6.0-1')
     implementation include('org.tukaani:xz:1.10')
+    // The standalone server distribution does not supply the client's Commons Codec library.
+    implementation include('commons-codec:commons-codec:1.22.0')
 }
 
 sourceSets.main {
@@ -89,6 +91,7 @@ def showcaseSmokeTasks = [
     'encryptedLookCacheSmokeTest': 'org.openysm.showcase.publication.EncryptedLookCacheSmoke',
     'publishedMolangSmokeTest': 'org.openysm.showcase.molang.PublishedMolangSmoke',
     'modelImportSmokeTest': 'org.openysm.showcase.resource.ModelImportSmoke',
+    'mxcImportSmokeTest': 'org.openysm.showcase.resource.mxc.MxcImportSmoke',
     'sevenZipModelSmokeTest': 'org.openysm.showcase.model.SevenZipModelSourceSmoke'
 ].collect { taskName, entryPoint ->
     tasks.register(taskName, JavaExec) {
@@ -154,6 +157,10 @@ tasks.register('verifyStandaloneJar') {
             if (!metadata.jars.any { it.file == archiveCodec } || !zip.getEntry(archiveCodec)
                     || !zip.getEntry('META-INF/licenses/XZ-for-Java-0BSD.txt')) {
                 throw new GradleException('Missing 7z decoder dependency or license.')
+            }
+            def mxcCodec = 'META-INF/jars/commons-codec-1.22.0.jar'
+            if (!metadata.jars.any { it.file == mxcCodec } || !zip.getEntry(mxcCodec)) {
+                throw new GradleException('Missing the MXC verifier dependency on the standalone server.')
             }
             def id = 'openysm_showcase'
             if (metadata.id != id || metadata.provides || metadata.breaks?.get('yes_steve_model') != '*') {

@@ -22,7 +22,6 @@ import org.openysm.showcase.internal.gui.components.groups.InfoGroup;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 public class ModernModelInfoScreen extends OptionScreen {
 
@@ -40,9 +39,9 @@ public class ModernModelInfoScreen extends OptionScreen {
     private void resolveAvatarTextures() {
         avatarLocatables.clear();
         List<AuthorInfo> authors = modelData.getExtraInfo().getAuthors();
-        Map<String, OuterFileTexture> avatars = renderContext.getTextureRegistry().getAuthorAvatars();
-        for (AuthorInfo author : authors) {
-            OuterFileTexture avatar = avatars.get(author.getName());
+        var textures = renderContext.getTextureRegistry();
+        for (int i = 0; i < authors.size(); i++) {
+            OuterFileTexture avatar = textures.getAuthorAvatar(i);
             avatarLocatables.add(avatar != null ? UploadManager.getOrCreateLocatable(avatar, true) : null);
         }
     }

@@ -11,10 +11,11 @@ import net.minecraft.tags.TagKey;
 import net.minecraft.world.entity.EntityType;
 
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 
 public final class FileTypeUtil {
-    private static final Set<String> ARCHIVE_EXTENSIONS = Sets.newHashSet(".zip", ".7z", ".ysm");
+    private static final Set<String> ARCHIVE_EXTENSIONS = Sets.newHashSet(".zip", ".7z", ".ysm", ".mxc");
 
     public static int parseHexId(String str) {
         return Integer.parseUnsignedInt(str.substring(0, 8), 16);
@@ -38,7 +39,7 @@ public final class FileTypeUtil {
             fileName = filePath.substring(lastSlashIndex + 1);
         }
         int dotIndex = fileName.lastIndexOf('.');
-        if (dotIndex < 1 || !ARCHIVE_EXTENSIONS.contains(fileName.substring(dotIndex).toLowerCase())) {
+        if (dotIndex < 1 || !ARCHIVE_EXTENSIONS.contains(fileName.substring(dotIndex).toLowerCase(Locale.ROOT))) {
             return fileName;
         }
         return fileName.substring(0, dotIndex);

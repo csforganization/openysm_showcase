@@ -81,7 +81,7 @@ def runtime_libraries(args):
 def extract_runtime_libraries(artifact, scratch):
     extracted = []
     with zipfile.ZipFile(artifact) as source:
-        for prefix, required in (('ImageStream', True), ('zstd-jni', False)):
+        for prefix, required in (('ImageStream', True), ('zstd-jni', False), ('commons-codec', False)):
             pattern = rf'META-INF/jars/{re.escape(prefix)}-[^/]+\.jar'
             members = [name for name in source.namelist() if re.fullmatch(pattern, name)]
             if len(members) > 1 or (required and not members):

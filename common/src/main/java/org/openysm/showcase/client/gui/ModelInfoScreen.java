@@ -58,9 +58,9 @@ public class ModelInfoScreen extends Screen {
         TextureManager textureManager = Minecraft.getInstance().getTextureManager();
         this.textureList.clear();
         List<AuthorInfo> authorInfo = this.modelData.getExtraInfo().getAuthors();
-        Map<String, OuterFileTexture> avatars = this.renderContext.getTextureRegistry().getAuthorAvatars();
+        var textures = this.renderContext.getTextureRegistry();
         for (int i = 0; i < authorInfo.size(); i++) {
-            OuterFileTexture avatar = avatars.get(authorInfo.get(i).getName());
+            OuterFileTexture avatar = textures.getAuthorAvatar(i);
             if (avatar != null) {
                 textureManager.register(Identifier.fromNamespaceAndPath(OpenYsmShowcase.MOD_ID, "avatars/" + i), avatar);
                 this.textureList.add(UploadManager.getOrCreateLocatable(avatar, true));
