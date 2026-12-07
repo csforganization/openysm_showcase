@@ -29,19 +29,21 @@ final class ShowcasePreferences {
     private static final Pattern SHA256 = Pattern.compile("[a-f0-9]{64}");
     private static final Gson GSON = new Gson();
 
-    record Choice(String model, String texture, String packageHash) {
+    record Choice(String model, String texture, String packageHash, String sourceHash) {
         boolean custom() { return !packageHash.isEmpty(); }
 
         private boolean valid() {
             return ClientModelCatalog.isDirectoryKey(model) && model.length() <= 128
                     && texture != null && texture.length() <= 128 && texture.indexOf('\0') < 0
-                    && packageHash != null && (packageHash.isEmpty() || SHA256.matcher(packageHash).matches());
+                    && packageHash != null && (packageHash.isEmpty() || SHA256.matcher(packageHash).matches())
+                    && (sourceHash == null || custom() && !sourceHash.isBlank() && sourceHash.length() <= 128);
         }
     }
 
     record Preference(Mode mode, Choice choice) {
         private boolean valid() {
-            return mode != null && (choice == null || mode == Mode.PUBLIC && choice.valid());
+            return mode != null && (choice == null || choice.valid()
+                    && (mode == Mode.PUBLIC || mode == Mode.LOCAL && !choice.custom()));
         }
     }
 

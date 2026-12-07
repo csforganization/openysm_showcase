@@ -42,7 +42,7 @@ public final class TextureGrid extends OptionRow<Object> {
             holders[i] = new PlayerPreviewEntity();
             holders[i].resetModel();
             holders[i].getAnimationStateMachine().setCurrentAnimation("idle");
-            holders[i].initModelWithTexture(owner.modelId, textureNames.get(i));
+            owner.initTexturePreview(holders[i], textureNames.get(i));
         }
     }
 

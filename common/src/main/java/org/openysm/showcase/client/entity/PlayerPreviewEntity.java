@@ -13,8 +13,12 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.player.PlayerModelPart;
+import net.minecraft.world.entity.player.PlayerSkin;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
+import java.util.Map;
 import java.util.UUID;
 
 public final class PlayerPreviewEntity extends CustomPlayerEntity implements IPreviewAnimatable {
@@ -34,6 +38,7 @@ public final class PlayerPreviewEntity extends CustomPlayerEntity implements IPr
         this.animationStateMachine.setCurrentAnimation(StringPool.EMPTY);
         this.animationStateMachine.setPreviousAnimation(StringPool.EMPTY);
         this.customAnimationActive = false;
+        setShowcaseValues(Map.of());
         super.resetModel();
     }
 
@@ -102,9 +107,25 @@ public final class PlayerPreviewEntity extends CustomPlayerEntity implements IPr
         return new TexturedModelWrapper(modelAssembly, isActive, false, true, 300);
     }
 
+    public void setPreviewSkin(@Nullable PlayerSkin skin) {
+        ((DummyPlayer) this.entity).skinOverride = skin;
+    }
+
     private static class DummyPlayer extends AbstractClientPlayer {
+        private @Nullable PlayerSkin skinOverride;
+
         public DummyPlayer() {
             super(Minecraft.getInstance().level, createGameProfile());
+        }
+
+        @Override
+        public PlayerSkin getSkin() {
+            return skinOverride == null ? super.getSkin() : skinOverride;
+        }
+
+        @Override
+        public boolean isModelPartShown(PlayerModelPart part) {
+            return skinOverride != null || super.isModelPartShown(part);
         }
 
         private static GameProfile createGameProfile() {

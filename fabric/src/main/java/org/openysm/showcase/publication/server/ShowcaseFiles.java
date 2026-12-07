@@ -11,12 +11,15 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -46,19 +49,35 @@ final class ShowcaseFiles {
     private static final long DELETE_RETRY_NANOS = TimeUnit.SECONDS.toNanos(5);
 
     final UUID scope;
+    final ShowcaseSavedLooks saved;
     private final Path directory;
     private final ThreadPoolExecutor writers = workers("upload", 2, 64);
     private final ThreadPoolExecutor readers = workers("pull", 2, 64);
     private final ConcurrentLinkedQueue<Runnable> completions = new ConcurrentLinkedQueue<>();
     // Server-thread owned. A reservation survives transition from staging to publication and deletion.
     private final Map<Path, Integer> reservations = new HashMap<>();
+    // A temporarily unreadable player record can still own a recovered body.
+    private final Set<Path> uncertainBodies = new HashSet<>();
     private final Map<Path, PendingDelete> deletions = new LinkedHashMap<>();
     private long reservedBytes;
     private final CompletableFuture<Boolean> cleanup = new CompletableFuture<>();
 
-    private ShowcaseFiles(UUID scope, Path directory) {
+    private ShowcaseFiles(UUID scope, Path directory, ShowcaseSavedLooks saved) throws IOException {
         this.scope = scope;
         this.directory = directory;
+        this.saved = saved;
+        try (var paths = Files.newDirectoryStream(saved.directory, "*.look")) {
+            for (Path path : paths) {
+                UUID blob = blobId(path);
+                if (blob == null || !Files.isRegularFile(path, NOFOLLOW_LINKS)) continue;
+                long size = Files.size(path);
+                if (size > Integer.MAX_VALUE) throw new IOException("Oversized saved appearance body");
+                reservations.put(path, (int) size);
+                reservedBytes += size;
+                if (!saved.complete()) uncertainBodies.add(path);
+                else if (!saved.references(blob)) releasePackage(path);
+            }
+        }
     }
 
     static synchronized ShowcaseFiles open(Path worldRoot) throws IOException {
@@ -92,9 +111,11 @@ final class ShowcaseFiles {
                 }
             }
         }
+        var saved = new ShowcaseSavedLooks(root);
         Path directory = Files.createTempDirectory(root, "session-");
+        var files = new ShowcaseFiles(scope, directory, saved);
         RUNS.put(directory, RunState.ACTIVE);
-        return new ShowcaseFiles(scope, directory);
+        return files;
     }
 
     Path reservePackage(int expectedBytes) {
@@ -104,6 +125,38 @@ final class ShowcaseFiles {
         reservedBytes += expectedBytes;
         return path;
     }
+
+    private UUID blobId(Path path) {
+        if (!path.getParent().equals(saved.directory)) return null;
+        String name = path.getFileName().toString();
+        if (name.length() != 41 || !name.endsWith(".look")) return null;
+        try {
+            UUID id = UUID.fromString(name.substring(0, 36));
+            return path.equals(saved.packagePath(id)) ? id : null;
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    /** Move a verified staged body before it is visible to any download worker. */
+    Path preservePackage(Path source) throws IOException {
+        if (blobId(source) != null) return source;
+        Integer bytes = reservations.get(source);
+        if (bytes == null || deletions.containsKey(source)) throw new IOException("Unreserved appearance body");
+        Path target = saved.packagePath(UUID.randomUUID());
+        Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+        reservations.remove(source);
+        reservations.put(target, bytes);
+        return target;
+    }
+
+    UUID preservedId(Path path) { return blobId(path); }
+    boolean retained(Path path) {
+        UUID blob = blobId(path);
+        return blob != null && (saved.references(blob) || uncertainBodies.contains(path));
+    }
+
+    boolean usableSavedPath(Path path) { return reservations.containsKey(path) && !deletions.containsKey(path); }
 
     long reservedBytes() { return reservedBytes; }
 
@@ -125,6 +178,7 @@ final class ShowcaseFiles {
 
     void releasePackage(Path path) {
         if (!reservations.containsKey(path)) throw new IllegalArgumentException("Not a reserved showcase package");
+        if (retained(path)) return;
         deletions.computeIfAbsent(path, ignored -> new PendingDelete());
     }
 
@@ -137,7 +191,7 @@ final class ShowcaseFiles {
             if (!writeAsync(() -> {
                 IOException failure = null;
                 try {
-                    if (!Files.isDirectory(directory, NOFOLLOW_LINKS)) throw new IOException("Showcase session directory missing");
+                    if (!Files.isDirectory(path.getParent(), NOFOLLOW_LINKS)) throw new IOException("Showcase body directory missing");
                     Files.deleteIfExists(path);
                 } catch (IOException e) {
                     failure = e;

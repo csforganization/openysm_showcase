@@ -50,12 +50,12 @@ final class ShowcaseClientTransfers {
         Limits limits();
         void uploadStatus(String status);
         void uploadSubmitted(String hash);
-        void pullStatus(String status);
+        void pullStatus(Wanted wanted, String status);
     }
 
-    record Wanted(UUID owner, long revision, String hash, int packed, int unpacked, double distance, boolean canStart) {}
-    private record UploadOrder(Connection connection, long intent, String model, String label, String texture,
-                               String expectedHash, boolean acknowledged) {}
+    record Wanted(UUID owner, long revision, String hash, int packed, int unpacked, double distance,
+                  boolean canStart, long inspectionId) {}
+    private record UploadOrder(Connection connection, long intent, String model, String label, String texture, boolean acknowledged) {}
     private record Loaded(Wanted wanted, ModelAssembly assembly, long tick) {}
     private record Outcome<T>(T value, Throwable failure) {}
 
@@ -126,16 +126,16 @@ final class ShowcaseClientTransfers {
         nextPullAttempt = 0;
     }
 
-    void upload(Connection connection, long intent, String model, String label, String texture, String expectedHash) {
+    void upload(Connection connection, long intent, String model, String label, String texture) {
         cancelUpload();
-        order = new UploadOrder(connection, intent, model, label, texture, expectedHash, false);
+        order = new UploadOrder(connection, intent, model, label, texture, false);
         connection.uploadStatus("packing");
         tickUpload(connection);
     }
 
     void acknowledge(Connection connection, long intent) {
         if (order != null && order.connection() == connection && order.intent() == intent) {
-            order = new UploadOrder(connection, intent, order.model(), order.label(), order.texture(), order.expectedHash(), true);
+            order = new UploadOrder(connection, intent, order.model(), order.label(), order.texture(), true);
         }
         if (upload == null || upload.connection != connection || upload.intent != intent || upload.cancelled) return;
         upload.acknowledged = true;
@@ -144,7 +144,7 @@ final class ShowcaseClientTransfers {
 
     void uploadTexture(long intent, String texture) {
         if (order != null && order.intent() == intent) {
-            order = new UploadOrder(order.connection(), intent, order.model(), order.label(), texture, order.expectedHash(), order.acknowledged());
+            order = new UploadOrder(order.connection(), intent, order.model(), order.label(), texture, order.acknowledged());
         }
         if (upload != null && upload.intent == intent && !upload.cancelled) upload.texture = texture;
     }
@@ -214,10 +214,6 @@ final class ShowcaseClientTransfers {
                 return;
             }
             transfer.packed = done.value();
-            if (transfer.expectedHash != null && !transfer.expectedHash.equals(transfer.packed.descriptor().sha256())) {
-                stopUpload(transfer, "restore_changed");
-                return;
-            }
             offer(transfer);
         }
         if (transfer.readJob == null || transfer.readJob.outcome == null) return;
@@ -331,7 +327,6 @@ final class ShowcaseClientTransfers {
         private final long intent;
         private final String model;
         private final String label;
-        private final String expectedHash;
         private final Limits limits;
         private volatile boolean cancelled;
         private boolean acknowledged;
@@ -349,7 +344,6 @@ final class ShowcaseClientTransfers {
             intent = order.intent();
             model = order.model();
             label = order.label();
-            expectedHash = order.expectedHash();
             texture = order.texture();
             acknowledged = order.acknowledged();
             this.limits = limits;
@@ -391,7 +385,7 @@ final class ShowcaseClientTransfers {
         cooldowns.values().removeIf(until -> until <= connection.tickNow());
         int room = Math.min(MAX_PULLS, connection.limits().pullsPerClient()) - pulls.size();
         if (connection.scope() == null) {
-            connection.pullStatus("cache_unavailable");
+            wanted.values().forEach(item -> connection.pullStatus(item, "cache_unavailable"));
             return;
         }
         var candidates = wanted.values().stream().filter(Wanted::canStart)
@@ -614,7 +608,7 @@ final class ShowcaseClientTransfers {
                     return;
                 }
                 pull.id = ++pullId;
-                pull.requested = connection.send(new Pull(pull.id, pull.target.owner(), pull.target.revision()));
+                pull.requested = connection.send(new Pull(pull.id, pull.target.owner(), pull.target.revision(), pull.target.inspectionId()));
                 if (!pull.requested) cancel(pull, false);
                 else pull.stage = PullStage.RECEIVE;
             }
@@ -640,7 +634,7 @@ final class ShowcaseClientTransfers {
     }
 
     private void attach(PullTransfer pull, ModelAssembly model) {
-        pull.connection.pullStatus("");
+        pull.connection.pullStatus(pull.target, "");
         assemblies.put(pull.target.hash(), new Loaded(pull.target, model, pull.connection.tickNow()));
         cancel(pull, false);
     }
@@ -653,8 +647,8 @@ final class ShowcaseClientTransfers {
     }
 
     private void fail(PullTransfer pull, String status, int wait) {
-        pull.connection.pullStatus(status);
-        if (status.equals("busy") || status.equals("cache_unavailable")) {
+        pull.connection.pullStatus(pull.target, status);
+        if (pull.target.inspectionId() == 0 && (status.equals("busy") || status.equals("cache_unavailable"))) {
             nextPullAttempt = Math.max(nextPullAttempt, pull.connection.tickNow() + wait);
         }
         if (cooldowns.size() >= MAX_COOLDOWNS) {
@@ -665,6 +659,8 @@ final class ShowcaseClientTransfers {
         cooldowns.put(pull.target.hash(), pull.connection.tickNow() + wait);
         cancel(pull, true);
     }
+
+    void retry(String hash) { cooldowns.remove(hash); }
 
     void pruneCache(long tick) {
         var cache = encryptedCache;

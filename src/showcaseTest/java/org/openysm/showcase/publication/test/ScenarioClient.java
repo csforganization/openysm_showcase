@@ -15,6 +15,9 @@ import org.openysm.showcase.client.gui.PlayerModelScreen;
 import org.openysm.showcase.client.gui.ShowcaseAdminScreen;
 import org.openysm.showcase.client.gui.ShowcaseModeScreen;
 import org.openysm.showcase.config.ExtraPlayerRenderConfig;
+import org.openysm.showcase.internal.gui.ModernPlayerTextureScreen;
+import org.openysm.showcase.internal.gui.OptionScreen;
+import org.openysm.showcase.internal.gui.components.TextureGrid;
 import org.openysm.showcase.publication.test.mixin.ModelMenuTooltipAccessor;
 import org.openysm.showcase.publication.LookProtocol;
 import org.openysm.showcase.publication.client.ShowcaseClient;
@@ -27,9 +30,11 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.ConnectScreen;
+import net.minecraft.client.gui.screens.DeathScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -37,6 +42,7 @@ import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.resources.Identifier;
 
@@ -59,6 +65,13 @@ public final class ScenarioClient implements ClientModInitializer {
     private static final java.util.concurrent.atomic.AtomicLong ADMIN_REQUESTS = new java.util.concurrent.atomic.AtomicLong();
     private String role;
     private boolean stress;
+    private final boolean experience = Boolean.getBoolean("showcase.test.experience");
+    private int pendingRestoreTicks;
+    private int pendingSourceTicks;
+    private String pendingSourceTexture = "";
+    private String pendingSourcePhase = "";
+    private String firstPendingModel = "";
+    private int stopAfterInspectionPull = -1;
     private String lastAction = "";
     private String lastState = "";
     private long managerProbeId;
@@ -67,6 +80,8 @@ public final class ScenarioClient implements ClientModInitializer {
     private ServerData reconnectTarget;
     private ClientPacketListener lastConnection;
     private int connections;
+    private LocalPlayer lastPlayer;
+    private int playerInstances;
     private PlayerModelScreen adminHome;
 
     @Override
@@ -97,6 +112,12 @@ public final class ScenarioClient implements ClientModInitializer {
         if (lastConnection != connection) {
             lastConnection = connection;
             connections++;
+            pendingRestoreTicks = pendingSourceTicks = 0;
+            pendingSourceTexture = pendingSourcePhase = firstPendingModel = "";
+        }
+        if (client.player != lastPlayer) {
+            lastPlayer = client.player;
+            playerInstances++;
         }
         String action = Signals.read("action-" + role);
         if (!action.isEmpty() && !action.equals(lastAction)) {
@@ -104,6 +125,10 @@ public final class ScenarioClient implements ClientModInitializer {
             lastAction = action;
             Signals.write("applied-" + role, action);
             if (client.player == null || client.level == null) return;
+        }
+        if (stopAfterInspectionPull >= 0 && WireTap.INSPECTION_PULLS.get() > stopAfterInspectionPull) {
+            stopAfterInspectionPull = -1;
+            click(client.gui.screen(), "gui.back");
         }
         var publisher = ShowcaseClient.appearance(PUBLISHER);
         var remote = ShowcaseClient.remoteAssembly(PUBLISHER);
@@ -244,12 +269,82 @@ public final class ScenarioClient implements ClientModInitializer {
         appendAppearance(state, "publisher", publisher);
         appendAppearance(state, "viewerA", viewerA);
         appendAppearance(state, "viewerB", viewerB);
+        if (experience) {
+            appendExperience(state, selfCapability, publisher, publisherCapability);
+            appendInspection(state, screen, acceptedManager);
+        }
         if (stress) appendStress(state, client);
         String nextState = state.toString();
         if (!nextState.equals(lastState)) {
             lastState = nextState;
             Signals.write("state-" + role, nextState);
         }
+    }
+
+    private void appendExperience(StringBuilder state, PlayerCapability self, LookProtocol.Appearance own,
+                                  PlayerCapability publisher) {
+        String phase = ShowcaseClient.status();
+        if (role.equals("Publisher") && connections > 1 && self != null && ClientModelManager.hasLocalShowcaseSource(MODEL)
+                && (own == null || own.kind() != LookProtocol.Kind.CUSTOM)
+                && List.of("packing", "uploading", "validating").contains(phase)) {
+            if (pendingRestoreTicks++ == 0) firstPendingModel = ClientModelCatalog.displayPath(self.getModelId());
+            if (MODEL.equals(self.getModelId()) && self.isModelReady()) {
+                pendingSourceTicks++;
+                pendingSourceTexture = self.getCurrentTextureName();
+                pendingSourcePhase = phase;
+            }
+        }
+        var screen = Minecraft.getInstance().gui.screen();
+        state.append("packCalls=").append(WireTap.PACK_CALLS.get()).append('\n')
+                .append("pendingRestoreTicks=").append(pendingRestoreTicks).append('\n')
+                .append("pendingSourceTicks=").append(pendingSourceTicks).append('\n')
+                .append("pendingSourceTexture=").append(pendingSourceTexture).append('\n')
+                .append("pendingSourcePhase=").append(pendingSourcePhase).append('\n')
+                .append("firstPendingModel=").append(firstPendingModel).append('\n')
+                .append("ownModel=").append(self == null ? "" : ClientModelCatalog.displayPath(self.getModelId())).append('\n')
+                .append("ownModelLocal=").append(self != null && ClientModelCatalog.isLocalKey(self.getModelId())).append('\n')
+                .append("ownTransient=").append(self != null && self.hasTransientModel()).append('\n')
+                .append("ownModelReady=").append(self != null && self.isModelReady()).append('\n')
+                .append("ownTexture=").append(self != null && self.isModelReady() ? self.getCurrentTextureName() : "").append('\n')
+                .append("directoryFixtureReady=").append(ClientModelManager.isServerDirectoryModel("directory-fixture")
+                        && !ClientModelManager.isDirectoryModelDeferred("directory-fixture")).append('\n')
+                .append("ownCardReady=").append(screen instanceof PlayerModelScreen
+                        && ClientModelManager.hasLocalShowcaseSource(MODEL) && !ClientModelManager.isModelPending(MODEL)).append('\n')
+                .append("privateCardReady=").append(screen instanceof PlayerModelScreen
+                        && ClientModelManager.hasLocalShowcaseSource(ClientModelCatalog.localKey("private-fixture"))
+                        && !ClientModelManager.isModelPending(ClientModelCatalog.localKey("private-fixture"))).append('\n')
+                .append("playerInstances=").append(playerInstances).append('\n')
+                .append("publisherDrawnTexture=").append(publisher != null && publisher.hasTransientModel()
+                        && publisher.isModelReady() ? publisher.getCurrentTextureName() : "").append('\n')
+                .append("deathScreen=").append(screen instanceof DeathScreen).append('\n');
+    }
+
+    private static Object acceptedInspection() {
+        try {
+            return ShowcaseClient.class.getMethod("inspection").invoke(null);
+        } catch (NoSuchMethodException absentInBaseline) {
+            return null;
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
+    private static void appendInspection(StringBuilder state, Screen screen, LookProtocol.ManagerPage manager) {
+        Object inspection = acceptedInspection();
+        var look = inspection == null ? null : (LookProtocol.Appearance) WireTap.member(inspection, "look");
+        var preview = screen instanceof ShowcaseAdminScreen && look != null ? WireTap.preview : null;
+        state.append("inspectionActive=").append(inspection != null).append('\n')
+                .append("inspectionOwner=").append(look == null ? "" : look.player()).append('\n')
+                .append("inspectionPulls=").append(WireTap.INSPECTION_PULLS.get()).append('\n')
+                .append("inspectionStops=").append(WireTap.INSPECTION_STOPS.get()).append('\n')
+                .append("previewAvatar=").append(preview == null ? "" : preview.dummy()).append('\n')
+                .append("previewModel=").append(preview != null && preview.model()).append('\n')
+                .append("previewTexture=").append(preview == null ? "" : preview.texture()).append('\n')
+                .append("previewYaw=").append(preview == null ? 0 : preview.yaw()).append('\n')
+                .append("roster=").append(manager == null ? "" : manager.rows().stream().map(row ->
+                        row.name() + ":" + WireTap.member(row, "mode") + ":" + row.kind() + ":" + row.model())
+                        .collect(java.util.stream.Collectors.joining(","))).append('\n');
+        appendAppearance(state, "inspection", look);
     }
 
     private static void appendStress(StringBuilder state, Minecraft client) {
@@ -311,9 +406,29 @@ public final class ScenarioClient implements ClientModInitializer {
                 || widget.getX() + widget.getWidth() > screen.width || widget.getY() + widget.getHeight() > screen.height) {
             throw new IllegalStateException("Widget unavailable in the viewport: " + widget.getMessage().getString());
         }
-        var event = new MouseButtonEvent(widget.getX() + widget.getWidth() / 2.0,
-                widget.getY() + widget.getHeight() / 2.0, new MouseButtonInfo(0, 0));
+        clickAt(screen, widget.getX() + widget.getWidth() / 2.0, widget.getY() + widget.getHeight() / 2.0);
+    }
+
+    private static void clickAt(Screen screen, double x, double y) {
+        var event = new MouseButtonEvent(x, y, new MouseButtonInfo(0, 0));
         if (!screen.mouseClicked(event, false)) throw new IllegalStateException("Screen did not consume widget click");
+        screen.mouseReleased(event);
+    }
+
+    private static void chooseTexture(ModernPlayerTextureScreen screen, String name) {
+        try {
+            var rows = OptionScreen.class.getDeclaredField("activeRows");
+            rows.setAccessible(true);
+            var grid = ((List<?>) rows.get(screen)).stream().filter(TextureGrid.class::isInstance)
+                    .map(TextureGrid.class::cast).findFirst().orElseThrow();
+            int index = screen.textureMap.getKeys().indexOf(name);
+            int slotWidth = 54 + 4;
+            int columns = Math.max(1, (grid.getWidth() + 4) / slotWidth);
+            if (index < 0 || index >= columns) throw new IllegalStateException("Expected a visible first-row texture " + name);
+            clickAt(screen, grid.getX() + index * slotWidth + 27.0, grid.getY() + 35.0);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Could not locate the actual texture grid", e);
+        }
     }
 
     private static void appendAppearance(StringBuilder b, String prefix, LookProtocol.Appearance appearance) {
@@ -377,6 +492,38 @@ public final class ScenarioClient implements ClientModInitializer {
                 }
             }
             case "admin-close" -> ((ShowcaseAdminScreen) Minecraft.getInstance().gui.screen()).onClose();
+            case "inspect-row", "inspect-cancel-on-pull" -> {
+                var screen = (ShowcaseAdminScreen) Minecraft.getInstance().gui.screen();
+                WireTap.preview = null;
+                if (input[0].equals("inspect-cancel-on-pull")) stopAfterInspectionPull = WireTap.INSPECTION_PULLS.get();
+                var row = screen.children().stream().filter(AbstractWidget.class::isInstance).map(AbstractWidget.class::cast)
+                        .filter(widget -> widget.getMessage().getString().equals(input[1])).findFirst().orElseThrow();
+                click(screen, row);
+            }
+            case "inspect-rotate" -> {
+                var screen = (ShowcaseAdminScreen) Minecraft.getInstance().gui.screen();
+                var widget = modelWidget(screen, LOOK_MENU + "admin.preview_title").orElseThrow();
+                double x = widget.getX() + widget.getWidth() / 2.0;
+                double y = widget.getY() + widget.getHeight() / 2.0;
+                var buttons = new MouseButtonInfo(0, 0);
+                if (!screen.mouseClicked(new MouseButtonEvent(x, y, buttons), false)) {
+                    throw new IllegalStateException("Inspection preview did not accept the drag start");
+                }
+                var moved = new MouseButtonEvent(x + 20, y, buttons);
+                if (!screen.mouseDragged(moved, 20, 0)) throw new IllegalStateException("Inspection preview did not rotate");
+                screen.mouseReleased(moved);
+            }
+            case "inspect-screenshot" -> {
+                var renderer = Minecraft.getInstance().gameRenderer;
+                Screenshot.takeScreenshot(renderer.mainRenderTarget(), image -> {
+                    try (image) {
+                        image.writeToFile(Signals.path("inspection-" + input[1] + ".png"));
+                        Signals.write("screenshot-" + role, input[1]);
+                    } catch (java.io.IOException failure) {
+                        throw new java.io.UncheckedIOException(failure);
+                    }
+                });
+            }
             case "look-menu" -> {
                 var client = Minecraft.getInstance();
                 client.gui.setScreen(new PlayerModelScreen());
@@ -388,6 +535,31 @@ public final class ScenarioClient implements ClientModInitializer {
             case "look-mode" -> click((ShowcaseModeScreen) Minecraft.getInstance().gui.screen(), LOOK_MENU + "mode." + input[1]);
             case "look-confirm" -> click((ConfirmScreen) Minecraft.getInstance().gui.screen(), LOOK_MENU + "mode.public");
             case "menu-close" -> Minecraft.getInstance().gui.setScreen(null);
+            case "experience-pick" -> {
+                var screen = (PlayerModelScreen) Minecraft.getInstance().gui.screen();
+                String key = switch (input[1]) {
+                    case "local" -> MODEL;
+                    case "private" -> ClientModelCatalog.localKey("private-fixture");
+                    case "directory" -> "directory-fixture";
+                    default -> throw new IllegalArgumentException(input[1]);
+                };
+                var card = screen.children().stream().filter(ModelButton.class::isInstance).map(ModelButton.class::cast)
+                        .filter(button -> button.targetModelId().equals(key)).findFirst().orElseThrow();
+                click(screen, card);
+            }
+            case "experience-textures" -> click(Minecraft.getInstance().gui.screen(), "gui.openysm_showcase.model.texture");
+            case "experience-texture" -> chooseTexture((ModernPlayerTextureScreen) Minecraft.getInstance().gui.screen(), input[1]);
+            case "experience-respawn" -> click(Minecraft.getInstance().gui.screen(), "deathScreen.respawn");
+            case "experience-rejoin" -> {
+                var client = Minecraft.getInstance();
+                reconnectTarget = java.util.Objects.requireNonNull(client.getCurrentServer());
+                client.disconnect(new TitleScreen(), false);
+            }
+            case "experience-limits" -> {
+                var limits = ShowcaseClient.policy().limits();
+                ShowcaseClient.changeLimits(0, new LookProtocol.Limits(true, limits.maxPacked(), limits.maxUnpacked(),
+                        limits.uploadsGlobal(), 1, limits.pullsPerClient(), limits.pullsGlobal()));
+            }
             case "settings-disclaimer" -> HudFixture.acknowledgeDisclaimer(Minecraft.getInstance());
             case "settings-edit" -> HudFixture.editSettings(Minecraft.getInstance(), input[1]);
             case "settings-read" -> HudFixture.checkSettings(Minecraft.getInstance());

@@ -160,6 +160,13 @@ public final class ShowcaseGameTest {
             case "ownerless" -> changeProjectileOwner(server, null);
             case "restore-owner" -> changeProjectileOwner(server, "Publisher");
             case "swap-owner" -> changeProjectileOwner(server, "ViewerB");
+            case "experience-kill" -> command(server, "kill Publisher");
+            case "experience-dimension" -> command(server, "execute in minecraft:the_nether run tp Publisher 352 140 352 0 0");
+            case "experience-near" -> {
+                command(server, "execute in minecraft:overworld run tp Publisher 0 81 0 180 0");
+                command(server, "execute in minecraft:overworld run tp ViewerA 3 81 -4 35 0");
+                command(server, "execute in minecraft:overworld run tp ViewerB 0 81 -4 0 0");
+            }
             case "settings-disconnect" -> server.getPlayerList().getPlayer("ViewerA").connection
                     .disconnect(Component.literal("Showcase settings reconnect test"));
             case "settings-observe" -> {

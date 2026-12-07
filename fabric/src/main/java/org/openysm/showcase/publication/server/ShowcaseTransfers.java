@@ -48,6 +48,7 @@ final class ShowcaseTransfers {
         boolean hasLegacyOverride(Peer peer);
         boolean sameLevel(Peer viewer, Peer owner);
         String pullBlockReason(Peer viewer, Peer owner);
+        default String inspectionPullBlockReason(Peer actor, Peer target, Pull pull) { return "denied"; }
         void publish(Peer peer, Offer offer, Content content);
     }
 
@@ -281,11 +282,7 @@ final class ShowcaseTransfers {
         }
         viewer.lastPull = request.id();
         Peer target = server.peer(request.target());
-        if (target == null || target.revision != request.revision() || !server.connected(target)) {
-            server.send(viewer, new PullFailed(request.id(), "stale"));
-            return;
-        }
-        String block = pullBlockReason(viewer, target);
+        String block = pullBlockReason(viewer, target, request, true);
         if (block != null) {
             server.send(viewer, new PullFailed(request.id(), block));
         } else if (target.content == null || !server.limits().uploads() || server.hasLegacyOverride(target)) {
@@ -311,9 +308,18 @@ final class ShowcaseTransfers {
         return false;
     }
 
-    private String pullBlockReason(Peer viewer, Peer target) {
+    private String pullBlockReason(Peer viewer, Peer target, Pull request, boolean checkTracking) {
+        if (request.inspectionId() != 0) return server.inspectionPullBlockReason(viewer, target, request);
+        if (target == null || target.revision != request.revision() || !server.connected(target)) return "stale";
+        if (!checkTracking) return server.sameLevel(viewer, target) ? null : "not_tracking";
         trackingChecks++;
         return server.pullBlockReason(viewer, target);
+    }
+
+    private String activeBlockReason(Download download, boolean checkTracking) {
+        Peer owner = download.owner;
+        if (owner.content != download.content || !server.limits().uploads() || server.hasLegacyOverride(owner)) return "stale";
+        return pullBlockReason(download.viewer, owner, download.request, checkTracking);
     }
 
     /** The caller has checked this viewer independently before requesting a window. */
@@ -447,14 +453,14 @@ final class ShowcaseTransfers {
         if (download == null) return;
         if (!download.awaitingAck || request.offset() != download.sent) {
             finish(download, "invalid_ack");
+            return;
+        }
+        String block = activeBlockReason(download, true);
+        if (block != null) {
+            finish(download, block);
         } else if (download.sent == download.content.descriptor.packedBytes()) {
             finish(download, null);
         } else {
-            String block = pullBlockReason(viewer, download.owner);
-            if (block != null) {
-                finish(download, block);
-                return;
-            }
             download.awaitingAck = false;
             download.lastProgress = now;
             loadWindow(download, now);
@@ -466,9 +472,17 @@ final class ShowcaseTransfers {
         if (download != null) finish(download, "cancelled");
     }
 
-    void cancelPair(Peer viewer, UUID target, String reason) {
+    void cancelTrackingPair(Peer viewer, UUID target) {
         for (Download download : List.copyOf(viewer.downloads.values())) {
-            if (download.request.target().equals(target)) finish(download, reason);
+            if (download.request.inspectionId() == 0 && download.request.target().equals(target)) {
+                finish(download, "not_tracking");
+            }
+        }
+    }
+
+    void cancelInspection(Peer viewer, long inspectionId) {
+        for (Download download : List.copyOf(viewer.downloads.values())) {
+            if (download.request.inspectionId() == inspectionId) finish(download, null);
         }
     }
 
@@ -519,11 +533,49 @@ final class ShowcaseTransfers {
         files.close();
     }
 
+    void restoreSaved(ShowcaseSavedLooks.Entry entry, java.util.function.Consumer<Content> completion) {
+        Path path = files.saved.packagePath(entry.blob());
+        if (!files.usableSavedPath(path)) {
+            completion.accept(null);
+            return;
+        }
+        Content known = contents.get(entry.body().sha256());
+        if (known != null) {
+            completion.accept(known.descriptor.equals(entry.body()) ? known : null);
+            return;
+        }
+        if (!files.readAsync(() -> {
+            boolean valid;
+            try {
+                valid = LookPackage.validate(path, entry.body().packedBytes(), entry.body().unpackedBytes()).equals(entry.body());
+            } catch (IOException | RuntimeException failure) {
+                valid = false;
+            }
+            boolean checked = valid;
+            files.complete(() -> {
+                if (!checked || !files.usableSavedPath(path)) completion.accept(null);
+                else completion.accept(contents.computeIfAbsent(entry.body().sha256(),
+                        ignored -> new Content(path, entry.body())));
+            });
+        })) completion.accept(null);
+    }
+
+    void retireSaved(ShowcaseSavedLooks.Entry entry) {
+        if (entry == null || entry.blob() == null) return;
+        Path path = files.saved.packagePath(entry.blob());
+        if (files.retained(path) || !files.usableSavedPath(path)) return;
+        Content content = contents.get(entry.body().sha256());
+        if (content != null && content.path.equals(path)) {
+            if (content.references == 0) retireContent(content);
+        } else {
+            files.releasePackage(path);
+        }
+    }
+
     void release(Content content) {
         if (content.references <= 0) throw new IllegalStateException("Content reference already released");
         if (--content.references == 0) {
-            contents.remove(content.descriptor.sha256(), content);
-            // Only idle read bodies can remain when the last publication/transfer reference ends.
+            // A durable owner keeps the verified file, but no idle read windows stay charged to it.
             for (var it = windows.values().iterator(); it.hasNext(); ) {
                 ReadWindow window = it.next();
                 if (window.key.content() == content) {
@@ -531,8 +583,13 @@ final class ShowcaseTransfers {
                     freeBuffer(window);
                 }
             }
-            files.releasePackage(content.path);
+            if (!files.retained(content.path)) retireContent(content);
         }
+    }
+
+    private void retireContent(Content content) {
+        contents.remove(content.descriptor.sha256(), content);
+        files.releasePackage(content.path);
     }
 
     boolean hasActiveTransfers() {
@@ -570,11 +627,12 @@ final class ShowcaseTransfers {
         }
         if (downloads.isEmpty()) return;
         for (Download download : List.copyOf(downloads)) {
-            Peer owner = download.owner;
-            if (!server.connected(download.viewer)) finish(download, null);
-            else if (!server.connected(owner) || owner.revision != download.request.revision()
-                    || owner.content != download.content || server.hasLegacyOverride(owner)) finish(download, "stale");
-            else if (!server.sameLevel(download.viewer, owner)) finish(download, "not_tracking");
+            if (!server.connected(download.viewer)) {
+                finish(download, null);
+                continue;
+            }
+            String block = activeBlockReason(download, false);
+            if (block != null) finish(download, block);
             else if (now - download.lastProgress >= (download.awaitingAck ? TIMEOUT : SEND_TIMEOUT)) {
                 finish(download, download.awaitingAck ? "timeout" : "busy");
             }
@@ -589,7 +647,7 @@ final class ShowcaseTransfers {
             if (bandwidth < bytes.length) break;
             ready.removeFirst();
             if (download.lastTrackingCheck != now) {
-                String block = pullBlockReason(download.viewer, download.owner);
+                String block = activeBlockReason(download, true);
                 if (block != null) {
                     finish(download, block);
                     continue;
@@ -662,7 +720,8 @@ final class ShowcaseTransfers {
     }
 
     static final class Content {
-        final Path path;
+        // A new verified staging file is promoted before the first publication uses it.
+        Path path;
         final LookPackage.Descriptor descriptor;
         int references;
 

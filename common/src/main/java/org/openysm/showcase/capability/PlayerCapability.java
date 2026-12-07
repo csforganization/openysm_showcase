@@ -57,35 +57,6 @@ public final class PlayerCapability extends CustomPlayerEntity {
     private int currentModelHashId;
 
     private Struct serverVarContainer;
-    private Struct showcaseValues;
-    private Int2FloatMap showcaseScalars = Int2FloatMaps.EMPTY_MAP;
-
-    public void setShowcaseValues(Map<String, Float> values) {
-        if (values.isEmpty()) {
-            this.showcaseValues = null;
-            this.showcaseScalars = Int2FloatMaps.EMPTY_MAP;
-            return;
-        }
-        Int2FloatOpenHashMap roaming = new Int2FloatOpenHashMap(values.size());
-        Int2FloatOpenHashMap scalars = new Int2FloatOpenHashMap(values.size());
-        values.forEach((name, value) -> {
-            if (name.startsWith("v.roaming.") && name.length() > 10) {
-                int key = StringPool.getName(name.substring(10));
-                if (key != StringPool.NONE) roaming.put(key, value.floatValue());
-            } else if (name.startsWith("v.") && name.length() > 2 && name.indexOf('.', 2) < 0 && !name.equals("v.roaming")) {
-                int key = StringPool.getName(name.substring(2));
-                if (key != StringPool.NONE) scalars.put(key, value.floatValue());
-            }
-        });
-        this.showcaseValues = new Int2FloatOpenHashMapStruct(roaming);
-        this.showcaseScalars = scalars;
-    }
-
-    @Override
-    public void setupAnim(float seekTime, boolean firstPerson) {
-        super.setupAnim(seekTime, firstPerson);
-        if (!this.showcaseScalars.isEmpty()) getEvaluationContext().applyShowcaseScalars(this.showcaseScalars);
-    }
 
     public PlayerCapability(Player player) {
         super(player, player instanceof LocalPlayer, true);
@@ -104,7 +75,8 @@ public final class PlayerCapability extends CustomPlayerEntity {
 
     @Nullable
     public Struct getServerVarContainer() {
-        return this.showcaseValues == null ? this.serverVarContainer : this.showcaseValues;
+        Struct values = super.getServerVarContainer();
+        return values == null ? this.serverVarContainer : values;
     }
 
     @Override

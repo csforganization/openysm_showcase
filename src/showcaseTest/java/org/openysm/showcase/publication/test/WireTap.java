@@ -12,8 +12,12 @@ public final class WireTap {
     static final AtomicLong FIRST_BODY_MILLIS = new AtomicLong();
     static final AtomicLong LAST_BODY_MILLIS = new AtomicLong();
     static final AtomicInteger OFFERS = new AtomicInteger();
+    public static final AtomicInteger PACK_CALLS = new AtomicInteger();
     static final AtomicInteger PUBLIC_SELECTS = new AtomicInteger();
     static final AtomicInteger PULLS = new AtomicInteger();
+    static final AtomicInteger INSPECTION_PULLS = new AtomicInteger();
+    static final AtomicInteger INSPECTION_STOPS = new AtomicInteger();
+    static volatile PreviewObservation preview;
     static final AtomicInteger PAGES = new AtomicInteger();
     static volatile LookProtocol.Policy policy;
     static volatile LookProtocol.ManagerPage manager;
@@ -51,6 +55,22 @@ public final class WireTap {
     record AnimationObservation(float entry, float exit, float running, float timeline, float nextUnit, float sync,
                                 boolean particle, String radio) { }
 
+    record PreviewObservation(boolean model, String texture, UUID dummy, float yaw) {}
+
+    public static void observePreview(boolean model, String texture, UUID dummy, float yaw) {
+        preview = new PreviewObservation(model, texture, dummy, yaw);
+    }
+
+    static Object member(Object object, String name) {
+        try {
+            return object.getClass().getMethod(name).invoke(object);
+        } catch (NoSuchMethodException absentInBaseline) {
+            return null;
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
     private static void trace(String event) {
         System.out.println("[showcase-fixture " + System.currentTimeMillis() + "] " + event);
     }
@@ -66,11 +86,16 @@ public final class WireTap {
             case LookProtocol.UploadPart part -> UP_BYTES.addAndGet(part.bytes().length);
             case LookProtocol.Pull pull -> {
                 PULLS.incrementAndGet();
+                if (member(pull, "inspectionId") instanceof Long id && id > 0) INSPECTION_PULLS.incrementAndGet();
                 trace("send pull %d for %s revision %d".formatted(pull.id(), pull.target(), pull.revision()));
             }
             case LookProtocol.PullAck ack -> trace("send ack %d at offset %d".formatted(ack.id(), ack.offset()));
             case LookProtocol.CancelPull cancel -> trace("send cancel %d".formatted(cancel.id()));
-            default -> { }
+            default -> {
+                if (message.getClass().getSimpleName().equals("Inspect") && member(message, "target") == null) {
+                    INSPECTION_STOPS.incrementAndGet();
+                }
+            }
         }
     }
 

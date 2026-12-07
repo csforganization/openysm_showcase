@@ -4,6 +4,7 @@ import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.capability.PlayerCapability;
 import org.openysm.showcase.client.entity.PlayerPreviewEntity;
 import org.openysm.showcase.client.gui.PlayerModelScreen;
+import org.openysm.showcase.client.gui.TexturePreviewModel;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
 import org.openysm.showcase.geckolib3.core.builder.Animation;
@@ -41,6 +42,7 @@ public class ModernPlayerTextureScreen extends OptionScreen {
     public final String modelId;
     public final OrderedStringMap<String, ? extends AbstractTexture> textureMap;
     private final PlayerPreviewEntity modelHolder;
+    private final TexturePreviewModel previewModel;
     private final List<IconButton> icons = new ArrayList<>();
     private IconButton hoveredIcon;
     private EditBox searchBox;
@@ -64,6 +66,7 @@ public class ModernPlayerTextureScreen extends OptionScreen {
         this.modelId = modelId;
         this.textureMap = modelAssembly.getAnimationBundle().getTextures();
         this.modelHolder = new PlayerPreviewEntity();
+        this.previewModel = new TexturePreviewModel(modelId, modelAssembly);
     }
 
     @Override
@@ -216,7 +219,14 @@ public class ModernPlayerTextureScreen extends OptionScreen {
     }
 
     @Override
+    public void tick() {
+        super.tick();
+        if (!previewModel.isAvailable()) onClose();
+    }
+
+    @Override
     public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+        if (!previewModel.isAvailable()) return;
         hoveredIcon = null;
         for (IconButton btn : icons) {
             if (btn.contains(mouseX, mouseY)) {
@@ -317,12 +327,16 @@ public class ModernPlayerTextureScreen extends OptionScreen {
             modelHolder.getAnimationStateMachine().setCurrentAnimation(currentAnimation);
         }
         PlayerCapability.get(this.minecraft.player).ifPresent(cap -> {
-            modelHolder.initModelWithTexture(modelId, cap.getCurrentTextureName());
+            initTexturePreview(modelHolder, cap.getCurrentTextureName());
             float cx = (previewLeft + previewRight) / 2.0f + offsetX;
             float cy = previewTop + (previewBottom - previewTop) * 0.65f + offsetY;
             ModelPreviewRenderer.submitTexturePreview(g, previewLeft, previewTop, previewRight, previewBottom,
                     cx, cy, zoom, pitch, yaw, modelHolder, showGround, partialTick);
         });
+    }
+
+    public void initTexturePreview(PlayerPreviewEntity holder, String texture) {
+        previewModel.bind(holder, texture);
     }
 
     public boolean isTextureSlotVisible(int top, int bottom) {
@@ -331,6 +345,7 @@ public class ModernPlayerTextureScreen extends OptionScreen {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (!previewModel.isAvailable()) return false;
         if (event.button() == 0) {
             for (IconButton btn : icons) {
                 if (btn.contains(event.x(), event.y())) {

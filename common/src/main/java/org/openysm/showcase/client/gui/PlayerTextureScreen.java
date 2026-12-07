@@ -37,7 +37,7 @@ public class PlayerTextureScreen extends Screen {
 
     private static final float MIN_PITCH = -90.0f;
 
-    private static final PlayerPreviewEntity[] texturePreviewHolders = new PlayerPreviewEntity[4];
+    private final PlayerPreviewEntity[] texturePreviewHolders = new PlayerPreviewEntity[4];
 
     private static final int LEFT_MOUSE_BUTTON = 0;
 
@@ -49,7 +49,7 @@ public class PlayerTextureScreen extends Screen {
 
     private final PlayerModelScreen parentScreen;
 
-    private final String modelId;
+    private final TexturePreviewModel previewModel;
 
     private final OrderedStringMap<String, ? extends AbstractTexture> textureMap;
 
@@ -83,12 +83,6 @@ public class PlayerTextureScreen extends Screen {
 
     private int previewDragButton = -1;
 
-    static {
-        for (int i = 0; i < texturePreviewHolders.length; i++) {
-            texturePreviewHolders[i] = new PlayerPreviewEntity();
-        }
-    }
-
     public PlayerTextureScreen(PlayerModelScreen modelScreen, String str, ModelAssembly modelAssembly) {
         super(Component.literal("Player Texture GUI"));
         this.currentAnimation = StringPool.EMPTY;
@@ -99,12 +93,12 @@ public class PlayerTextureScreen extends Screen {
         this.pitch = -5.0f;
         this.showGround = true;
         this.modelHolder = new PlayerPreviewEntity();
-        for (PlayerPreviewEntity c0685xf513e8bf : texturePreviewHolders) {
-            c0685xf513e8bf.resetModel();
-            c0685xf513e8bf.getAnimationStateMachine().setCurrentAnimation("idle");
+        for (int i = 0; i < texturePreviewHolders.length; i++) {
+            texturePreviewHolders[i] = new PlayerPreviewEntity();
+            texturePreviewHolders[i].getAnimationStateMachine().setCurrentAnimation("idle");
         }
         this.parentScreen = modelScreen;
-        this.modelId = str;
+        this.previewModel = new TexturePreviewModel(str, modelAssembly);
         this.renderContext = modelAssembly;
         this.textureMap = modelAssembly.getAnimationBundle().getTextures();
         this.animationKeys = new ArrayList(modelAssembly.getAnimationBundle().getMainAnimations().keySet());
@@ -197,14 +191,19 @@ public class PlayerTextureScreen extends Screen {
             int texButtonX = this.guiLeft + 306 + (56 * (texSlot % 2));
             int texButtonY = this.guiTop + 5 + (104 * (texSlot / 2));
             PlayerPreviewEntity previewEntity = texturePreviewHolders[texSlot];
-            previewEntity.initModelWithTexture(this.modelId, this.textureMap.getKeyAt(texIndex));
+            previewModel.bind(previewEntity, this.textureMap.getKeyAt(texIndex));
             addRenderableWidget(createTextureButton(texButtonX, texButtonY, previewEntity, texIndex));
         }
     }
 
     @Override
+    public void tick() {
+        if (!previewModel.isAvailable()) minecraft.gui.setScreen(parentScreen);
+    }
+
+    @Override
     public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
-        if (Minecraft.getInstance().player == null) {
+        if (Minecraft.getInstance().player == null || !previewModel.isAvailable()) {
             return;
         }
         guiGraphics.fillGradient(this.guiLeft, this.guiTop + 22, this.guiLeft + 90, this.guiTop + 235, -14540254, -14540254);
@@ -225,8 +224,9 @@ public class PlayerTextureScreen extends Screen {
     }
 
     public void renderTexturePreview(GuiGraphicsExtractor graphics, int left, int top, int right, int bottom, float partialTick) {
+        if (!previewModel.isAvailable()) return;
         PlayerCapability.get(this.minecraft.player).ifPresent(cap -> {
-            this.modelHolder.initModelWithTexture(this.modelId, cap.getCurrentTextureName());
+            previewModel.bind(this.modelHolder, cap.getCurrentTextureName());
             ModelPreviewRenderer.submitTexturePreview(graphics, left, top, right, bottom,
                     this.guiLeft + 189.5f + this.offsetX, this.guiTop + 197.5f + this.offsetY,
                     this.zoom, this.pitch, this.yaw, this.modelHolder, this.showGround, partialTick);
@@ -235,6 +235,7 @@ public class PlayerTextureScreen extends Screen {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (!previewModel.isAvailable()) return false;
         if ((event.button() == LEFT_MOUSE_BUTTON || event.button() == RIGHT_MOUSE_BUTTON) && isInPreviewArea(event.x(), event.y())) {
             previewDragButton = event.button();
             return true;

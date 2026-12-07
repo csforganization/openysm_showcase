@@ -46,8 +46,10 @@ public final class ShowcaseTransferPressureSmoke {
             try (var fixture = new Fixture()) {
                 fixture.pressure(false, cycle);
                 fixture.pressure(true, cycle);
+                fixture.cancelInspection();
                 fixture.cancelAndReopen();
                 fixture.storageAndUpload(cycle);
+                if (cycle == 0) fixture.partialSavedIndex();
             }
         }
         System.out.println("Showcase transfer pressure passed: 3 cycles, 1 Mbps, 64 pulls, 8 per viewer");
@@ -59,6 +61,8 @@ public final class ShowcaseTransferPressureSmoke {
         ShowcaseTransfers transfers;
         final Map<UUID, Peer> peers = new HashMap<>();
         final Map<Peer, ArrayDeque<Reply>> replies = new HashMap<>();
+        final Map<Peer, Long> inspectionIds = new HashMap<>();
+        final Map<Peer, Peer> inspectionTargets = new HashMap<>();
         long now = SECOND;
         long id;
 
@@ -83,8 +87,14 @@ public final class ShowcaseTransferPressureSmoke {
         @Override public Peer peer(UUID id) { return peers.get(id); }
         @Override public boolean connected(Peer peer) { return peers.get(peer.id) == peer; }
         @Override public boolean hasLegacyOverride(Peer peer) { return false; }
-        @Override public boolean sameLevel(Peer viewer, Peer owner) { return true; }
-        @Override public String pullBlockReason(Peer viewer, Peer owner) { return null; }
+        @Override public boolean sameLevel(Peer viewer, Peer owner) { return inspectionTargets.get(viewer) != owner; }
+        @Override public String pullBlockReason(Peer viewer, Peer owner) { return sameLevel(viewer, owner) ? null : "not_tracking"; }
+        @Override public String inspectionPullBlockReason(Peer actor, Peer owner, Pull pull) {
+            Long id = inspectionIds.get(actor);
+            if (id == null) return "denied";
+            return id == pull.inspectionId() && owner != null && inspectionTargets.get(actor) == owner
+                    && owner.revision == pull.revision() ? null : "stale";
+        }
         @Override public boolean send(Peer peer, Reply reply) { return replies.get(peer).offer(reply); }
         @Override public void publish(Peer peer, Offer offer, ShowcaseTransfers.Content content) {
             peer.content = content;
@@ -167,6 +177,53 @@ public final class ShowcaseTransferPressureSmoke {
                     cycle, shared, sent, stats.physicalWindows() - reads, maxGap / (double) SECOND,
                     (now - start) / (double) SECOND, stats.peakBufferedChunks());
             for (Peer owner : owners) withdraw(owner);
+            await(() -> files.reservedBytes() == 0);
+        }
+
+        void cancelInspection() throws Exception {
+            Peer target = addPeer();
+            Peer otherTarget = addPeer();
+            Peer firstOperator = addPeer();
+            Peer secondOperator = addPeer();
+            Peer observer = addPeer();
+            var first = replies.get(firstOperator);
+            var second = replies.get(secondOperator);
+            var world = replies.get(observer);
+            upload(target, pack(887, 256, 220));
+            upload(otherTarget, pack(888, 256, 220));
+            inspectionTargets.put(firstOperator, target);
+            inspectionTargets.put(secondOperator, target);
+            inspectionIds.put(firstOperator, 1L);
+            inspectionIds.put(secondOperator, 1L);
+
+            transfers.pull(firstOperator, new Pull(1, target.id, target.revision), now);
+            check(first.remove().equals(new PullFailed(1, "not_tracking")), "inspection leaves normal tracking in force");
+            transfers.pull(secondOperator, new Pull(1, otherTarget.id, otherTarget.revision, 1), now);
+            check(second.remove().equals(new PullFailed(1, "stale")), "inspection is limited to the selected player");
+
+            transfers.pull(firstOperator, new Pull(2, target.id, target.revision, 1), now);
+            transfers.pull(secondOperator, new Pull(2, target.id, target.revision, 1), now);
+            transfers.pull(observer, new Pull(2, target.id, target.revision), now);
+            transfers.cancelTrackingPair(firstOperator, target.id);
+            check(firstOperator.activeDownloads == 1, "world untracking preserves the operator's inspection");
+            check(secondOperator.activeDownloads == 1 && observer.activeDownloads == 1, "download IDs are connection-local");
+
+            await(() -> transfers.ioStats().readingWindows() == 0);
+            transfers.cancelInspection(firstOperator, 1);
+            inspectionIds.remove(firstOperator);
+            inspectionTargets.remove(firstOperator);
+            inspectionIds.remove(secondOperator);
+            now += SECOND;
+            transfers.tick(now);
+            check(firstOperator.activeDownloads == 0 && first.isEmpty(), "closed inspection sends no queued parts");
+            check(secondOperator.activeDownloads == 0 && second.remove().equals(new PullFailed(2, "denied")) && second.isEmpty(),
+                    "permission change cancels an independent inspection before send");
+            check(world.remove() instanceof PullPart part && part.id() == 2 && part.offset() == 0,
+                    "the world subscriber still receives its first part from the shared read");
+
+            withdraw(target);
+            withdraw(otherTarget);
+            inspectionTargets.remove(secondOperator);
             await(() -> files.reservedBytes() == 0);
         }
 
@@ -371,6 +428,41 @@ public final class ShowcaseTransferPressureSmoke {
             owner.revision++;
         }
 
+        void partialSavedIndex() throws Exception {
+            var body = pack(10_001, 32, 32);
+            Path staging = files.reservePackage(body.bytes().length);
+            Files.write(staging, body.bytes());
+            Path savedBody = files.preservePackage(staging);
+            UUID first = new UUID(1, 1);
+            UUID second = new UUID(1, 2);
+            var record = new ShowcaseSavedLooks.Entry("fixture", "skin0", files.preservedId(savedBody), body.descriptor());
+            check(files.saved.put(first, record) && files.saved.put(second, record), "two saved owners share a body");
+            Path secondIndex = files.saved.directory.resolve(second + ".json");
+            byte[] entry = Files.readAllBytes(secondIndex);
+            transfers.close();
+            check(files.close().get(5, TimeUnit.SECONDS), "shared body outlasts the session");
+            Files.writeString(secondIndex, "{");
+            reopen();
+            check(!files.saved.complete() && files.saved.get(second) == null, "recovery observes an incomplete owner index");
+            check(files.saved.remove(first), "first owner withdraws despite incomplete recovery");
+            transfers.retireSaved(record);
+            check(files.retained(savedBody) && Files.isRegularFile(savedBody), "unknown owner pins the existing shared body");
+            transfers.close();
+            check(files.close().get(5, TimeUnit.SECONDS), "partial index leaves the possible live body intact");
+            Files.write(secondIndex, entry);
+            reopen();
+            check(files.saved.complete() && record.equals(files.saved.get(second)), "second owner's record is readable again");
+            var restored = new java.util.concurrent.CompletableFuture<ShowcaseTransfers.Content>();
+            transfers.restoreSaved(record, restored::complete);
+            await(restored::isDone);
+            check(restored.get() != null && restored.get().descriptor.equals(body.descriptor()), "retained body validates on recovery");
+            check(files.saved.remove(second), "second owner withdraws");
+            transfers.retireSaved(record);
+            await(() -> files.reservedBytes() == 0);
+            check(!Files.exists(savedBody), "complete index allows reclaiming the last body");
+            System.out.println("Shared saved appearance survived incomplete index recovery and retired after both owners withdrew.");
+        }
+
         void await(BooleanSupplier condition) {
             long deadline = System.nanoTime() + 5 * SECOND;
             for (;;) {
@@ -411,6 +503,10 @@ public final class ShowcaseTransferPressureSmoke {
             transfers.close();
             check(files.close().get(10, TimeUnit.SECONDS), "final generation cleaned");
             Path cache = world.resolve(OpenYsmShowcase.MOD_ID);
+            check(cache.equals(cache.toRealPath()) && cache.getParent().equals(world), "owned smoke cache path");
+            check(files.saved.directory.equals(files.saved.directory.toRealPath()) && files.saved.directory.getParent().equals(cache),
+                    "owned smoke save directory");
+            Files.delete(files.saved.directory);
             Files.delete(cache.resolve("server-scope"));
             Files.delete(cache);
             Files.delete(world);

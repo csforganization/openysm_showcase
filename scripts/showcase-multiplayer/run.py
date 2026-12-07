@@ -27,7 +27,7 @@ API = "0.161.1+26.2"
 GAMETEST = "4.0.23+4a7fa0819e"
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.7+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.8+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -140,9 +140,15 @@ def build_fixture(javac, work, client, mod, api, gametest, mode):
     if mode == "smoke":
         del mixins["client"]
         metadata["entrypoints"]["client"].pop()
+    if mode in ("actions", "experience"):
+        mixins["client"].append("ModelMenuTooltipAccessor")
     if mode == "actions":
-        mixins["client"].extend(("ActionSeekMixin", "ModelMenuTooltipAccessor",
-                                 "AnimationObservationMixin", "AudioObservationMixin"))
+        mixins["client"].extend(("ActionSeekMixin", "AnimationObservationMixin", "AudioObservationMixin"))
+    if mode == "experience":
+        mixins["client"].append("PackObservationMixin")
+        with zipfile.ZipFile(mod) as archive:
+            if "org/openysm/showcase/client/gui/AdminLookPreview.class" in archive.namelist():
+                mixins["client"].append("AdminPreviewObservationMixin")
     with zipfile.ZipFile(fixture, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("fabric.mod.json", json.dumps(metadata))
         archive.writestr(mixin_name, json.dumps(mixins))
@@ -289,6 +295,8 @@ def main():
     mode.add_argument("--old-peer", type=Path, help="Run ViewerA with the historical .2 JAR and verify isolation.")
     mode.add_argument("--coinstall", type=Path, help="Require Fabric Loader to reject the supplied old JAR beside the standalone JAR.")
     mode.add_argument("--actions", action="store_true", help="Verify model playback, home permissions and reconnect appearance.")
+    mode.add_argument("--experience", action="store_true",
+                      help="Verify visual continuity during a staged reconnect and the OP inspection UI.")
     mode.add_argument("--local-model", type=Path, help="Test an explicitly supplied folder, .ysm, .mxc, .zip or .7z model in isolated clients.")
     mode.add_argument("--staged-upload", action="store_true", help="Exercise disk staging with a generated package larger than 4 MiB.")
     mode.add_argument("--stress-rounds", type=int, nargs="?", const=6, choices=range(2, 13), metavar="2..12",
@@ -350,7 +358,7 @@ def export_evidence(work, destination):
         raise RuntimeError("Evidence directory must be outside the isolated instance")
     destination.mkdir(parents=True, exist_ok=False)
     for source in (work / "scenario.txt", work / "gametest.xml", work / "gametest-restarted.xml",
-                   work / "signals/server-io-stats"):
+                   work / "signals/server-io-stats", work / "signals/inspection-custom.png"):
         if source.is_file():
             shutil.copyfile(source, destination / source.name)
     print(f"Showcase evidence: {destination}", flush=True)
@@ -367,11 +375,16 @@ def run(args, work):
         server_mod = work / ("server-input-" + server_source.name)
         shutil.copyfile(server_source, server_mod)
         print(f"Dedicated server OpenYSM SHA-256: {hashlib.sha256(server_mod.read_bytes()).hexdigest()}", flush=True)
+    if args.experience:
+        with zipfile.ZipFile(mod) as archive:
+            version = json.loads(archive.read("fabric.mod.json"))["version"]
+            args.reconnect_baseline = (version == "1.2.0-dev.7+mc26.2"
+                                       and "org/openysm/showcase/client/gui/AdminLookPreview.class" not in archive.namelist())
     java_home = args.jdk or os.environ.get("JAVA_HOME")
     java = str(Path(java_home).resolve() / "bin/java") if java_home else "java"
     javac = str(Path(java_home).resolve() / "bin/javac") if java_home else "javac"
     client, server, api, gametest, natives, assets, asset_index, main_class = launch_inputs(args.gradle_home.resolve(), work)
-    mode = "smoke" if args.bind_smoke else "actions" if args.actions else "current"
+    mode = "smoke" if args.bind_smoke else "actions" if args.actions else "experience" if args.experience else "current"
     env = sanitized_env()
     processors = 2 if args.stress_rounds else 4
     if args.stress_rounds:
@@ -405,16 +418,17 @@ def run(args, work):
         else:
             setup_instance(directory, [mod, api, fixture])
         (directory / "options.txt").write_text("renderDistance:3\nsimulationDistance:5\n"
-                                                f"pauseOnLostFocus:false\nenableVsync:false\nmaxFps:{max_fps}\n"
-                                                "soundCategory_master:0.0\n"
-                                                + ("guiScale:1\n" if args.actions and role == "ViewerA" else ""))
+                                               f"pauseOnLostFocus:false\nenableVsync:false\nmaxFps:{max_fps}\n"
+                                               "soundCategory_master:0.0\n"
+                                               + ("guiScale:1\n" if args.experience or args.actions and role == "ViewerA" else ""))
 
     imported_id = "showcase-fixture.ysm"
     action_id = "showcase-fixture"
     # The fixture import should leave the checked-out test sources untouched.
     sys.dont_write_bytecode = True
     if not args.bind_smoke:
-        from scenario import make_model, run_scenario, run_old_peer_scenario, run_actions_scenario, run_local_model
+        from scenario import (make_model, run_scenario, run_old_peer_scenario, run_actions_scenario,
+                              run_experience, run_local_model)
         sound = None
         if args.actions and not args.action_source:
             asset = "minecraft/sounds/random/pop.ogg"
@@ -425,11 +439,15 @@ def run(args, work):
                 raise RuntimeError(f"Invalid cached audio asset {asset}")
         if args.action_source:
             source = args.action_source.resolve(strict=True)
-            action_id += args.action_source.suffix
+            action_id += source.suffix
             for instance in (client_dirs["Publisher"], serv_dir):
                 custom = instance / "config/openysm_showcase/custom"
                 custom.mkdir(parents=True)
                 shutil.copyfile(source, custom / action_id)
+        elif args.experience:
+            make_model(client_dirs["Publisher"], size=1152, alternate_texture=True)
+            make_model(client_dirs["ViewerA"], name="private-fixture", size=32, alternate_texture=True)
+            make_model(serv_dir, name="directory-fixture", size=32, alternate_texture=True)
         elif args.local_model:
             source = args.local_model.resolve(strict=True)
             custom = client_dirs["Publisher"] / "config/openysm_showcase/custom"
@@ -484,7 +502,8 @@ def run(args, work):
     def java_for(directory, signals, port):
         return [*java_options, f"-Duser.home={directory / 'home'}", f"-Djava.io.tmpdir={directory}",
                 f"-Dshowcase.test.signals={signals}", f"-Dshowcase.test.port={port}",
-                f"-Dshowcase.test.roles={','.join(roles)}", f"-Dshowcase.test.actionModel={action_id}"]
+                f"-Dshowcase.test.roles={','.join(roles)}", f"-Dshowcase.test.actionModel={action_id}",
+                f"-Dshowcase.test.experience={str(args.experience).lower()}"]
 
     with ExitStack() as stack:
         def boot_server(signals, port, suffix="", initial_roles=roles):
@@ -556,6 +575,8 @@ def run(args, work):
             run_old_peer_scenario(args, work, signals, watch, marker, wait_for)
         elif args.actions:
             run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, action_id, available_port)
+        elif args.experience:
+            run_experience(args, work, signals, watch, restart, marker, wait_for)
         elif args.local_model or args.staged_upload:
             run_local_model(args, work, signals, watch, marker, wait_for)
         elif args.restart_policy:

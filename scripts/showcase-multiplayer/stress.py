@@ -46,7 +46,7 @@ def run_stress(rounds, publishers, work, signals, watch, restart, marker, wait_f
         wait(action, lambda: acknowledged(signals / "server-applied", action))
 
     def bodies():
-        return list((work / "server").glob("**/openysm_showcase/session-*/pack-*.part"))
+        return list((work / "server").glob("**/openysm_showcase/saved-looks/*.look"))
 
     def models_loaded(hashes, viewers=VIEWERS):
         for role in viewers:

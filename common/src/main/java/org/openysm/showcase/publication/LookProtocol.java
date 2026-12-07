@@ -17,7 +17,7 @@ import java.util.UUID;
 
 /** Versioned independently of Showcase’s directory transport and runtime package. */
 public final class LookProtocol {
-    public static final int VERSION = 4;
+    public static final int VERSION = 5;
     public static final int CHUNK_BYTES = 24 * 1024;
     public static final int PULL_WINDOW = 8;
     public static final int MAX_PACKED = 32 * 1024 * 1024;
@@ -48,13 +48,17 @@ public final class LookProtocol {
     }
 
     public sealed interface Request permits Hello, Select, Offer, UploadPart, Pull, PullAck, CancelPull,
-            Cosmetics, Manager, ChangeLimits, Revoke, RunModelEvent, RunFormAction {}
+            Cosmetics, Manager, ChangeLimits, Revoke, RunModelEvent, RunFormAction, Inspect, Restore {}
     public record Hello() implements Request {}
     public record Select(long intent, Mode mode, String directory, String texture) implements Request {}
+    /** Requests the caller's previously accepted appearance, identified by its confirmed digest. */
+    public record Restore(long intent, String model, String hash) implements Request {}
     public record Offer(long intent, String label, String sha256, int packedBytes, int unpackedBytes,
                         String texture) implements Request {}
     public record UploadPart(long intent, int offset, byte[] bytes) implements Request {}
-    public record Pull(long id, UUID target, long revision) implements Request {}
+    public record Pull(long id, UUID target, long revision, long inspectionId) implements Request {
+        public Pull(long id, UUID target, long revision) { this(id, target, revision, 0); }
+    }
     public record PullAck(long id, int offset) implements Request {}
     public record CancelPull(long id) implements Request {}
     public record Cosmetics(long intent, long revision, String texture, boolean setAction, String action,
@@ -74,9 +78,11 @@ public final class LookProtocol {
     public record Manager(long requestId, int page) implements Request {}
     public record ChangeLimits(long requestId, int page, Limits limits) implements Request {}
     public record Revoke(long requestId, int page, UUID owner, long revision) implements Request {}
+    /** A null target closes the matching inspection. */
+    public record Inspect(long requestId, UUID target) implements Request {}
 
     public sealed interface Reply permits Policy, Appearance, Gone, UploadPermit, UploadResult, PullPart,
-            PullFailed, ManagerPage, AppearanceState, ModelEvent, FormAction {}
+            PullFailed, ManagerPage, AppearanceState, ModelEvent, FormAction, Inspection {}
     public record Policy(UUID serverScope, Limits limits, String defaultModel, String defaultTexture,
                          boolean operator) implements Reply {}
     public record Appearance(UUID player, long revision, long intent, Mode mode, Kind kind,
@@ -87,9 +93,11 @@ public final class LookProtocol {
     public record UploadResult(long intent, boolean ok, String status) implements Reply {}
     public record PullPart(long id, int offset, byte[] bytes) implements Reply {}
     public record PullFailed(long id, String status) implements Reply {}
-    public record Row(UUID player, String name, long revision, Kind kind, String model, int bytes,
+    public record Row(UUID player, String name, long revision, Mode mode, Kind kind, String model, int bytes,
                       boolean pending) {}
     public record ManagerPage(long requestId, int page, boolean more, Limits limits, String status, List<Row> rows) implements Reply {}
+    /** A scoped view of one player's effective appearance, kept outside the world render state. */
+    public record Inspection(long requestId, Appearance look, String status) implements Reply {}
     public record AppearanceState(UUID player, long revision, String texture, boolean setAction, String action,
                                   long actionStart, long actionEnd, Map<String, Float> values) implements Reply {}
     public record ModelEvent(UUID owner, long revision, float[] arguments) implements Reply {}
@@ -121,7 +129,7 @@ public final class LookProtocol {
             }
             case UploadPart m -> { b.writeByte(3); part(b, m.intent, m.offset, m.bytes); }
             case Pull m -> {
-                b.writeByte(4); b.writeVarLong(m.id); b.writeUUID(m.target); b.writeVarLong(m.revision);
+                b.writeByte(4); b.writeVarLong(m.id); b.writeUUID(m.target); b.writeVarLong(m.revision); b.writeVarLong(m.inspectionId);
             }
             case PullAck m -> { b.writeByte(5); b.writeVarLong(m.id); b.writeVarInt(m.offset); }
             case CancelPull m -> { b.writeByte(6); b.writeVarLong(m.id); }
@@ -142,6 +150,15 @@ public final class LookProtocol {
             case RunFormAction m -> {
                 b.writeByte(12); b.writeVarLong(m.intent); b.writeVarLong(m.revision); form(b, m.form);
             }
+            case Inspect m -> {
+                b.writeByte(13); b.writeVarLong(m.requestId); b.writeBoolean(m.target != null);
+                if (m.target != null) b.writeUUID(m.target);
+            }
+            case Restore m -> {
+                b.writeByte(14); b.writeVarLong(m.intent); text(b, m.model);
+                b.writeBoolean(!m.hash.isEmpty());
+                if (!m.hash.isEmpty()) hash(b, m.hash);
+            }
         }
     }
 
@@ -151,7 +168,7 @@ public final class LookProtocol {
             case 1 -> new Select(b.readVarLong(), b.readEnum(Mode.class), text(b), text(b));
             case 2 -> new Offer(b.readVarLong(), text(b), hash(b), b.readVarInt(), b.readVarInt(), text(b));
             case 3 -> new UploadPart(b.readVarLong(), b.readVarInt(), b.readByteArray(CHUNK_BYTES));
-            case 4 -> new Pull(b.readVarLong(), b.readUUID(), b.readVarLong());
+            case 4 -> new Pull(b.readVarLong(), b.readUUID(), b.readVarLong(), b.readVarLong());
             case 5 -> new PullAck(b.readVarLong(), b.readVarInt());
             case 6 -> new CancelPull(b.readVarLong());
             case 7 -> readCosmetics(b);
@@ -160,6 +177,8 @@ public final class LookProtocol {
             case 10 -> new Revoke(b.readVarLong(), b.readVarInt(), b.readUUID(), b.readVarLong());
             case 11 -> new RunModelEvent(b.readVarLong(), b.readVarLong(), arguments(b));
             case 12 -> new RunFormAction(b.readVarLong(), b.readVarLong(), form(b));
+            case 13 -> readInspect(b);
+            case 14 -> new Restore(b.readVarLong(), text(b), b.readBoolean() ? hash(b) : "");
             default -> throw new IllegalArgumentException("Unknown showcase request");
         };
         exact(b);
@@ -172,16 +191,7 @@ public final class LookProtocol {
                 b.writeByte(0); b.writeUUID(m.serverScope); limits(b, m.limits);
                 text(b, m.defaultModel); text(b, m.defaultTexture); b.writeBoolean(m.operator);
             }
-            case Appearance m -> {
-                b.writeByte(1); b.writeUUID(m.player); b.writeVarLong(m.revision); b.writeVarLong(m.intent);
-                b.writeByte(m.mode.ordinal() | (m.kind.ordinal() << 2) | (m.action.isEmpty() ? 0 : ACTION_FLAG));
-                text(b, m.model); text(b, m.texture);
-                if (m.kind == Kind.CUSTOM) {
-                    hash(b, m.sha256); b.writeVarInt(m.packedBytes); b.writeVarInt(m.unpackedBytes);
-                }
-                if (!m.action.isEmpty()) writeAction(b, m.action, m.actionStart, m.actionEnd);
-                values(b, m.values);
-            }
+            case Appearance m -> { b.writeByte(1); writeAppearance(b, m); }
             case Gone m -> { b.writeByte(2); b.writeUUID(m.player); b.writeVarLong(m.revision); }
             case UploadPermit m -> {
                 b.writeByte(3); b.writeVarLong(m.intent); b.writeVarInt(m.offset); b.writeVarInt(m.window);
@@ -193,7 +203,7 @@ public final class LookProtocol {
                 b.writeByte(7); b.writeVarLong(m.requestId); b.writeVarInt(m.page); b.writeBoolean(m.more); limits(b, m.limits); text(b, m.status);
                 b.writeVarInt(m.rows.size());
                 for (Row row : m.rows) {
-                    b.writeUUID(row.player); text(b, row.name); b.writeVarLong(row.revision); b.writeEnum(row.kind);
+                    b.writeUUID(row.player); text(b, row.name); b.writeVarLong(row.revision); b.writeEnum(row.mode); b.writeEnum(row.kind);
                     text(b, row.model); b.writeVarInt(row.bytes); b.writeBoolean(row.pending);
                 }
             }
@@ -209,6 +219,10 @@ public final class LookProtocol {
             }
             case FormAction m -> {
                 b.writeByte(10); b.writeUUID(m.owner); b.writeVarLong(m.revision); form(b, m.form);
+            }
+            case Inspection m -> {
+                b.writeByte(11); b.writeVarLong(m.requestId); text(b, m.status); b.writeBoolean(m.look != null);
+                if (m.look != null) writeAppearance(b, m.look);
             }
         }
     }
@@ -226,6 +240,7 @@ public final class LookProtocol {
             case 8 -> readAppearanceState(b);
             case 9 -> new ModelEvent(b.readUUID(), b.readVarLong(), arguments(b));
             case 10 -> new FormAction(b.readUUID(), b.readVarLong(), form(b));
+            case 11 -> readInspection(b);
             default -> throw new IllegalArgumentException("Unknown showcase reply");
         };
         exact(b);
@@ -240,6 +255,28 @@ public final class LookProtocol {
         String action = setAction ? text(b) : "";
         int ticks = setAction ? b.readVarInt() : 0;
         return new Cosmetics(intent, revision, texture, setAction, action, ticks, values(b));
+    }
+
+    private static Inspect readInspect(FriendlyByteBuf b) {
+        long requestId = b.readVarLong();
+        return new Inspect(requestId, b.readBoolean() ? b.readUUID() : null);
+    }
+
+    private static Inspection readInspection(FriendlyByteBuf b) {
+        long requestId = b.readVarLong();
+        String status = text(b);
+        return new Inspection(requestId, b.readBoolean() ? readAppearance(b) : null, status);
+    }
+
+    private static void writeAppearance(FriendlyByteBuf b, Appearance m) {
+        b.writeUUID(m.player); b.writeVarLong(m.revision); b.writeVarLong(m.intent);
+        b.writeByte(m.mode.ordinal() | (m.kind.ordinal() << 2) | (m.action.isEmpty() ? 0 : ACTION_FLAG));
+        text(b, m.model); text(b, m.texture);
+        if (m.kind == Kind.CUSTOM) {
+            hash(b, m.sha256); b.writeVarInt(m.packedBytes); b.writeVarInt(m.unpackedBytes);
+        }
+        if (!m.action.isEmpty()) writeAction(b, m.action, m.actionStart, m.actionEnd);
+        values(b, m.values);
     }
 
     private static Appearance readAppearance(FriendlyByteBuf b) {
@@ -318,7 +355,8 @@ public final class LookProtocol {
         if (count < 0 || count > PAGE_ROWS) throw new IllegalArgumentException("Invalid management page length");
         List<Row> rows = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            rows.add(new Row(b.readUUID(), text(b), b.readVarLong(), b.readEnum(Kind.class), text(b), b.readVarInt(), b.readBoolean()));
+            rows.add(new Row(b.readUUID(), text(b), b.readVarLong(), b.readEnum(Mode.class), b.readEnum(Kind.class),
+                    text(b), b.readVarInt(), b.readBoolean()));
         }
         return new ManagerPage(requestId, page, more, limits, status, List.copyOf(rows));
     }

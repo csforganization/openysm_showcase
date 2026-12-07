@@ -76,18 +76,33 @@ public final class ShowcaseModels {
         });
     }
 
-    public static void loadLocalCatalog(Runnable ready) {
-        var client = Minecraft.getInstance();
-        var listener = client.getConnection();
-        if (listener == null || client.isLocalServer()) return;
-        ClientModelManager.loadShowcaseLocalCatalog(listener.getConnection(), () -> {
-            ready.run();
-            if (ShowcaseClient.isServerForced() || ShowcaseClient.mode() != LookProtocol.Mode.LOCAL
-                    || !ClientOnlySelection.hasSelection()) return;
-            String id = ClientOnlySelection.resolveLocalModelId(true);
-            if (id != null) {
-                ShowcaseClient.markLocalOverride();
-                applyLocal(id, ClientOnlySelection.getTextureId(), false);
+    static void applyOwnRuntime(LookProtocol.Appearance look, ModelAssembly assembly) {
+        var player = Minecraft.getInstance().player;
+        if (player == null) return;
+        PlayerCapability.get(player).ifPresent(cap -> {
+            String id = "showcase:" + look.sha256();
+            if (!cap.hasTransientModel() || cap.getModelAssembly() != assembly || !id.equals(cap.getModelId())) {
+                cap.awaitAsyncResult();
+                cap.initTransientWithTexture(id, assembly, look.texture());
+                cap.setShowcaseValues(look.values());
+            } else if (!look.texture().isEmpty() && !look.texture().equals(cap.currentTextureName)) {
+                cap.setCurrentTexture(look.texture());
+            }
+            cap.setForceDisabled(false);
+        });
+    }
+
+    static void restoreOwnValues(LookProtocol.Appearance look) {
+        var player = Minecraft.getInstance().player;
+        if (player != null) PlayerCapability.get(player).ifPresent(cap -> cap.setShowcaseValues(look.values()));
+    }
+
+    static void clearOwnRuntime(Player player) {
+        if (player == null) return;
+        PlayerCapability.get(player).ifPresent(cap -> {
+            if (cap.hasTransientModel()) {
+                cap.awaitAsyncResult();
+                cap.resetModel();
             }
         });
     }

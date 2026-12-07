@@ -16,6 +16,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.EntityRenderer;
@@ -248,6 +249,34 @@ public final class ModelPreviewRenderer {
         Vector3f translation = new Vector3f((anchorX - (left + right) / 2.0F) / scale,
                 (anchorY - (top + bottom) / 2.0F) / scale + 0.8F, 0.0F);
         submit(graphics, state, scale, translation, -10.0F + pitch, left, top, right, bottom);
+    }
+
+    /** Submits a detached avatar, either with its borrowed OpenYSM model or as vanilla. */
+    public static void submitAdminPreview(GuiGraphicsExtractor graphics, int left, int top, int right, int bottom,
+                                          PlayerPreviewEntity preview, boolean custom, float zoom, float yaw,
+                                          float pitch, float partialTick) {
+        if (!validBounds(left, top, right, bottom, zoom)
+                || !(preview.getEntity() instanceof AbstractClientPlayer player)
+                || player.level() != Minecraft.getInstance().level || (custom && !preview.isModelReady())) return;
+
+        AvatarRenderState state;
+        if (custom) {
+            state = playerState(player, partialTick);
+            PreviewEntityRegistry.register(state, preview);
+        } else {
+            // Extract directly so the world-render mixin cannot attach a gameplay capability to the dummy.
+            state = new AvatarRenderState();
+            Minecraft.getInstance().getEntityRenderDispatcher().getPlayerRenderer(player)
+                    .extractRenderState(player, state, partialTick);
+            state.lightCoords = LightCoordsUtil.FULL_BRIGHT;
+        }
+        state.nameTag = null;
+        state.bodyRot = yaw;
+        state.yRot = 0.0F;
+        state.xRot = 0.0F;
+        float scale = zoom / player.getScale();
+        submit(graphics, state, scale, new Vector3f(0.0F, player.getBbHeight() / 2.0F, 0.0F),
+                pitch, left, top, right, bottom);
     }
 
     private static AvatarRenderState playerState(Player player, float partialTick) {

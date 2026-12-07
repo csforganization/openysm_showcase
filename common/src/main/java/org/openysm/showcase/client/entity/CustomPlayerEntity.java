@@ -8,15 +8,21 @@ import org.openysm.showcase.internal.compat.oculus.OculusCompat;
 import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
 import org.openysm.showcase.geckolib3.core.molang.value.IValue;
 import org.openysm.showcase.geckolib3.core.enums.AnimationState;
+import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
+import org.openysm.showcase.molang.runtime.Int2FloatOpenHashMapStruct;
 import org.openysm.showcase.molang.runtime.Struct;
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.network.message.C2SPlayAnimationPacket;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
+import it.unimi.dsi.fastutil.ints.Int2FloatMap;
+import it.unimi.dsi.fastutil.ints.Int2FloatMaps;
+import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.entity.player.Player;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
+import java.util.Map;
 
 public abstract class CustomPlayerEntity extends LivingAnimatable<Player> implements RoamingPropertyHolder {
 
@@ -30,6 +36,8 @@ public abstract class CustomPlayerEntity extends LivingAnimatable<Player> implem
 
     private List<IValue> syncIValues;
     private long incomingActionTicks;
+    private Struct showcaseValues;
+    private Int2FloatMap showcaseScalars = Int2FloatMaps.EMPTY_MAP;
 
     public CustomPlayerEntity(Player player, boolean isLocalPlayer, boolean isActive) {
         super(player, isActive);
@@ -70,7 +78,29 @@ public abstract class CustomPlayerEntity extends LivingAnimatable<Player> implem
     @Override
     @Nullable
     public Struct getServerVarContainer() {
-        return null;
+        return this.showcaseValues;
+    }
+
+    /** Applies server-validated cosmetic numbers without invoking a model event. */
+    public final void setShowcaseValues(Map<String, Float> values) {
+        if (values.isEmpty()) {
+            this.showcaseValues = null;
+            this.showcaseScalars = Int2FloatMaps.EMPTY_MAP;
+            return;
+        }
+        var roaming = new Int2FloatOpenHashMap(values.size());
+        var scalars = new Int2FloatOpenHashMap(values.size());
+        values.forEach((name, value) -> {
+            if (name.startsWith("v.roaming.") && name.length() > 10) {
+                int key = StringPool.getName(name.substring(10));
+                if (key != StringPool.NONE) roaming.put(key, value.floatValue());
+            } else if (name.startsWith("v.") && name.length() > 2 && name.indexOf('.', 2) < 0 && !name.equals("v.roaming")) {
+                int key = StringPool.getName(name.substring(2));
+                if (key != StringPool.NONE) scalars.put(key, value.floatValue());
+            }
+        });
+        this.showcaseValues = new Int2FloatOpenHashMapStruct(roaming);
+        this.showcaseScalars = scalars;
     }
 
     public boolean isLocalPlayerModel() {
@@ -129,6 +159,7 @@ public abstract class CustomPlayerEntity extends LivingAnimatable<Player> implem
     public void setupAnim(float seekTime, boolean isFirstPerson) {
         super.setupAnim(seekTime, isFirstPerson);
         getEvaluationContext().setRoamingProperties(getServerVarContainer());
+        if (!this.showcaseScalars.isEmpty()) getEvaluationContext().applyShowcaseScalars(this.showcaseScalars);
     }
 
     @Override

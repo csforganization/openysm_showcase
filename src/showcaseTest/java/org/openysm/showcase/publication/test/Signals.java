@@ -11,8 +11,12 @@ final class Signals {
 
     private Signals() {}
 
+    static Path path(String name) {
+        return ROOT.resolve(name);
+    }
+
     static String read(String name) {
-        Path path = ROOT.resolve(name);
+        Path path = path(name);
         try {
             return Files.isRegularFile(path) ? Files.readString(path).strip() : "";
         } catch (IOException e) {
