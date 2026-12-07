@@ -1,6 +1,6 @@
 # OpenYSM Showcase Fabric 26.2 multiplayer fixture
 
-Run from the repository root on Linux with JDK 25, Python 3.11+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.4+mc26.2.jar`.
+Run from the repository root on Linux with JDK 25, Python 3.11+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.5+mc26.2.jar`.
 
 ```sh
 # Verify dedicated Fabric GameTest, three real TCP clients, and fixture controls.
@@ -29,7 +29,7 @@ python3 -B scripts/showcase-multiplayer/run.py --local-model /absolute/path/bund
 # Compare the packaged codecs on authorized local source files and cached bodies.
 python3 -B scripts/showcase-multiplayer/compatibility.py \
   --custom /absolute/path/custom --cache /absolute/path/cache \
-  --candidate build/libs/openysm-showcase-fabric-1.2.0-dev.4+mc26.2.jar \
+  --candidate build/libs/openysm-showcase-fabric-1.2.0-dev.5+mc26.2.jar \
   --output /absolute/path/anonymous-corpus.json
 
 # Exercise a generated body larger than the server's per-upload RAM staging threshold.
@@ -59,7 +59,7 @@ The launcher stops the child JVMs and Xvfb and removes the isolated instance on 
 
 The historical-peer variant checks that ViewerA can join and track the publisher without receiving any model payload for either generation. The standalone ViewerB still fetches and binds the custom publication and the moderator's forced directory model. Generated historical model folders and config/world sentinels in the standalone instances are ignored and remain byte-identical. The co-installation variant boots Fabric's server launcher with both packaged JARs and requires Loader's incompatibility error before standalone configuration exists.
 
-The action variant checks Vanilla mode and reads the elapsed offset consumed by the production animation predicate. Two observers seek a running one-shot animation, clear it when the owner presses forward, and skip a second animation that ended while they were in another dimension. The generated model exercises a model function, MoLang assignments and loops, controller transitions and callbacks, a timeline, particles, a synchronized model callback, an authored radio option that assigns a scoped string, and a custom sound copied from the verified local Minecraft asset cache. The observers report evaluated variables, sound scheduling, model scales, and the bound render states of a minecart and an arrow through dismount, projectile owner changes, and withdrawal. The model menu exposes All Models and omits the Auth Models filter. Its root holds two same-named cards from different catalogs, and the real buttons exercise source-specific selection and favorite migration. The HUD scenario drives the editor widgets, checks edge clamping, and verifies save and cancel across a client restart.
+The action variant checks Vanilla mode and reads the elapsed offset consumed by the production animation predicate. Two observers seek a running one-shot animation, clear it when the owner presses forward, and skip a second animation that ended while they were in another dimension. The generated model exercises a model function, MoLang assignments and loops, controller transitions and callbacks, a timeline, particles, a synchronized model callback, an authored radio option that assigns a scoped string, and a custom sound copied from the verified local Minecraft asset cache. The observers report evaluated variables, sound scheduling, model scales, and the bound render states of a minecart and an arrow through dismount, projectile owner changes, and withdrawal. The model menu exposes All Models and omits the Auth Models filter. Its root holds two same-named cards from different catalogs, and the real buttons exercise source-specific selection and favorite migration. The settings scenario drives the disclaimer checkbox, Apply and Save footers, Undo and Cancel, and the HUD editor. It reads the TOML after each write and verifies the saved settings, local model and texture after rejoin and process restart. Each new session starts LOCAL with zero upload offers and bytes.
 
 The opt-in model variant copies the specified source into the temporary publisher game directory. It takes folders and `.ysm`, `.mxc`, `.zip`, or `.7z` files. For a wrapped or grouped archive, use `--model-id` to specify its member path, preserving case. It uses the first texture reported by the installed client, requires both observers to fetch and bind the runtime appearance, and checks that both release it on withdrawal. The run directory contains the input copy and model diagnostics.
 

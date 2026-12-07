@@ -6,6 +6,7 @@ import json
 import random
 import struct
 import time
+import tomllib
 import zlib
 
 
@@ -14,7 +15,8 @@ VIEWERS = ("ViewerA", "ViewerB")
 CANCEL_PULL_ID = 1_000_001
 
 
-def make_model(instance, name="showcase-fixture", with_action=False, storage="openysm_showcase", sound=None, size=256, seed=1206):
+def make_model(instance, name="showcase-fixture", with_action=False, storage="openysm_showcase", sound=None,
+               size=256, seed=1206, alternate_texture=False):
     """Generate a legacy folder model with a small multi-window runtime texture."""
     model = instance / "config" / storage / "custom" / name
     model.mkdir(parents=True)
@@ -36,12 +38,16 @@ def make_model(instance, name="showcase-fixture", with_action=False, storage="op
     def png_chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
-    png = (b"\x89PNG\r\n\x1a\n"
-           + png_chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
-           + png_chunk(b"IDAT", zlib.compress(pixels))
-           + png_chunk(b"IEND", b""))
+    def png(scanlines):
+        return (b"\x89PNG\r\n\x1a\n"
+                + png_chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+                + png_chunk(b"IDAT", zlib.compress(scanlines))
+                + png_chunk(b"IEND", b""))
+
     texture_name = "§aSurface" if sound is not None else "surface"
-    (model / f"{texture_name}.png").write_bytes(png)
+    (model / f"{texture_name}.png").write_bytes(png(pixels))
+    if alternate_texture:
+        (model / "accent.png").write_bytes(png((b"\0" + b"\x28\xa9\xdc\xff" * size) * size))
     if sound is not None:
         add_parity_assets(model, sound, geometry, png_chunk, texture_name)
     if with_action:
@@ -642,16 +648,68 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
     require(int(state(PUBLISHER)["up"]) == before, "Selecting a server directory card uploaded the local model")
     note("The two cards selected their own sources. The legacy favorite and the star button marked only the local card, and choosing the server card uploaded zero model bytes.")
 
-    send("ViewerA", "hud-edit cancel")
-    send("ViewerA", "hud-edit save")
-    hud_state = signals / "hud-ViewerA"
-    send("ViewerA", "hud-read saved")
-    saved = hud_state.read_text()
-    require("shown=false" in saved, "The fixture did not persist the HUD visibility change")
-    restart("ViewerA")
-    send("ViewerA", "hud-read reloaded")
-    require(hud_state.read_text() == saved, "The restarted client lost the HUD settings")
-    note("The HUD editor cancelled one draft and saved another: dragging clamped at the screen edge, rotation and scale changed, visibility toggled, and all settings survived a client JVM restart.")
+    viewer = "ViewerA"
+    config_path = work / viewer / "config/openysm_showcase-client.toml"
+
+    def client_config():
+        return tomllib.loads(config_path.read_text(encoding="utf-8"))
+
+    send(viewer, "settings-disclaimer")
+    require(client_config()["general"]["DisclaimerShow"] is False, "Disclaimer acknowledgement did not write immediately")
+    send(viewer, "settings-edit apply")
+    applied = client_config()
+    require(applied["general"]["DisableSelfHands"] is True
+            and applied["extra_player_render"]["DisablePlayerRenderThirdPerson"] is True
+            and applied["loading_state_screen"]["LoadingStatePosition"] == "BOTTOM_RIGHT",
+            "Apply did not persist settings across groups")
+    send(viewer, "settings-edit save")
+    saved_config = client_config()
+    require(saved_config["general"]["SoundVolume"] == 63, "Save did not persist the configure-only edit")
+    send(viewer, "settings-edit cancel")
+    require(client_config() == saved_config, "An undone or cancelled settings draft reached disk")
+    send(viewer, "settings-read saved")
+    note("The disclaimer checkbox, Apply across three groups, and configure-only Save each updated the client TOML. Undo and Cancel discarded drafts.")
+
+    await_state("ViewerA sees its isolated local model source", lambda: state(viewer).get("settingsSource") == "true")
+    send(viewer, "settings-select")
+    await_state("ViewerA applied its own local model", lambda: state(viewer).get("settingsTexture") in ("surface", "accent"))
+    texture = "accent" if state(viewer)["settingsTexture"] == "surface" else "surface"
+    send(viewer, f"settings-texture {texture}")
+    await_state("ViewerA applied a nondefault texture", lambda: state(viewer).get("settingsTexture") == texture)
+
+    send(viewer, "hud-edit cancel")
+    send(viewer, "hud-edit save")
+    hud_state = signals / f"hud-{viewer}"
+    send(viewer, "hud-read saved")
+    saved_hud = hud_state.read_text()
+    require("shown=false" in saved_hud, "The fixture did not persist the HUD visibility change")
+
+    def check_local_look(stage):
+        await_state(f"ViewerA restores the local model and texture {stage}", lambda:
+                    state(viewer).get("clientMode") == "LOCAL" and state(viewer).get("settingsTexture") == texture)
+        report = state(viewer)
+        require(report.get("offers") == report.get("up") == "0", f"Existing local selection uploaded {stage}")
+        send(viewer, f"settings-read {stage}")
+        send(viewer, f"hud-read {stage}")
+        require(hud_state.read_text() == saved_hud, f"ViewerA lost the HUD settings {stage}")
+
+    send(viewer, "public before rejoin")
+    await_state("ViewerA explicitly enters Public before rejoining", lambda: state(viewer).get("clientMode") == "PUBLIC")
+    joined = signals / f"joined-{viewer}"
+    joined.unlink()
+    send(viewer, "settings-rejoin")
+    server("settings-disconnect")
+    await_state("the server released the old ViewerA connection", lambda:
+                viewer not in (signals / "server-presence").read_text().split())
+    marker(signals, f"settings-reconnect-{viewer}")
+    await_state("ViewerA rejoins in the same JVM", joined.is_file)
+    check_local_look("after-rejoin")
+
+    send(viewer, "public before restart")
+    await_state("ViewerA explicitly enters Public before restart", lambda: state(viewer).get("clientMode") == "PUBLIC")
+    restart(viewer)
+    check_local_look("after-restart")
+    note("The client restored its disclaimer, settings, HUD, local model and nondefault texture after a rejoin and JVM restart. Both sessions started LOCAL with zero offers or uploaded bytes.")
 
 
 def run_local_model(args, work, signals, watch, marker, wait_for):

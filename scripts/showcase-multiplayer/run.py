@@ -27,7 +27,7 @@ API = "0.161.1+26.2"
 GAMETEST = "4.0.23+4a7fa0819e"
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.4+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.5+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -453,6 +453,8 @@ def run(args, work):
         else:
             for role in ("Publisher", "ViewerB"):
                 make_model(client_dirs[role], with_action=args.actions, sound=sound if role == "Publisher" else None)
+        if args.actions:
+            make_model(client_dirs["ViewerA"], name="settings-fixture", size=32, alternate_texture=True)
         if args.actions and not args.action_source:
             make_model(serv_dir)
         if args.old_peer:

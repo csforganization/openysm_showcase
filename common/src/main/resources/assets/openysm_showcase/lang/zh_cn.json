@@ -108,6 +108,8 @@
   "gui.openysm_showcase.config.toggle.off": "关",
   "gui.openysm_showcase.config.apply": "应用",
   "gui.openysm_showcase.config.save": "保存",
+  "gui.openysm_showcase.config.save_failed": "无法保存 OpenYSM 设置",
+  "gui.openysm_showcase.config.save_retry": "请重试。详情见游戏日志。",
   "gui.openysm_showcase.config.done": "完成",
   "gui.openysm_showcase.config.cancel": "取消",
   "gui.openysm_showcase.config.undo": "撤销",

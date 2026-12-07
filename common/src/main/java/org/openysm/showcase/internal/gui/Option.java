@@ -3,6 +3,7 @@ package org.openysm.showcase.internal.gui;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.common.ModConfigSpec;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -57,9 +58,40 @@ public class Option<T> {
 
     public void apply() {
         if (dirty) {
-            setter.accept(pending);
+            writePending();
             dirty = false;
         }
+    }
+
+    /** Commit the dirty options backed by one config spec, without discarding drafts on failure. */
+    public static void applyAndSave(List<Option<?>> options, Runnable save) {
+        List<Option<?>> changed = options.stream().filter(Option::isDirty).toList();
+        if (changed.isEmpty()) return;
+
+        List<Runnable> rollback = changed.stream().map(Option::restorePoint).toList();
+        try {
+            changed.forEach(Option::writePending);
+            save.run();
+        } catch (RuntimeException failure) {
+            for (Runnable restore : rollback) {
+                try {
+                    restore.run();
+                } catch (RuntimeException restoreFailure) {
+                    failure.addSuppressed(restoreFailure);
+                }
+            }
+            throw failure;
+        }
+        changed.forEach(option -> option.dirty = false);
+    }
+
+    private void writePending() {
+        setter.accept(pending);
+    }
+
+    private Runnable restorePoint() {
+        T previous = getter.get();
+        return () -> setter.accept(previous);
     }
 
     public void undo() {

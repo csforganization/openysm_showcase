@@ -1,14 +1,17 @@
 package org.openysm.showcase.client.gui;
 
-import org.openysm.showcase.config.GeneralConfig;
-import net.minecraft.client.Minecraft;
+import com.electronwill.nightconfig.core.io.WritingException;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Checkbox;
+import net.minecraft.client.gui.components.toasts.SystemToast;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import org.openysm.showcase.OpenYsmShowcase;
+import org.openysm.showcase.config.GeneralConfig;
 
 public class DisclaimerScreen extends Screen {
+    private static final SystemToast.SystemToastId SAVE_FAILED = new SystemToast.SystemToastId();
     private Checkbox checkbox;
     private int textX;
     private int textY;
@@ -33,10 +36,18 @@ public class DisclaimerScreen extends Screen {
         addRenderableWidget(checkbox);
         addRenderableWidget(Button.builder(Component.translatable("gui.openysm_showcase.disclaimer.close"), button -> {
             if (checkbox.selected()) {
-                GeneralConfig.DISCLAIMER_SHOW.set(false);
-                Minecraft.getInstance().gui.setScreen(new PlayerModelScreen());
+                try {
+                    GeneralConfig.acknowledgeDisclaimer();
+                } catch (WritingException failure) {
+                    OpenYsmShowcase.LOGGER.warn("Could not save disclaimer acknowledgement", failure);
+                    SystemToast.addOrUpdate(minecraft.gui.toastManager(), SAVE_FAILED,
+                            Component.translatable("gui.openysm_showcase.config.save_failed"),
+                            Component.translatable("gui.openysm_showcase.config.save_retry"));
+                    return;
+                }
+                minecraft.gui.setScreen(new PlayerModelScreen());
             } else {
-                Minecraft.getInstance().gui.setScreen(null);
+                minecraft.gui.setScreen(null);
             }
         }).size(300, 20).pos((width - 300) / 2, textY + totalHeight - 20).build());
     }

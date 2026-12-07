@@ -216,6 +216,8 @@ final class MxcContainer {
             return decoded;
         } catch (ZstdException failure) {
             throw new IOException("Invalid Zstandard stream", failure);
+        } catch (LinkageError failure) {
+            throw new IOException("Zstandard is unavailable on this JVM", failure);
         }
     }
 

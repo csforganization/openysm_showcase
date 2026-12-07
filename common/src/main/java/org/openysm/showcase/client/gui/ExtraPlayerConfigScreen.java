@@ -1,13 +1,17 @@
 package org.openysm.showcase.client.gui;
 
+import com.electronwill.nightconfig.core.io.WritingException;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.toasts.SystemToast;
+import net.minecraft.network.chat.Component;
+import org.jetbrains.annotations.Nullable;
+import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.config.ExtraPlayerRenderConfig;
 import org.openysm.showcase.config.GeneralConfig;
 import org.openysm.showcase.config.LoadingStateConfig;
-import net.minecraft.client.gui.components.Button;
-import net.minecraft.network.chat.Component;
-import org.jetbrains.annotations.Nullable;
 import org.openysm.showcase.internal.gui.Option;
 import org.openysm.showcase.internal.gui.OptionGroup;
+import org.openysm.showcase.internal.gui.OptionRow;
 import org.openysm.showcase.internal.gui.OptionScreen;
 import org.openysm.showcase.internal.gui.components.BooleanOptionRow;
 import org.openysm.showcase.internal.gui.components.EnumOptionRow;
@@ -16,6 +20,7 @@ import org.openysm.showcase.internal.gui.components.SliderOptionRow;
 import java.util.List;
 
 public class ExtraPlayerConfigScreen extends OptionScreen {
+    private static final SystemToast.SystemToastId SAVE_FAILED = new SystemToast.SystemToastId();
     private List<OptionGroup> pendingGroups;
     private Option<Boolean> disableHud;
     private boolean hudWasDisabled;
@@ -30,6 +35,22 @@ public class ExtraPlayerConfigScreen extends OptionScreen {
         int buttonWidth = Math.max(44, font.width(ExtraPlayerRenderScreen.HUD_TITLE) + 14);
         addRenderableWidget(Button.builder(ExtraPlayerRenderScreen.HUD_TITLE, button -> openHud())
                 .bounds(panelRight - buttonWidth - 2, panelTop + 1, buttonWidth, 16).build());
+    }
+
+    @Override
+    protected boolean onApply() {
+        var options = groups.stream().flatMap(group -> group.getRows().stream())
+                .<Option<?>>map(OptionRow::getOption).toList();
+        try {
+            Option.applyAndSave(options, GeneralConfig::save);
+            return true;
+        } catch (WritingException failure) {
+            OpenYsmShowcase.LOGGER.warn("Could not save client settings", failure);
+            SystemToast.addOrUpdate(minecraft.gui.toastManager(), SAVE_FAILED,
+                    Component.translatable("gui.openysm_showcase.config.save_failed"),
+                    Component.translatable("gui.openysm_showcase.config.save_retry"));
+            return false;
+        }
     }
 
     private void openHud() {

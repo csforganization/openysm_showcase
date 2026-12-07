@@ -1,0 +1,133 @@
+OpenYSM Showcase 1.2.0-dev.5+mc26.2
+Release SHA-256 3aa900889638a61d787e28da4a8bfa28c57bcc3c1e84e4a9140760dcfa2dfbf6
+Android x86_64 4 KiB candidate SHA-256 f65523a00f976254aa5f280248bccac3116506b003aa955d06d6b505b88201f4
+All runtime entries match. The only differing entry is META-INF/licenses/THIRD_PARTY_NOTICES.md.
+
+Android native components in the release JAR
+c8ba6905db330be5a5ee4c6a1176aeee440447a6e4d48f9d7c4b0079406ee16d  natives/openysm_showcase/android-arm64/libopenysm-showcase-core.so
+fc3795f939b5f82ed1e44e2391d2cff16d698d6fd01166790e82519815949c02  natives/openysm_showcase/android-arm64/libzstd-jni-1.6.0-1.so
+dde51b9383c141065f279d58a03265ab185edfbb2ce1383a118d562c0bf06efd  natives/openysm_showcase/android-x64/libopenysm-showcase-core.so
+6964b8dbfa9d8a47ef4e075ac0124ac382797391da762c2cdc345d63a730a718  natives/openysm_showcase/android-x64/libzstd-jni-1.6.0-1.so
+
+Android 13 x86_64, 4 KiB, launcher, OpenJDK 25.0.3-internal
+[03:24:58] [main/INFO]: OpenYSM Zstandard: Android (android-x64)
+[03:24:58] [main/INFO]: OpenYSM renderer: openysm.cpp SIMD (android-x64)
+[03:24:58] [main/INFO]: OpenYSM SIMD first geometry submission: 8 vertices
+OpenYSM JNI smoke: native geometry matches Java
+MXC duplicate-name sparse avatar and legacy avatar lookup passed
+Official MXC fixture, local body, validated publication and archive checks passed.
+Android renderer and codec verified from the expected extraction path.
+
+Android 13 x86_64, 4 KiB, cache, OpenJDK 25.0.3-internal
+[03:25:00] [main/INFO]: OpenYSM Zstandard: Android (android-x64)
+[03:25:00] [main/INFO]: OpenYSM renderer: openysm.cpp SIMD (android-x64)
+[03:25:00] [main/INFO]: OpenYSM SIMD first geometry submission: 8 vertices
+OpenYSM JNI smoke: native geometry matches Java
+MXC duplicate-name sparse avatar and legacy avatar lookup passed
+Official MXC fixture, local body, validated publication and archive checks passed.
+Android renderer and codec verified from the expected extraction path.
+
+Android 13 x86_64, 4 KiB, missing-launcher, OpenJDK 25.0.3-internal
+[03:25:02] [main/INFO]: OpenYSM Zstandard: Android (android-x64)
+[03:25:02] [main/INFO]: OpenYSM renderer: openysm.cpp SIMD (android-x64)
+[03:25:02] [main/INFO]: OpenYSM SIMD first geometry submission: 8 vertices
+OpenYSM JNI smoke: native geometry matches Java
+MXC duplicate-name sparse avatar and legacy avatar lookup passed
+Official MXC fixture, local body, validated publication and archive checks passed.
+Android renderer and codec verified from the expected extraction path.
+
+Android 13 x86_64, 4 KiB, fallback, OpenJDK 25.0.3-internal
+[03:25:04] [main/INFO]: OpenYSM Zstandard: Android (android-x64)
+[03:25:04] [main/INFO]: OpenYSM renderer: Java (Disabled by JVM option)
+OpenYSM JNI smoke: disabled, Java geometry verified
+MXC duplicate-name sparse avatar and legacy avatar lookup passed
+Official MXC fixture, local body, validated publication and archive checks passed.
+Android renderer and codec verified from the expected extraction path.
+
+Android 13 ARM64 Bionic with QEMU user mode, OpenJDK 25.0.3-internal, release JAR
+[11:43:44] [main/INFO]: OpenYSM Zstandard: Android (android-arm64)
+[11:43:44] [main/INFO]: OpenYSM renderer: openysm.cpp SIMD (android-arm64)
+[11:43:47] [main/INFO]: OpenYSM SIMD first geometry submission: 8 vertices
+OpenYSM JNI smoke: native geometry matches Java
+MXC duplicate-name sparse avatar and legacy avatar lookup passed
+Official MXC fixture, local body, validated publication and archive checks passed.
+Android renderer and codec verified from the expected extraction path.
+
+Android 15 x86_64 Bionic with 16 KiB pages, release JAR
+35
+16384
+6.6.50-android15-8-g8adecb593e9b-ab12525588
+dde51b9383c141065f279d58a03265ab185edfbb2ce1383a118d562c0bf06efd  release-native/libopenysm-showcase-core.so
+6964b8dbfa9d8a47ef4e075ac0124ac382797391da762c2cdc345d63a730a718  release-native/libzstd-jni-1.6.0-1.so
+libc: /apex/com.android.runtime/lib64/bionic/libc.so
+OpenYSM ABI: 3
+export: JNI_OnLoad
+export: Java_org_openysm_showcase_geckolib3_geo_render_built_GeoModel_nInitModelCache
+export: Java_org_openysm_showcase_geckolib3_geo_render_built_GeoModel_nComputeModelVertices
+export: Java_org_openysm_showcase_geckolib3_geo_render_built_GeoModel_nDestroyModelCache
+16 KiB pages: Zstandard 10600 compressed 16384 bytes to 70 and restored byte-for-byte
+Zalith 2.2.1 JRE java -version exited 139 before VM startup. execve returned EINVAL.
+The launcher and its libjli, libjvm and libc++ load segments are aligned to 4 KiB.
+
+Fabric TCP, official MXC input, desktop JNI
+OpenYSM SHA-256: 3aa900889638a61d787e28da4a8bfa28c57bcc3c1e84e4a9140760dcfa2dfbf6
+3 Fabric clients joined via real TCP loopback.
+All clients loaded the packaged OpenYSM native library.
+Vanilla mode became effective on the publisher, was observed by both clients, and transferred zero model bytes.
+The public appearance retained the texture key with a Minecraft formatting marker.
+The real render predicates sought an already-running action 14 and 15 ticks after start.
+Forward input stopped the owner's emote and both observers cleared it with 578 ticks left before natural expiry.
+Both late observers rendered the model after a second action's expiration without seeking that expired action.
+Both observers executed the controller's on-entry, transition and on-exit callbacks, ran the timeline's model function with a loop and random math, queued a custom model sound, and assembled both attachment types and model scales from the publication.
+Early return skipped the rest of its MXC timeline unit, and a separate unit still ran on both observers.
+The published timeline's ysm.particle call succeeded on both observers.
+The publisher's imported function called ysm.sync and both observers evaluated their @sync script with 41.
+The published model's authored radio option set the scoped string to cobalt on both observers.
+Both observers bound the remote model to a stock minecart and arrow. The cart released on dismount. The arrow followed owner changes on the same tracked entity and released on publication withdrawal.
+The model menu showed both same-named models at its root, with the local source distinguished from the server directory.
+The two cards selected their own sources. The legacy favorite and the star button marked only the local card, and choosing the server card uploaded zero model bytes.
+The disclaimer checkbox, Apply across three groups, and configure-only Save each updated the client TOML. Undo and Cancel discarded drafts.
+The client restored its disclaimer, settings, HUD, local model and nondefault texture after a rejoin and JVM restart. Both sessions started LOCAL with zero offers or uploaded bytes.
+FABRIC SHOWCASE PASS.
+Showcase temporary instance cleaned on exit.
+
+Fabric TCP, original model folder, desktop Java
+OpenYSM SHA-256: 3aa900889638a61d787e28da4a8bfa28c57bcc3c1e84e4a9140760dcfa2dfbf6
+3 Fabric clients joined via real TCP loopback.
+Vanilla mode became effective on the publisher, was observed by both clients, and transferred zero model bytes.
+The public appearance retained the texture key with a Minecraft formatting marker.
+The real render predicates sought an already-running action 28 and 28 ticks after start.
+Forward input stopped the owner's emote and both observers cleared it with 564 ticks left before natural expiry.
+Both late observers rendered the model after a second action's expiration without seeking that expired action.
+Both observers executed the controller's on-entry, transition and on-exit callbacks, ran the timeline's model function with a loop and random math, queued a custom model sound, and assembled both attachment types and model scales from the publication.
+The published timeline's ysm.particle call succeeded on both observers.
+The publisher's imported function called ysm.sync and both observers evaluated their @sync script with 41.
+The published model's authored radio option set the scoped string to cobalt on both observers.
+Both observers bound the remote model to a stock minecart and arrow. The cart released on dismount. The arrow followed owner changes on the same tracked entity and released on publication withdrawal.
+The model menu showed both same-named models at its root, with the local source distinguished from the server directory.
+The two cards selected their own sources. The legacy favorite and the star button marked only the local card, and choosing the server card uploaded zero model bytes.
+The disclaimer checkbox, Apply across three groups, and configure-only Save each updated the client TOML. Undo and Cancel discarded drafts.
+The client restored its disclaimer, settings, HUD, local model and nondefault texture after a rejoin and JVM restart. Both sessions started LOCAL with zero offers or uploaded bytes.
+FABRIC SHOWCASE PASS.
+Showcase temporary instance cleaned on exit.
+
+Gradle build verifyNativeJar nativeSmokeTest showcasePressureTest
+[11:41:34] [Server thread/INFO] (Minecraft) All 3 required tests passed :)
+Verified standalone mod, components, classes and resources in openysm-showcase-fabric-1.2.0-dev.5+mc26.2.jar
+Verified seven renderer and seven Zstandard native targets in openysm-showcase-fabric-1.2.0-dev.5+mc26.2.jar
+Renderer pressure passed (Java): 2048 bones, 98304 faces, 24 draws, 5357568 vertices checked, 0.31 s
+Look package stress passed (48 concurrent pack/validate/read rounds, 5 chunk sizes, model limits 191519/27767723 bytes, expression limits 1174/8520648 bytes)
+Renderer pressure passed (JNI and Java): 2048 bones, 98304 faces, 24 draws, 5357568 vertices checked, 3.68 s
+Showcase transfer pressure passed: 3 cycles, 1 Mbps, 64 pulls, 8 per viewer
+BUILD SUCCESSFUL in 35s
+
+Public binaries and toolchain pins
+NDK r28c Linux https://dl.google.com/android/repository/android-ndk-r28c-linux.zip SHA-1 a7b54a5de87fecd125a17d54f73c446199e72a64
+zstd-jni 1.6.0-1 AAR SHA-256 f988dfb48506eb0be707347d5f04af3066ee3ce0f8bff19d70d18a811ec8a510
+- https://dl.google.com/android/repository/platform-tools_r37.0.3-linux.zip SHA-1 e1579b288a7ae4e9bc28dedec6a154d78b3c04ed
+- https://dl.google.com/android/repository/emulator-linux_x64-16982698.zip SHA-1 68cef99afee0bdc875acb671082cb75a46a4ab79
+- https://dl.google.com/android/repository/sys-img/android/x86_64-33_r02.zip SHA-1 d4698590184a21fe1e8754284130ad3006b5fc79
+- https://dl.google.com/android/repository/sys-img/android/arm64-v8a-33_r02.zip SHA-1 69883e92b77f8705af135ee86e1d87589f8f113e
+- https://github.com/ZalithLauncher/ZalithLauncher2/releases/download/2.2.1/ZalithLauncher-2.2.1-x86_64.apk SHA-256 8c0ac5b4c59159757f1bd52c9b9283cad3193e302f9488aea19224267dc8e1b4
+- https://github.com/ZalithLauncher/ZalithLauncher2/releases/download/2.2.1/ZalithLauncher-2.2.1-arm64-v8a.apk SHA-256 46551ce69f741fa92abed1965d0f9d76e852532fbeaafe1bf27e56bd63858c30
+- https://dl.google.com/android/repository/sys-img/google_apis/x86_64-ps16k-35_r05.zip SHA-1 d709cf26b375abecfbbf5803afd20749ddfa2865

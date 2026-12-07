@@ -30,6 +30,7 @@ public class OpenYsmShowcase {
 
     public static void init() {
         LOGGER.info("Initializing OpenYSM Showcase on {}", PlatformAPI.getPlatformName());
+        NativeLibLoader.initAndroidCodec();
         initConfig();
         YsmEventBootstrap.register();
     }

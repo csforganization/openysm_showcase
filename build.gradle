@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'org.openysm.showcase'
-version = '1.2.0-dev.4+mc26.2'
+version = '1.2.0-dev.5+mc26.2'
 base { archivesName = 'openysm-showcase-fabric' }
 
 repositories {
@@ -12,6 +12,14 @@ repositories {
     maven { url = 'https://api.modrinth.com/maven'; content { includeGroup 'maven.modrinth' } }
     maven { url = 'https://maven.ladysnake.org/releases'; content { includeGroup 'org.ladysnake.cardinal-components-api' } }
     maven { url = 'https://jitpack.io'; content { includeGroup 'com.github.TartaricAlkaline' } }
+}
+
+def zstdVersion = '1.6.0-1'
+configurations {
+    androidZstd {
+        canBeConsumed = false
+        transitive = false
+    }
 }
 
 dependencies {
@@ -25,7 +33,8 @@ dependencies {
     implementation 'com.electronwill.night-config:core:3.8.3'
     implementation 'com.electronwill.night-config:toml:3.8.3'
     implementation include('com.github.TartaricAlkaline:ImageStream:b543665ea5')
-    implementation include('com.github.luben:zstd-jni:1.6.0-1')
+    implementation include("com.github.luben:zstd-jni:${zstdVersion}")
+    androidZstd "com.github.luben:zstd-jni:${zstdVersion}@aar"
     implementation include('org.tukaani:xz:1.10')
     // The standalone server distribution does not supply the client's Commons Codec library.
     implementation include('commons-codec:commons-codec:1.22.0')
@@ -52,6 +61,15 @@ processResources {
     from('native/LICENSE.sse2neon') { into('META-INF/licenses') }
     from('licenses') { into('META-INF/licenses') }
     from(layout.buildDirectory.dir('native-resources/natives/openysm_showcase')) { into('natives/openysm_showcase') }
+    from(layout.buildDirectory.dir('native-resources/licenses')) { into('META-INF/licenses') }
+    def androidAbis = ['arm64-v8a': 'android-arm64', 'x86_64': 'android-x64']
+    from({ zipTree(configurations.androidZstd.singleFile) }) {
+        include androidAbis.keySet().collect { "jni/${it}/libzstd-jni-${zstdVersion}.so" }
+        eachFile { entry ->
+            entry.path = "natives/openysm_showcase/${androidAbis[entry.relativePath.segments[1]]}/${entry.name}"
+        }
+        includeEmptyDirs = false
+    }
 }
 
 fabricApi {
@@ -190,7 +208,9 @@ def requiredNativeLibraries = [
     'linux-x64/libopenysm-showcase-core.so',
     'linux-arm64/libopenysm-showcase-core.so',
     'macos-x64/libopenysm-showcase-core.dylib',
-    'macos-arm64/libopenysm-showcase-core.dylib'
+    'macos-arm64/libopenysm-showcase-core.dylib',
+    'android-arm64/libopenysm-showcase-core.so',
+    'android-x64/libopenysm-showcase-core.so'
 ]
 
 tasks.register('verifyNativeJar') {
@@ -207,7 +227,15 @@ tasks.register('verifyNativeJar') {
                     throw new GradleException("Missing bundled native library: ${path}. Run bash scripts/build-native.sh all first.")
                 }
             }
-            def codec = zip.getEntry('META-INF/jars/zstd-jni-1.6.0-1.jar')
+            ['android-arm64', 'android-x64'].each { abi ->
+                if (!zip.getEntry("natives/openysm_showcase/${abi}/libzstd-jni-${zstdVersion}.so")) {
+                    throw new GradleException("Missing Android Zstandard library for ${abi}")
+                }
+            }
+            if (!zip.getEntry('META-INF/licenses/Android-NDK-LLVM-NOTICE.txt')) {
+                throw new GradleException('Missing Android NDK runtime notice')
+            }
+            def codec = zip.getEntry("META-INF/jars/zstd-jni-${zstdVersion}.jar")
             if (!codec) throw new GradleException('Missing bundled Zstandard codec.')
             def required = [
                 'linux/amd64/libzstd-jni-1.6.0-1.so', 'linux/aarch64/libzstd-jni-1.6.0-1.so',
@@ -221,6 +249,6 @@ tasks.register('verifyNativeJar') {
             }
             if (!required.empty) throw new GradleException("Missing Zstandard targets: ${required}")
         }
-        logger.lifecycle('Verified five renderer and five Zstandard native targets in {}', archive.get().asFile.name)
+        logger.lifecycle('Verified seven renderer and seven Zstandard native targets in {}', archive.get().asFile.name)
     }
 }

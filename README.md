@@ -5,9 +5,11 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 ## 安装与试用
 
 1. 在 Minecraft 26.2 实例中安装 Fabric Loader 0.19.5 或更新的兼容版本，以及 Fabric API 0.161.1+26.2。客户端和专服安装同一版 Showcase。随包已提供 Architectury API、Forge Config API Port 和所需的 Cardinal Components 模块。
-2. 把 `openysm-showcase-fabric-1.2.0-dev.4+mc26.2.jar` 放进实例的 `mods`。旧 OpenYSM 或 Yes Steve Model 可保留在另一实例。若同一实例装了两个模组，Fabric 会在启动时报告冲突。
+2. 把 `openysm-showcase-fabric-1.2.0-dev.5+mc26.2.jar` 放进实例的 `mods`。更新时用新版替换原 JAR，保留原实例的 `config/`。旧 OpenYSM 或 Yes Steve Model 可保留在另一实例。若同一实例装了两个模组，Fabric 会在启动时报告冲突。
 3. 将 `.ysm`、`.mxc`、模型目录、ZIP 或 7z 复制到本实例的 `config/openysm_showcase/custom/`。归档可直接包含模型文件，也可用子目录包裹或组织多个模型。服主可用同一目录和 `/openysm_showcase model reload` 重载。
-4. 游戏里按 **Y → 外观模式** 选择原版、本地或公开。进服默认本地模式。切到公开后，再明确选择自己的模型和贴图发布。按 **Y → 设置 → HUD** 或默认快捷键 **P**，可拖动、缩放、隐藏和保存 HUD 人偶。
+4. 游戏里按 **Y → 外观模式** 选择原版、本地或公开。Android 也可从暂停菜单打开选模。进服默认本地模式并恢复上次的本机模型和贴图。切到公开后，再明确选择自己的模型和贴图发布。按 **Y → 设置 → HUD** 或默认快捷键 **P**，可拖动、缩放、隐藏和保存 HUD 人偶。
+
+设置页的「应用」和「保存」会写入实例的 `config/openysm_showcase-client.toml`，首次提示的确认也写入同一文件。
 
 选模列表按模型原有路径展示。本机根目录的模型直接显示在首页，作者自建的文件夹保留。同名本机和服端模型各有一张卡片，可在提示中看来源。原有本机选择和收藏可以继续读取。
 
@@ -17,15 +19,17 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 
 专服默认关闭玩家上传。OP 可在 **Y → 外观模式 → 服务器管理 → 限额** 启用，或在 `config/openysm_showcase-server.toml` 的 `[showcase]` 设置 `AllowUploads = true`。单包默认限额为压缩后 8 MiB、解包后 32 MiB。服务端总出站限速读取 `[server_scheduler].BandwidthLimit`，每个活动专服会话的临时正文限额为 256 MiB / 1,024 项。每位玩家同时只有一个公开外观。重复点击当前已公开的同一份本机模型会保留贴图和发布状态，选其他模型会替换当前外观。专服校验数据、权限和限额，并按内容去重。4 MiB 以内的上传可使用每世界 16 MiB 的共享暂存预算，直接校验收到的分块再落盘。大包和超出暂存预算的上传使用磁盘暂存。多人同时看同一模型时可共用分块读取。低带宽下缩小预读窗口，让不同模型也能轮流发出。超限或校验失败时，选模界面显示发布状态。
 
-服务端临时正文和身份位于 `<world>/openysm_showcase/`。旁观端缓存位于 `config/openysm_showcase/cache/showcase-client/`，缓存密钥位于 `config/openysm_showcase/showcase-cache.key`。旁观端收到有效发布引用后才可读取对应缓存。公开意味着旁观者能接触自己收到的渲染数据。开发版 1.2.0-dev.4 使用 `appearance_v4` 和运行包 v5。观察端读取时保留当前缓存，直到读取结束。安装时请同步更新发布者、观察者和专服。首次扫描会重建模型派生缓存。
+服务端临时正文和身份位于 `<world>/openysm_showcase/`。旁观端缓存位于 `config/openysm_showcase/cache/showcase-client/`，缓存密钥位于 `config/openysm_showcase/showcase-cache.key`。旁观端收到有效发布引用后才可读取对应缓存。公开意味着旁观者能接触自己收到的渲染数据。开发版 1.2.0-dev.5 使用 `appearance_v4` 和运行包 v5。观察端读取时保留当前缓存，直到读取结束。安装时请同步更新发布者、观察者和专服。首次扫描会重建模型派生缓存。
 
 本版支持 Yes Steve Model 3.0 快照中容器和模型版本均为 `0.1.2-unstable` 的完整 `.mxc`。支持的动画、MoLang、表单、贴图和附件可以本地播放，也可使用现有公开流程。兼容性按实测的格式和功能记录。公开贴图尺寸上限为 2,048 × 2,048，几何的逻辑 UV 图集可以更大。7z 支持普通单流压缩头、最多 16,384 项和 512 MiB 展开数据。 [MXC 验收](<docs/verification/mxc-import/README.md>) · [历史模型兼容验收](<docs/verification/model-compatibility/README.md>)
 
 ## 渲染与构建
 
-C++ 库用 x64 SSE2 或 arm64 NEON 计算模型骨骼和顶点，Blaze3D 负责绘制。完整 JAR 包含 Windows x64、Linux x64 和 arm64（glibc ≥ 2.28）、macOS Intel 和 Apple Silicon（macOS 11 及更新）的渲染库。平台或 JVM 缺少适用的原生库时使用 Java 渲染。可用 `-Dopenysm.showcase.disableNative=true` 强制选用 Java。客户端日志的 `OpenYSM SIMD first geometry submission` 表明原生库已生成游戏提交的顶点。公开运行包使用额外内置的原生 Zstandard 6 级压缩。这个压缩库与几何渲染开关独立，Java 渲染也可以处理公开外观。
+C++ 库用 x64 SSE2 或 ARM64 NEON 计算模型骨骼和顶点，Blaze3D 负责绘制。完整 JAR 内置 Windows x64、Linux x64 和 ARM64（glibc ≥ 2.28）、macOS Intel 和 Apple Silicon（macOS 11 及更新），以及 Android 8.0 及以上的 ARM64 和 x86_64 渲染库。Android 启动器需提供能运行 Minecraft 26.2 的 64 位 Java 25。日志中 `OpenYSM renderer: openysm.cpp SIMD (android-arm64)` 表示 ARM64 库已加载，`OpenYSM SIMD first geometry submission` 表示游戏已提交原生计算的顶点。
 
-从源代码构建需要 JDK 25 和 [Zig 0.15.2](https://ziglang.org/download/#release-0.15.2)。Windows 下可以用 Git Bash 编译原生库，再用 `gradlew.bat` 构建。
+平台或 JVM 缺少适用的渲染库时使用 Java 渲染。高级设置里的「兼容性渲染器」或 `-Dopenysm.showcase.disableNative=true` 也可选用 Java。公开运行包和 MXC 使用与几何渲染独立的 Zstandard 库，Android 版本随包提供。 [Android 与配置验收](<docs/verification/android-settings/README.md>)
+
+从源代码构建完整 JAR 需要 JDK 25、[Zig 0.15.2](https://ziglang.org/download/#release-0.15.2) 和 [Android NDK r28c](https://github.com/android/ndk/releases/tag/r28c)。将 `ANDROID_NDK_HOME` 指向 NDK 解压目录。Windows 可在 Git Bash 编译原生库，再用 `gradlew.bat` 构建。仅构建桌面库时可用 `bash scripts/build-native.sh desktop`。
 
 ```bash
 bash scripts/build-native.sh all

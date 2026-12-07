@@ -249,13 +249,13 @@ public abstract class OptionScreen extends Screen {
         return false;
     }
 
-    protected void onApply() {
+    protected boolean onApply() {
         for (OptionGroup g : groups) g.apply();
+        return true;
     }
 
     protected void onSave() {
-        onApply();
-        Minecraft.getInstance().gui.setScreen(parentScreen);
+        if (onApply()) Minecraft.getInstance().gui.setScreen(parentScreen);
     }
 
     protected void onCancel() {

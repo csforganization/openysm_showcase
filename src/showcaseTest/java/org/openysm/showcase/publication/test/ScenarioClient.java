@@ -25,8 +25,12 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ConnectScreen;
+import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.input.MouseButtonInfo;
+import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.resources.Identifier;
 
@@ -37,6 +41,7 @@ public final class ScenarioClient implements ClientModInitializer {
     private static final String IMPORTED_MODEL = ClientModelCatalog.localKey(
             System.getProperty("showcase.test.model", MODEL_PATH + ".ysm"));
     private static final String SHARED_MODEL = ClientModelCatalog.localKey("showcase-shared");
+    private static final String SETTINGS_MODEL = ClientModelCatalog.localKey("settings-fixture");
     private static final List<String> STRESS_PUBLISHERS = List.of("Publisher", "LoadA", "LoadB", "LoadC");
     private static final List<UUID> STRESS_IDS = STRESS_PUBLISHERS.stream().map(UUIDUtil::createOfflinePlayerUUID).toList();
     private static final String TEXTURE = "surface";
@@ -50,6 +55,7 @@ public final class ScenarioClient implements ClientModInitializer {
     private long managerProbeId;
     private int forwardTicks;
     private boolean forwardConsumed;
+    private ServerData reconnectTarget;
 
     @Override
     public void onInitializeClient() {
@@ -66,12 +72,20 @@ public final class ScenarioClient implements ClientModInitializer {
             forwardConsumed |= client.player != null && client.player.input.keyPresses.forward();
             if (--forwardTicks == 0) client.options.keyUp.setDown(false);
         }
+        // The harness waits for the server to release the old slot before requesting a connection.
+        if (reconnectTarget != null && client.level == null && client.getConnection() == null
+                && Signals.has("settings-reconnect-" + role)) {
+            var server = reconnectTarget;
+            reconnectTarget = null;
+            ConnectScreen.startConnecting(new TitleScreen(), client, ServerAddress.parseString(server.ip), server, false, null);
+        }
         if (client.player == null || client.level == null || WireTap.policy == null) return;
         String action = Signals.read("action-" + role);
         if (!action.isEmpty() && !action.equals(lastAction)) {
             apply(action.split(" "));
             lastAction = action;
             Signals.write("applied-" + role, action);
+            if (client.player == null || client.level == null) return;
         }
         var publisher = ShowcaseClient.appearance(PUBLISHER);
         var remote = ShowcaseClient.remoteAssembly(PUBLISHER);
@@ -121,6 +135,9 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("importedModelReady=").append(imported != null && !imported.getAnimationBundle()
                         .getTextures().getKeys().isEmpty()).append('\n')
                 .append("clientMode=").append(ShowcaseClient.mode()).append('\n')
+                .append("settingsSource=").append(ClientModelManager.hasLocalShowcaseSource(SETTINGS_MODEL)).append('\n')
+                .append("settingsTexture=").append(selfCapability != null && selfCapability.isModelReady()
+                        && SETTINGS_MODEL.equals(selfCapability.getModelId()) ? selfCapability.getCurrentTextureName() : "").append('\n')
                 .append("clientStatus=").append(ShowcaseClient.status()).append('\n')
                 .append("selfVanilla=").append(ShowcaseClient.isLocalVanilla()).append('\n')
                 .append("clock=").append(client.level.getLevelData().getGameTime()).append('\n')
@@ -290,6 +307,15 @@ public final class ScenarioClient implements ClientModInitializer {
                         form, option, form.getLabels().getValueAt(option));
             }
             case "model-menu" -> Minecraft.getInstance().gui.setScreen(new PlayerModelScreen());
+            case "settings-disclaimer" -> HudFixture.acknowledgeDisclaimer(Minecraft.getInstance());
+            case "settings-edit" -> HudFixture.editSettings(Minecraft.getInstance(), input[1]);
+            case "settings-read" -> HudFixture.checkSettings(Minecraft.getInstance());
+            case "settings-select" -> ShowcaseClient.select(SETTINGS_MODEL, "");
+            case "settings-texture" -> ShowcaseClient.texture(SETTINGS_MODEL, input[1]);
+            case "settings-rejoin" -> {
+                reconnectTarget = Minecraft.getInstance().getCurrentServer();
+                if (reconnectTarget == null) throw new IllegalStateException("Missing fixture server address on rejoin");
+            }
             case "hud-edit" -> HudFixture.edit(Minecraft.getInstance(), input[1].equals("save"));
             case "hud-read" -> Signals.write("hud-" + role, ExtraPlayerRenderConfig.read().toString());
             case "pick-local", "pick-directory" -> {

@@ -1,8 +1,10 @@
 package org.openysm.showcase.config;
 
+import com.electronwill.nightconfig.core.io.WritingException;
 import net.neoforged.neoforge.common.ModConfigSpec;
 
 public class GeneralConfig {
+    private static ModConfigSpec clientSpec;
 
     public static ModConfigSpec.BooleanValue DISCLAIMER_SHOW;
 
@@ -79,7 +81,23 @@ public class GeneralConfig {
         defineGeneral(builder);
         ExtraPlayerRenderConfig.define(builder);
         LoadingStateConfig.define(builder);
-        return builder.build();
+        clientSpec = builder.build();
+        return clientSpec;
+    }
+
+    public static void save() {
+        clientSpec.save();
+    }
+
+    public static void acknowledgeDisclaimer() {
+        if (!DISCLAIMER_SHOW.get()) return;
+        DISCLAIMER_SHOW.set(false);
+        try {
+            save();
+        } catch (WritingException failure) {
+            DISCLAIMER_SHOW.set(true);
+            throw failure;
+        }
     }
 
     public static void defineGeneral(ModConfigSpec.Builder builder) {

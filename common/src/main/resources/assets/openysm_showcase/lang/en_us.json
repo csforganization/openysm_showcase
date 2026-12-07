@@ -108,6 +108,8 @@
   "gui.openysm_showcase.config.toggle.off": "Off",
   "gui.openysm_showcase.config.apply": "Apply",
   "gui.openysm_showcase.config.save": "Save",
+  "gui.openysm_showcase.config.save_failed": "Could not save OpenYSM settings",
+  "gui.openysm_showcase.config.save_retry": "Try again. See the game log for details.",
   "gui.openysm_showcase.config.done": "Done",
   "gui.openysm_showcase.config.cancel": "Cancel",
   "gui.openysm_showcase.config.undo": "Undo",
