@@ -7,6 +7,8 @@ import org.openysm.showcase.geckolib3.core.controller.controllers.PlayerAnimatio
 import org.openysm.showcase.geckolib3.core.controller.PredicateBasedController;
 import org.openysm.showcase.client.animation.molang.MolangEventDispatcher;
 import org.openysm.showcase.client.model.ModelAssembly;
+import org.openysm.showcase.client.event.PlayerSkinTextureManager;
+import net.minecraft.resources.Identifier;
 import org.openysm.showcase.internal.compat.oculus.OculusCompat;
 import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
 import org.openysm.showcase.geckolib3.core.molang.value.IValue;
@@ -19,6 +21,7 @@ import it.unimi.dsi.fastutil.floats.FloatArrayList;
 import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.entity.player.Player;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
@@ -57,6 +60,15 @@ public abstract class CustomPlayerEntity extends LivingAnimatable<Player> implem
         if (player instanceof LocalPlayer) {
             markModelInitialized();
         }
+    }
+
+    @Override
+    public @NotNull Identifier getTextureLocation() {
+        if (isModelReady()) {
+            Identifier skin = PlayerSkinTextureManager.resolve(getModelId(), entity);
+            if (skin != null) return skin;
+        }
+        return super.getTextureLocation();
     }
 
     @Override

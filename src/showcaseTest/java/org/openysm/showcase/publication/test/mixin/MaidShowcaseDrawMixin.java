@@ -43,7 +43,42 @@ abstract class MaidShowcaseDrawMixin {
         var model = attached.openysm_showcase$getAnimatable();
         if (model == null || model.getCurrentModel() == null) return;
         var animated = model.getCurrentModel();
-        var bones = animated.getGeoModel().bakedBones();
+        var mesh = animated.getGeoModel();
+        var bones = mesh.bakedBones();
+        // Inspect the pose actually sent to NativeModelRenderer, including the world support correction.
+        var transforms = new org.joml.Matrix4f[bones.size()];
+        var visible = new boolean[bones.size()];
+        float[] data = animated.getMatrixData();
+        float minimum = Float.POSITIVE_INFINITY, maximum = Float.NEGATIVE_INFINITY, headY = Float.NaN;
+        int finite = 0, invalid = 0;
+        for (int step = 0; step < bones.size(); step++) {
+            int index = mesh.boneAtEvaluationStep(step);
+            var bone = bones.get(index);
+            int parent = bone.parentIdx, p = index * 12;
+            transforms[index] = new org.joml.Matrix4f(parent < 0 ? poses.last().pose() : transforms[parent])
+                    .translate((bone.pivotX - data[p + 3]) / 16, (bone.pivotY + data[p + 4]) / 16, (bone.pivotZ + data[p + 5]) / 16)
+                    .rotateZYX(data[p + 2], data[p + 1], data[p])
+                    .scale(data[p + 6], data[p + 7], data[p + 8]);
+            var matrix = transforms[index];
+            visible[index] = (parent < 0 || visible[parent] && data[parent * 12 + 10] == 0)
+                    && data[p + 6] != 0 && data[p + 7] != 0 && data[p + 8] != 0;
+            if (bone.name.equalsIgnoreCase("head")) headY = matrix.m31() - showcase$entityY;
+            matrix.translate(-bone.pivotX / 16, -bone.pivotY / 16, -bone.pivotZ / 16);
+            if (!visible[index]) continue;
+            for (var cube : bone.cubes) for (var quad : cube.quads) {
+                for (int v = 0; v < quad.positions.length; v += 3) {
+                    float y = matrix.m01() * quad.positions[v] + matrix.m11() * quad.positions[v + 1]
+                            + matrix.m21() * quad.positions[v + 2] + matrix.m31() - showcase$entityY;
+                    if (Float.isFinite(y)) {
+                        minimum = Math.min(minimum, y);
+                        maximum = Math.max(maximum, y);
+                        finite++;
+                    } else invalid++;
+                }
+            }
+        }
+        MaidFixtureClient.observeBodyGeometry(nativeState.maid, poses.last().pose().m31() - showcase$entityY,
+                headY, finite, invalid, minimum, maximum);
         for (int i = 0; i < bones.size(); i++) {
             var bone = bones.get(i);
             float lift = animated.getMatrixData()[i * 12 + 4];

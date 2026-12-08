@@ -1,58 +1,39 @@
 package org.openysm.showcase.client.event;
 
-import org.openysm.showcase.OpenYsmShowcase;
-import org.openysm.showcase.event.api.SpecialPlayerRenderEvent;
-import org.openysm.showcase.model.BundledModels;
-import dev.architectury.event.EventResult;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.core.ClientAsset;
 import net.minecraft.resources.Identifier;
-import net.minecraft.world.entity.player.PlayerSkin;
 import net.minecraft.world.entity.player.Player;
-import org.openysm.showcase.internal.api.PlatformAPI;
+import net.minecraft.world.entity.player.PlayerModelType;
+import org.jetbrains.annotations.Nullable;
+import org.openysm.showcase.model.BundledModels;
 
-public class PlayerSkinTextureManager {
+/** Resolves the skin for the two bundled models with Minecraft's player UV layout. */
+public final class PlayerSkinTextureManager {
+    private static final Identifier STEVE_SKIN = Identifier.withDefaultNamespace("textures/entity/player/wide/steve.png");
+    private static final Identifier ALEX_SKIN = Identifier.withDefaultNamespace("textures/entity/player/slim/alex.png");
+    private static final String STEVE_MODEL = BundledModels.key("misc/2_steve");
 
-    private static final Identifier STEVE_SKIN = Identifier.parse("textures/entity/player/wide/steve.png");
+    private PlayerSkinTextureManager() {}
 
-    private static final Identifier ALEX_SKIN = Identifier.parse("textures/entity/player/slim/alex.png");
-
-    private static final String STEVE_TEXTURE_ID = BundledModels.key("misc/2_steve");
-
-    private PlayerSkinTextureManager() {
-    }
-
-    public static void register() {
-        if (PlatformAPI.isServer()) {
-            return;
+    public static @Nullable Identifier resolve(String model, Player player) {
+        if (!BundledModels.usesPlayerSkin(model) || !(player instanceof AbstractClientPlayer clientPlayer)) return null;
+        boolean steve = STEVE_MODEL.equals(model);
+        var skin = clientPlayer.getSkin();
+        var layout = steve ? PlayerModelType.WIDE : PlayerModelType.SLIM;
+        // getSkin is also the resolved skin source used by Minecraft and other skin providers.
+        // Its built-in fallback is selected from the player's UUID, independently of the chosen model.
+        if (skin != null && skin.model() == layout && skin.body() != null && !isDefaultBody(skin.body())) {
+            return skin.body().texturePath();
         }
-        SpecialPlayerRenderEvent.EVENT.register(PlayerSkinTextureManager::onRenderTexture);
+        return steve ? STEVE_SKIN : ALEX_SKIN;
     }
 
-    private static EventResult onRenderTexture(SpecialPlayerRenderEvent event) {
-        Identifier location;
-        if (!OpenYsmShowcase.isAvailable()) {
-            return EventResult.pass();
-        }
-        Player player = event.getPlayer();
-        if (isDefaultSkin(event.getModelId()) && (player instanceof AbstractClientPlayer abstractClientPlayer)) {
-            Minecraft minecraft = Minecraft.getInstance();
-            PlayerSkin skin = minecraft.getSkinManager().createLookup(abstractClientPlayer.getGameProfile(), false).get();
-            if (skin != null && skin.body() != null) {
-                location = skin.body().texturePath();
-            } else {
-                location = getSkinTexture(event.getModelId());
-            }
-            event.setTextureLocation(location);
-        }
-        return EventResult.pass();
-    }
-
-    private static boolean isDefaultSkin(String str) {
-        return BundledModels.usesPlayerSkin(str);
-    }
-
-    private static Identifier getSkinTexture(String str) {
-        return str.equals(STEVE_TEXTURE_ID) ? STEVE_SKIN : ALEX_SKIN;
+    private static boolean isDefaultBody(ClientAsset.Texture body) {
+        // Minecraft's default avatars are ResourceTextures under these two model-layout directories.
+        if (!(body instanceof ClientAsset.ResourceTexture resource)) return false;
+        Identifier id = resource.id();
+        return "minecraft".equals(id.getNamespace())
+                && (id.getPath().startsWith("entity/player/slim/") || id.getPath().startsWith("entity/player/wide/"));
     }
 }

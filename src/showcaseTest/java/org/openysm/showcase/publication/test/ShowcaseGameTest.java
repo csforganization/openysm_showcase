@@ -43,6 +43,9 @@ public final class ShowcaseGameTest {
             throw new IllegalStateException("Dedicated server loaded the OpenYSM rendering library");
         }
         server.setUsesAuthentication(false);
+        if (Boolean.getBoolean("showcase.test.wideMaidTracking")) {
+            server.getPlayerList().setViewDistance(7);
+        }
         server.getConnection().startTcpServerListener(InetAddress.getByName("127.0.0.1"),
                 Integer.getInteger("showcase.test.port"));
         Signals.write("server-ready", "127.0.0.1:" + Integer.getInteger("showcase.test.port"));
@@ -269,6 +272,11 @@ public final class ShowcaseGameTest {
                 arrow.setOwner(maid);
                 if (!level.addFreshEntity(arrow)) throw new IllegalStateException("Could not spawn maid-owned arrow");
                 Signals.write("maid-arrow-id", Integer.toString(arrow.getId()));
+            }
+            case "maid-warm-distance" -> {
+                // Keep this Tsumugi maid paired within its native tracking range while the camera faces away.
+                server.overworld().getChunk(0, -4);
+                command(server, "execute in minecraft:overworld run tp ViewerA 7.05 81.25 -60 180 0");
             }
             case "maid-viewer-away" -> command(server, "execute in minecraft:overworld run tp ViewerA 520.5 81.25 8.5 0 0");
             case "maid-viewer-return" -> command(server, "execute in minecraft:overworld run tp ViewerA 6.1 81.25 5.7 0 18");

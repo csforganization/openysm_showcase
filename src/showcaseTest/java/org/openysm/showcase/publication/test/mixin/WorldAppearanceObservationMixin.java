@@ -10,6 +10,7 @@ import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
 import org.openysm.showcase.geckolib3.core.AnimatableEntity;
 import org.openysm.showcase.geckolib3.geo.IGeoRenderer;
 import org.openysm.showcase.geckolib3.geo.animated.AnimatedGeoModel;
+import org.openysm.showcase.model.BundledModels;
 import org.openysm.showcase.publication.test.WireTap;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -27,8 +28,25 @@ interface WorldAppearanceObservationMixin {
                 && collector != null && !model.getGeoModel().bakedBones().isEmpty()
                 && model.getMatrixData().length >= model.getGeoModel().bakedBones().size() * 12L) {
             String action = player.isModelSwitching() ? player.getSelectedModelId() : "";
+            float width = Float.NaN;
+            if (BundledModels.usesPlayerSkin(player.getModelId())) {
+                for (var bone : model.getGeoModel().bakedBones()) {
+                    if (!bone.name.equals("RightForeArm")) continue;
+                    float min = Float.POSITIVE_INFINITY;
+                    float max = Float.NEGATIVE_INFINITY;
+                    for (var cube : bone.cubes) {
+                        for (var quad : cube.quads) {
+                            for (int i = 0; i < quad.positions.length; i += 3) {
+                                min = Math.min(min, quad.positions[i]);
+                                max = Math.max(max, quad.positions[i]);
+                            }
+                        }
+                    }
+                    width = (max - min) * 16;
+                }
+            }
             WireTap.observeWorldBody(player.getEntity(), player.getModelId(), player.getCurrentTextureName(), action,
-                    player.isModelReady() && texture.equals(player.getTextureLocation()));
+                    player.isModelReady() && texture.equals(player.getTextureLocation()), texture.toString(), width);
         }
     }
 }

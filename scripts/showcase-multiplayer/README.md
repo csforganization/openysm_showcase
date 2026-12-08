@@ -1,6 +1,6 @@
 # OpenYSM Showcase Fabric 26.2 multiplayer fixture
 
-Run from the repository root on Linux with JDK 25, Python 3.11+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.27+mc26.2.jar`. `--minimum-fabric` selects Loader 0.19.3, API 0.154.0+26.2, and GameTest 4.0.21+4a7fa0819e from the populated cache.
+Run from the repository root on Linux with JDK 25, Python 3.11+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.28+mc26.2.jar`. `--minimum-fabric` selects Loader 0.19.3, API 0.154.0+26.2, and GameTest 4.0.21+4a7fa0819e from the populated cache.
 
 ```sh
 # Verify dedicated Fabric GameTest, three real TCP clients, and fixture controls.
@@ -16,6 +16,11 @@ python3 -B scripts/showcase-multiplayer/run.py --appearance-handshake older-serv
 # Verify native maid controls, runtime state, and persistence with a late third client.
 python3 -B scripts/showcase-multiplayer/run.py --native \
   --maid-mod /absolute/path/touhoulittlemaid-fabric-1.0.24+mc26.2.jar
+
+# Replay the supplied source while standing, sitting, and returning from outside the camera.
+python3 -B scripts/showcase-multiplayer/run.py --native \
+  --maid-mod /absolute/path/touhoulittlemaid-fabric-1.0.24+mc26.2.jar \
+  --maid-model /absolute/path/model.ysm
 
 # Verify the persisted OP default appearance mode, explicit player choices and no implicit upload.
 python3 -B scripts/showcase-multiplayer/run.py --default-mode
@@ -45,7 +50,7 @@ python3 -B scripts/showcase-multiplayer/run.py --local-model /absolute/path/mode
 # Compare the packaged codecs on authorized local source files and cached bodies.
 python3 -B scripts/showcase-multiplayer/compatibility.py \
   --custom /absolute/path/custom --cache /absolute/path/cache \
-  --candidate build/libs/openysm-showcase-fabric-1.2.0-dev.27+mc26.2.jar \
+  --candidate build/libs/openysm-showcase-fabric-1.2.0-dev.28+mc26.2.jar \
   --output /absolute/path/anonymous-corpus.json
 
 # Exercise a generated body larger than the server's per-upload RAM staging threshold.
@@ -54,6 +59,9 @@ python3 -B scripts/showcase-multiplayer/run.py --staged-upload
 # Exercise the real picker, death/respawn, retained >4 MiB appearance and OP previews.
 python3 -B scripts/showcase-multiplayer/run.py --experience
 python3 -B scripts/showcase-multiplayer/run.py --experience --picker-refresh --native
+
+# Verify both bundled character meshes, skin layouts, and restoration after reconnect.
+python3 -B scripts/showcase-multiplayer/run.py --experience --bundled-models --native --minimum-fabric
 
 # Verify per-player LOOK cache replacement, sharing, and a client restart.
 python3 -B scripts/showcase-multiplayer/run.py --player-cache --native --wan

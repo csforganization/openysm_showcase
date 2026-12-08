@@ -13,15 +13,17 @@ import java.util.Locale;
 final class MaidSeatSupport {
     private static final int ANIMATION_STRIDE = 12;
 
-    private WeakReference<GeoModel> riderGeometry = new WeakReference<>(null);
+    private WeakReference<GeoModel> seatGeometry = new WeakReference<>(null);
     private final Matrix4f transform = new Matrix4f();
     private Matrix4f[] floorTransforms = new Matrix4f[0];
     private boolean[] floorVisible = new boolean[0];
+    private int floorBodyRoot = -1;
     private Contact first;
     private Contact second;
 
     float floorHeight(AnimatedGeoModel model) {
         GeoModel mesh = model.getGeoModel();
+        resolveGeometry(mesh);
         var bones = mesh.bakedBones();
         var poseBones = mesh.topLevelBones();
         var pose = model.getMatrixData();
@@ -35,9 +37,11 @@ final class MaidSeatSupport {
             var bone = bones.get(index);
             int parent = bone.parentIdx;
             int offset = index * ANIMATION_STRIDE;
+            // Independent trees can contain world-space effects. Only the identified body tree supports the seat.
+            boolean inBody = parent >= 0 ? floorVisible[parent] && pose[parent * ANIMATION_STRIDE + 10] == 0.0f
+                    : floorBodyRoot < 0 || index == floorBodyRoot;
             // Match mesh submission: zero scale hides this bone and slot 10 hides its descendants.
-            boolean visible = hasScale(pose, offset)
-                    && (parent < 0 || floorVisible[parent] && pose[parent * ANIMATION_STRIDE + 10] == 0.0f);
+            boolean visible = inBody && hasScale(pose, offset);
             floorVisible[index] = visible;
             if (!visible) continue;
 
@@ -61,33 +65,39 @@ final class MaidSeatSupport {
     }
 
     float riderHeight(AnimatedGeoModel model) {
-        GeoModel mesh = model.getGeoModel();
-        if (riderGeometry.get() != mesh) {
-            riderGeometry = new WeakReference<>(mesh);
-            resolveContacts(mesh.bakedBones());
-        }
+        resolveGeometry(model.getGeoModel());
         if (first == null) return Float.NaN;
         float height = height(model, first);
         return second == null ? height : (height + height(model, second)) * 0.5f;
     }
 
-    private void resolveContacts(List<GeoModel.BakedBone> bones) {
+    private void resolveGeometry(GeoModel mesh) {
+        if (seatGeometry.get() == mesh) return;
+        seatGeometry = new WeakReference<>(mesh);
+        List<GeoModel.BakedBone> bones = mesh.bakedBones();
         first = null;
         second = null;
-        int pelvis = -1, leftLeg = -1, rightLeg = -1;
+        int seat = -1, head = -1, pelvis = -1, leftLeg = -1, rightLeg = -1;
         for (int i = 0; i < bones.size(); i++) {
             String name = bones.get(i).name;
-            if (name.equals("SeatLocator")) {
-                first = contact(bones, i, false, null);
-                return;
-            }
+            if (seat < 0 && name.equals("SeatLocator")) seat = i;
             switch (name.toLowerCase(Locale.ROOT).replace("_", "").replace("-", "").replace(" ", "")) {
+                case "head" -> head = uniqueIndex(head, i);
                 case "hip", "hips", "pelvis" -> pelvis = uniqueIndex(pelvis, i);
                 case "leftleg", "legleft", "legl", "leftthigh", "thighleft", "thighl", "leftupperleg", "upperlegleft" ->
                         leftLeg = uniqueIndex(leftLeg, i);
                 case "rightleg", "legright", "legr", "rightthigh", "thighright", "thighr", "rightupperleg", "upperlegright" ->
                         rightLeg = uniqueIndex(rightLeg, i);
             }
+        }
+        floorBodyRoot = -1;
+        if (head >= 0 && leftLeg >= 0 && rightLeg >= 0) {
+            int root = rootOf(bones, head);
+            if (rootOf(bones, leftLeg) == root && rootOf(bones, rightLeg) == root) floorBodyRoot = root;
+        }
+        if (seat >= 0) {
+            first = contact(bones, seat, false, null);
+            return;
         }
         if (pelvis >= 0) {
             Bounds body = cubeAtPivot(bones.get(pelvis));
@@ -106,6 +116,13 @@ final class MaidSeatSupport {
             first = contact(bones, leftLeg, false, leftThigh);
             second = contact(bones, rightLeg, false, rightThigh);
         }
+    }
+
+    private static int rootOf(List<GeoModel.BakedBone> bones, int index) {
+        for (int parent = bones.get(index).parentIdx; parent >= 0; parent = bones.get(index).parentIdx) {
+            index = parent;
+        }
+        return index;
     }
 
     private static int uniqueIndex(int old, int index) {

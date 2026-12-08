@@ -28,7 +28,7 @@ GAMETEST = "4.0.23+4a7fa0819e"
 MINIMUM_FABRIC = ("0.19.3", "0.154.0+26.2", "4.0.21+4a7fa0819e")
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.27+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.28+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -156,7 +156,7 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=()):
     if mode == "model-motion":
         mixins["client"].append("AnimationObservationMixin")
     if mode == "experience":
-        mixins["client"].extend(("PackObservationMixin", "WorldAppearanceObservationMixin", "VanillaAppearanceObservationMixin"))
+        mixins["client"].extend(("PackObservationMixin", "WorldAppearanceObservationMixin", "VanillaAppearanceObservationMixin", "FixtureSkinMixin"))
     if mode in ("experience", "restart-policy"):
         mixins["client"].append("AdminPreviewObservationMixin")
     with zipfile.ZipFile(fixture, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -341,11 +341,13 @@ def main():
                       help="Seed a legacy upload policy and verify cap migration, restart and the saved-player roster.")
     mode.add_argument("--maid-mod", type=Path, metavar="PATH",
                       help="Verify real per-maid appearance with the Tsumugi 1.0.24+mc26.2 JAR.")
+    parser.add_argument("--maid-model", type=Path, metavar="YSM", help="With --maid-mod, replay sitting and standing using a supplied .ysm in an isolated client.")
     parser.add_argument("--maid-config-api", type=Path, metavar="PATH",
                         help="Tsumugi's Forge Config API Port JAR (defaults to the sole matching sibling JAR).")
     parser.add_argument("--action-source", type=Path, help="Use an exported MXC of the generated action fixture with --actions.")
     parser.add_argument("--player-cache", action="store_true", help="Verify per-player disk cache replacement in the main scenario.")
     parser.add_argument("--picker-refresh", action="store_true", help="Exercise rescanning the model picker with --experience.")
+    parser.add_argument("--bundled-models", action="store_true", help="With --experience, isolate the bundled Alex and Steve body rendering test.")
     parser.add_argument("--model-motion", action="store_true", help="Check observed animation state for an isolated imported model.")
     parser.add_argument("--motion-walk", type=int, metavar="ACTION_SLOT", help="Walk after playing the given zero-based imported-model action slot.")
     parser.add_argument("--model-id", help="Authored ID when the chosen archive contains wrapped or grouped models.")
@@ -358,10 +360,14 @@ def main():
     args = parser.parse_args()
     if args.appearance_handshake == "older-server" and not args.server_mod:
         parser.error("--appearance-handshake older-server requires --server-mod with an older protocol")
+    if args.maid_model and (not args.maid_mod or args.maid_model.suffix.lower() != ".ysm"):
+        parser.error("--maid-model requires --maid-mod and a .ysm file")
     if args.maid_config_api and not args.maid_mod:
         parser.error("--maid-config-api requires --maid-mod")
     if args.action_source and (not args.actions or args.action_source.suffix.lower() != ".mxc"):
         parser.error("--action-source requires --actions and an MXC file")
+    if args.bundled_models and not args.experience:
+        parser.error("--bundled-models requires --experience")
     if args.picker_refresh and not args.experience:
         parser.error("--picker-refresh requires --experience")
     if args.model_motion and not args.local_model:
@@ -417,6 +423,7 @@ def export_evidence(work, destination):
                    work / "signals/inspection-renderer-version.png", work / "signals/inspection-transfer-limits.png",
                    work / "signals-restarted/inspection-offline.png",
                    *sorted(work.glob("signals*/maid-*.png")),
+                   *sorted(work.glob("signals*/inspection-bundled-*.png")),
                    *sorted((work / "signals").glob("key-bindings-*"))):
         if source.is_file():
             shutil.copyfile(source, destination / source.name)
@@ -484,7 +491,8 @@ def run(args, work):
             setup_instance(directory, [old_mod, api, old_fixture])
         else:
             setup_instance(directory, [mod, api, fixture, *maid_mods])
-        (directory / "options.txt").write_text("renderDistance:3\nsimulationDistance:5\n"
+        view_distance = 6 if args.maid_model and role == "ViewerA" else 3
+        (directory / "options.txt").write_text(f"renderDistance:{view_distance}\nsimulationDistance:5\n"
                                                f"pauseOnLostFocus:false\nenableVsync:false\nmaxFps:{max_fps}\n"
                                                "soundCategory_master:0.0\n"
                                                + ("guiScale:1\n" if args.maid_mod or args.experience or restart_policy or args.default_mode or args.actions and role == "ViewerA" else ""))
@@ -516,6 +524,14 @@ def run(args, work):
                 custom = instance / "config/openysm_showcase/custom"
                 custom.mkdir(parents=True)
                 shutil.copyfile(source, custom / action_id)
+        elif args.maid_mod and args.maid_model:
+            source = args.maid_model.resolve(strict=True)
+            if not source.is_file(): raise RuntimeError("Expected a regular .ysm model file")
+            custom = client_dirs["Publisher"] / "config/openysm_showcase/custom"
+            custom.mkdir(parents=True)
+            supplied = custom / "reported-maid.ysm"
+            shutil.copyfile(source, supplied)
+            print(f"Reported maid source SHA-256: {hashlib.sha256(supplied.read_bytes()).hexdigest()}", flush=True)
         elif args.maid_mod:
             from scenario import make_maid_models
             make_maid_models(client_dirs["Publisher"], sound)
@@ -601,6 +617,7 @@ def run(args, work):
                 f"-Dshowcase.test.signals={signals}", f"-Dshowcase.test.port={port}",
                 f"-Dshowcase.test.roles={','.join(roles)}", f"-Dshowcase.test.actionModel={action_id}",
                 f"-Dshowcase.test.experience={str(args.experience).lower()}",
+                f"-Dshowcase.test.wideMaidTracking={str(bool(args.maid_model)).lower()}",
                  f"-Dshowcase.test.modelMotion={str(args.model_motion).lower()}"]
 
     with ExitStack() as stack:

@@ -129,13 +129,18 @@ public final class WireTap {
 
     record WorldObservation(Player entity, Player viewer, int instance, long submissions, String model, String texture,
                             String firstModel, int mismatches, boolean dying, boolean textureMatches,
-                            String action, String firstAction) {}
+                            String action, String firstAction, String submittedTexture, float forearmWidth) {}
 
     public static long worldBodySubmissions() {
         return world == null ? 0 : world.submissions();
     }
 
     public static void observeWorldBody(Player player, String model, String texture, String action, boolean textureMatches) {
+        observeWorldBody(player, model, texture, action, textureMatches, "", Float.NaN);
+    }
+
+    public static void observeWorldBody(Player player, String model, String texture, String action, boolean textureMatches,
+                                        String submittedTexture, float forearmWidth) {
         if (!isPublisher(player.getUUID())) return;
         observeCutover(player.getUUID(), textureMatches ? model + ":" + texture : model + ":invalid");
         Player viewer = Minecraft.getInstance().player;
@@ -146,7 +151,7 @@ public final class WireTap {
         int mismatches = (last == null ? 0 : last.mismatches()) + (wrong ? 1 : 0);
         world = new WorldObservation(player, viewer, last == null ? 1 : last.instance() + (replaced ? 1 : 0),
                 last == null ? 1 : last.submissions() + 1, model, texture, replaced ? model : last.firstModel(),
-                mismatches, player.isDeadOrDying(), textureMatches, action, replaced ? action : last.firstAction());
+                mismatches, player.isDeadOrDying(), textureMatches, action, replaced ? action : last.firstAction(), submittedTexture, forearmWidth);
     }
     record MotionObservation(String lastAction, String action, int graph, String main, float swing, float groundSpeed) {}
 
@@ -167,6 +172,12 @@ public final class WireTap {
 
     public static boolean isPublisher(UUID owner) {
         return PUBLISHER.equals(owner);
+    }
+
+    static volatile net.minecraft.world.entity.player.PlayerSkin fixtureSkin;
+
+    public static net.minecraft.world.entity.player.PlayerSkin fixtureSkin(UUID owner) {
+        return isPublisher(owner) ? fixtureSkin : null;
     }
 
     public static void observeAnimation(float entry, float exit, float running, float timeline, float nextUnit, float sync,

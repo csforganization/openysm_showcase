@@ -162,6 +162,70 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
 
     wait("Showcase policy on all peers", lambda: all(get(role, "ready") == "1" for role in (PUBLISHER, *VIEWERS)))
     server("stage")
+    if args.bundled_models:
+        server("experience-near bundled")
+        public_mode(PUBLISHER, "bundled")
+        client(PUBLISHER, "motion-camera bundled")
+        peers = (PUBLISHER, *VIEWERS)
+        measured = []
+        for path, expected_texture, width in (
+                ("1_alex", "minecraft:textures/entity/player/slim/alex.png", 3),
+                ("2_steve", "minecraft:textures/entity/player/wide/steve.png", 4)):
+            client(PUBLISHER, f"model-menu {path}")
+            client(PUBLISHER, f"misc-folder {path}")
+            client(PUBLISHER, f"misc-pick {path}")
+            client(PUBLISHER, f"menu-close {path}")
+            model_id = "//openysm-builtin/misc/" + path
+            def bound(role):
+                report = state(role)
+                return (report.get("publisherKind") == "DIRECTORY" and report.get("publisherModel") == model_id
+                        and report.get("worldDrawCurrent") == "true" and report.get("worldDrawModel") == model_id)
+            wait(f"all clients submit {path} in the world", lambda: all(map(bound, peers)))
+            for role in peers:
+                report = state(role)
+                actual = report.get("worldSubmittedTexture")
+                geometry = float(report.get("worldForearmWidth", "nan"))
+                note(f"{role}: {path}, submitted forearm={geometry:.4f}px, texture={actual}.")
+                measured.append((role, path, geometry, actual, width, expected_texture))
+                require(report.get("offers") == report.get("up") == report.get("pulls") == report.get("down") == "0",
+                        "A bundled model transferred a LOOK body")
+            if args.evidence_dir:
+                client("ViewerA", f"inspect-screenshot bundled-{path}")
+                wait(f"capture actual {path} from an observer", lambda: (signals / f"inspection-bundled-{path}.png").is_file())
+        require(all(abs(actual_width - width) < .01 and actual_texture == texture
+                    for _, _, actual_width, actual_texture, width, texture in measured),
+                "Bundled model body mismatch: " + str(measured))
+        for role in peers:
+            client(role, "bundled-skin wide")
+        wait("the selected Steve uses a compatible skin provider on every peer", lambda: all(
+             get(role, "worldSubmittedTexture") == "openysm_showcase:builtin/misc/2_steve/textures/tartaric_acid.png"
+             for role in peers))
+        client(PUBLISHER, "model-menu incompatible-skin")
+        client(PUBLISHER, "misc-folder incompatible-skin")
+        client(PUBLISHER, "misc-pick 1_alex")
+        client(PUBLISHER, "menu-close incompatible-skin")
+        wait("Alex retains its slim geometry and uses its default for a wide skin", lambda: all(
+             get(role, "worldDrawModel") == "//openysm-builtin/misc/1_alex"
+             and get(role, "worldSubmittedTexture") == "minecraft:textures/entity/player/slim/alex.png" for role in peers))
+        for role in peers:
+            client(role, "bundled-skin slim")
+        wait("the selected Alex uses a compatible skin provider on every peer", lambda: all(
+             get(role, "worldSubmittedTexture") == "openysm_showcase:builtin/misc/1_alex/textures/gsl.png" for role in peers))
+        note("Compatible slim and wide skin-provider results were used on the selected geometry. A wide skin selected with Alex used the matching slim default instead.")
+        for role in peers:
+            client(role, "bundled-skin default")
+        restart(PUBLISHER, suffix="-bundled-restart")
+        client(PUBLISHER, "motion-camera bundled-restart")
+        server("experience-near bundled-restart")
+        wait("the owner reconnects and renders the saved Alex selection on all peers", lambda: all(
+             get(role, "publisherKind") == "DIRECTORY" and get(role, "publisherModel") == "//openysm-builtin/misc/1_alex"
+             and get(role, "worldDrawCurrent") == "true" and get(role, "worldDrawModel") == "//openysm-builtin/misc/1_alex"
+             and get(role, "worldSubmittedTexture") == "minecraft:textures/entity/player/slim/alex.png"
+             for role in peers))
+        require(all(get(role, "offers") == get(role, "up") == get(role, "pulls") == get(role, "down") == "0" for role in peers),
+                "Bundled skin or reconnect used a body transfer")
+        note("A fresh owner JVM restored Alex on both peers without any LOOK packaging or transfer.")
+        return
     server("op")
     wait("ViewerB can manage saved looks", lambda: get("ViewerB", "operator") == "true")
 
@@ -356,6 +420,42 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
         return (report.get("worldDrawCurrent") == "true" and report.get("publisherEntityInView") == "true"
                 and report.get("worldDrawModel") == f"showcase:{digest}" and report.get("worldDrawTexture") == texture
                 and report.get("worldDrawTextureMatches") == "true")
+
+    # A warm body must stay leased to the same tracked entity while it is outside both cameras.
+    for role in VIEWERS:
+        client(role, f"expect-world-look {digest} {texture}")
+    wait("both viewers submit the current warm appearance", lambda: all(map(draws_public, VIEWERS)))
+    warm_before = {role: state(role) for role in VIEWERS}
+    server("away warm-appearance")
+    wait("both observers face away without leaving the tracked level", lambda: all(
+        abs(float(get(role, "viewerYaw") or 0)) >= 135 and get(role, "publisherKind") == "CUSTOM"
+        and get(role, "publisherEntityInView") == "true" for role in VIEWERS))
+    settle = {role: int(get(role, "clock")) + 5 for role in VIEWERS}
+    wait("camera turn settles", lambda: all(int(get(role, "clock")) >= settle[role] for role in VIEWERS))
+    away = {role: state(role) for role in VIEWERS}
+    wait("same tracked entity stays outside both cameras for 145 ticks", lambda: all(
+        int(get(role, "clock")) >= int(away[role]["clock"]) + 145 for role in VIEWERS))
+    offscreen = {role: state(role) for role in VIEWERS}
+    for role in VIEWERS:
+        require(offscreen[role]["worldDrawCount"] == away[role]["worldDrawCount"]
+                and offscreen[role]["publisherEntityInView"] == "true", f"{role} did not actually stop drawing the tracked publisher")
+        note(f"{role}: warm body after 145 offscreen ticks, assembly={offscreen[role]['publisherAssembly']}, bound={offscreen[role]['publisherBoundModel']}.")
+    server("experience-near warm-return")
+    wait("both viewers return and submit the warm appearance for 20 frames", lambda: all(
+        draws_public(role) and int(get(role, "worldDrawCount")) >= int(away[role]["worldDrawCount"]) + 20 for role in VIEWERS))
+    returned = {role: state(role) for role in VIEWERS}
+    failures = []
+    for role in VIEWERS:
+        before, hidden, after = warm_before[role], offscreen[role], returned[role]
+        same_body = before["publisherAssemblyIdentity"] == hidden["publisherAssemblyIdentity"] == after["publisherAssemblyIdentity"]
+        missed = int(after["worldDrawMismatches"]) - int(away[role]["worldDrawMismatches"])
+        note(f"{role}: warm return, same assembly={same_body}, mismatched frames={missed}, additional pulls={int(after['pulls'])-int(before['pulls'])}.")
+        if not (same_body and hidden["publisherAssembly"] == "true" and hidden["publisherBoundModel"] == f"showcase:{digest}"
+                and after["worldDrawInstance"] == before["worldDrawInstance"] and missed == 0
+                and after["pulls"] == before["pulls"] and after["down"] == before["down"]):
+            failures.append(role)
+    require(not failures, f"Warm appearance was detached, reassembled, or drew a fallback after camera return: {failures}")
+    note("Both tracked observers retained the same decoded player body across camera return without another pull or default frame.")
 
     def respawn(role, stage, check_death=None):
         old = int(get(role, "playerInstances"))
@@ -2327,6 +2427,82 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     wait("the owner's two maids are editable and the ordinary observer cannot edit either", lambda: all(
         get(owner, f"owned{i}") == get(owner, f"edit{i}") == "true"
         and get(observer, f"owned{i}") == get(observer, f"edit{i}") == "false" for i in (0, 1)))
+    if args.maid_model:
+        # Use the supplied archive through the actual owner model picker, then the ordinary public transfer path.
+        peers = (owner, observer)
+        server("maid-refocus reported-model")
+        open_maid(0, "reported-model-local")
+        mode("LOCAL", "reported-model-local")
+        card("reported-maid.ysm", "reported-model-local")
+        wait("the supplied .ysm is applied in Local", lambda: get(owner, "model0").endswith("reported-maid.ysm"))
+        close_maid(0, "reported-model-local")
+
+        def sample_body(roles, sitting, stage, expected):
+            before = {role: int(get(role, "draws0") or 0) for role in roles}
+            wait(stage, lambda: all(get(role, "draw0").startswith(expected[role])
+                                    and get(role, "sitting0") == str(sitting).lower()
+                                    and int(get(role, "draws0") or 0) >= before[role] + 12 for role in roles))
+            report = {role: {key: get(role, key + "0") for key in (
+                "draw", "clip", "rootOffset", "headWorldY", "finiteVertices", "invalidVertices", "bodyMinY", "bodyMaxY")} for role in roles}
+            note(f"Reported maid {stage}: {report}")
+            if args.evidence_dir:
+                screenshot(roles[-1], "reported-" + stage.replace(" ", "-"))
+            return report
+
+        private = {owner: "\x00local:reported-maid.ysm:"}
+        standing = sample_body((owner,), False, "local-standing", private)
+        server("maid-sit")
+        seated = sample_body((owner,), True, "local-sitting", private)
+        server("maid-stand")
+        sample_body((owner,), False, "local-standing-return", private)
+        # Check head and root positions in addition to successful render submission. The body can be submitted offscreen.
+        def reasonable(report, previous):
+            for role, pose in report.items():
+                require(int(pose["finiteVertices"]) > 0 and int(pose["invalidVertices"]) == 0, f"Invalid posed model body: {pose}")
+                old = previous[role]
+                head, old_head = float(pose["headWorldY"]), float(old["headWorldY"])
+                require(math.isfinite(head) and math.isfinite(old_head) and abs(head - old_head) < 4
+                        and abs(float(pose["rootOffset"])) < 4, f"Sitting displaced the supplied maid outside her body: {pose}")
+
+        reasonable(seated, standing)
+        open_maid(0, "reported-model-public")
+        mode("PUBLIC", "reported-model-public")
+        card("reported-maid.ysm", "reported-model-public")
+        client(owner, "confirm reported-model-public")
+        close_maid(0, "reported-model-public")
+        wait("both peers receive the supplied maid LOOK", lambda: all(get(role, "mode0") == "PUBLIC"
+             and len(get(role, "sha0")) == 64 and get(role, "draw0").startswith("showcase:") for role in peers))
+        digest = get(owner, "sha0")
+        public = {role: "showcase:" + digest + ":" for role in peers}
+        standing = sample_body(peers, False, "public-standing", public)
+        server("maid-sit")
+        seated = sample_body(peers, True, "public-sitting", public)
+        reasonable(seated, standing)
+        server("maid-stand")
+        sample_body(peers, False, "public-standing-return", public)
+        note("The supplied model stayed at the maid with finite submitted geometry through local and public sitting and standing.")
+        before = state(observer)
+        server("maid-warm-distance")
+        wait("observer is over 64 blocks away but the maid remains paired", lambda:
+             float(get(observer, "playerPos").strip("()").split(",")[2]) < -59
+             and get(observer, "tracked") == "true,true" and get(observer, "instance0") == before["instance0"])
+        wait("settle the distant observer camera", lambda: int(get(observer, "gameTime")) > int(before["gameTime"]) + 10)
+        away = state(observer)
+        wait("warm maid stays beyond 64 blocks for 145 ticks", lambda:
+             int(get(observer, "gameTime")) >= int(away["gameTime"]) + 145)
+        held = state(observer)
+        require(held["tracked"] == "true,true" and held["instance0"] == before["instance0"]
+                and held["draws0"] == away["draws0"] and held["readyAssembly0"] == before["readyAssembly0"] != "0",
+                f"Offscreen maid lost its ready model: before={before['readyAssembly0']}, after={held.get('readyAssembly0')}")
+        server("maid-refocus reported-warm-return")
+        wait("observer immediately resumes the supplied warm look", lambda: get(observer, "draw0").startswith(public[observer])
+             and int(get(observer, "draws0")) >= int(held["draws0"]) + 20)
+        returned = state(observer)
+        require(returned["nativeFrames0"] == before["nativeFrames0"] and returned["readyAssembly0"] == before["readyAssembly0"]
+                and returned["pulls"] == before["pulls"] and returned["down"] == before["down"],
+                "Offscreen maid reloaded or submitted its native body on return")
+        note("The supplied public maid kept the exact decoded body beyond 64 blocks while tracked, with 145 offscreen ticks, zero additional pulls and zero native frames on return.")
+        return
     client(owner, "player-preferences layout")
     original = {role: tuple(get(role, f"draw{i}") for i in (0, 1)) for role in (owner, observer)}
     require(get(owner, "uuid0") != get(owner, "uuid1"), "Fixture reported the same maid twice")
@@ -3115,3 +3291,39 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
                  all(get(role, "maidArrow") == f"{maid_uuids[0]}:vanilla" for role in (owner, observer)))
     if args.evidence_dir:
         screenshot(observer, "restored-bodies")
+
+    # Exercise a stale private texture after an ordinary model refresh.
+    open_maid(0, "local-texture-refresh")
+    mode("LOCAL", "local-texture-refresh")
+    card("maid-b", "local-texture-refresh")
+    wait("local texture editing is ready", lambda: get(owner, "model0").endswith("maid-b")
+         and get(owner, "textureButton") == "true")
+    textures("maid-b", get(owner, "texture0"), "local-texture-refresh")
+    choose_texture("accent", "local-texture-refresh")
+    close_maid(0, "local-texture-refresh")
+    wait("the selected private accent texture is actually drawn", lambda: get(owner, "draw0").endswith("maid-b:accent"))
+    previous = {role: model_work(role) for role in peers}
+    folder = work / owner / "config/openysm_showcase/custom/maid-b"
+    assert folder.resolve(strict=True) == folder
+    source = folder / "accent.png"
+    moved = work / "removed-fixture-accent.png"
+    assert source.resolve(strict=True) == source and not moved.exists() and moved.resolve() == moved
+    source.rename(moved)
+    replacement = folder / "recovered.png"
+    with replacement.open("xb") as out:
+        out.write(moved.read_bytes())
+    manifest = folder / "ysm.json"
+    data = json.loads(manifest.read_text())
+    data["files"]["player"]["texture"] = ["surface.png", "recovered.png"]
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    open_maid(0, "local-refresh-fallback")
+    client(owner, "refresh-models local-refresh-fallback")
+    wait("the refreshed private model still has an editable preview", lambda:
+         get(owner, "localRefresh") == "COMPLETE" and get(owner, "textureButton") == "true")
+    textures("maid-b", "surface", "removed-texture-fallback")
+    choose_texture("recovered", "local-refresh-recovery")
+    close_maid(0, "local-refresh-recovery")
+    wait("the recovered private texture is drawn", lambda: get(owner, "draw0").endswith("maid-b:recovered"))
+    require(stays_original(observer, 0) and stays_original(observer, 1)
+            and all(model_work(role) == previous[role] for role in peers), "Private refresh changed network state")
+    note("Removing the selected private maid texture and refreshing the catalog kept the model editable with its default texture. Selecting the replacement texture changed only this local maid, without LOOK traffic.")

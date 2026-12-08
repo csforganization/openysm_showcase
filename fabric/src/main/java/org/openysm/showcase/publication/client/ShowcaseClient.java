@@ -45,7 +45,6 @@ public final class ShowcaseClient {
     private static final int MAX_REFERENCES = 1024;
     private static final int INITIAL_VIEW_TICKS = 2;
     private static final int VIEW_GRACE = 40;
-    private static final int ASSEMBLY_GRACE = 100;
     private static final int SELECT_RETRY_TICKS = 30;
     private static final int SELECT_ATTEMPTS = 5;
     private static final int HELLO_FAST_ATTEMPTS = 4;
@@ -291,7 +290,7 @@ public final class ShowcaseClient {
         if (appearance == null || appearance.sha256().isEmpty()) return null;
         if (owner.equals(current.self) && current.ownSource != null) return null;
         Ref ref = current.references.get(owner);
-        if (!owner.equals(current.self) && (ref == null || ref.seen < 0 || ref.entity == null || ref.entity.isRemoved())) return null;
+        if (!owner.equals(current.self) && (!current.renderable(ref) || ref.seen < 0)) return null;
         return TRANSFERS.assembly(appearance);
     }
 
@@ -518,7 +517,7 @@ public final class ShowcaseClient {
             }
             if (wanted.owner().equals(self)) return matches(wanted, ShowcaseClient.appearance(self)) && ownSource == null;
             Ref ref = references.get(wanted.owner());
-            return ref != null && ref.entity != null && !ref.entity.isRemoved() && matches(wanted, ref.appearance);
+            return renderable(ref) && matches(wanted, ref.appearance);
         }
         @Override public boolean canStart(ShowcaseClientTransfers.Wanted wanted) {
             if (wanted.maid()) return maids != null && maids.canStart(wanted);
@@ -527,10 +526,19 @@ public final class ShowcaseClient {
             return canRequest(references.get(wanted.owner()));
         }
 
+        private @Nullable Player trackedPlayer(UUID id) {
+            return level != null && level.getEntity(id) instanceof Player player ? player : null;
+        }
+
+        private boolean renderable(@Nullable Ref ref) {
+            return ref != null && ref.entity != null && !ref.entity.isRemoved()
+                    && level != null && ref.entity.level() == level
+                    && trackedPlayer(ref.appearance.player()) == ref.entity && canSee(client, ref.entity);
+        }
+
         private boolean canRequest(Ref ref) {
             // A newly paired entity can render before Minecraft applies its newest metadata.
-            return ref.seen >= ref.received + INITIAL_VIEW_TICKS && clock - ref.seen <= VIEW_GRACE
-                    && canSee(client, ref.entity);
+            return renderable(ref) && ref.seen >= ref.received + INITIAL_VIEW_TICKS && clock - ref.seen <= VIEW_GRACE;
         }
         private static boolean matches(ShowcaseClientTransfers.Wanted wanted, Appearance look) {
             return look != null && wanted.revision() == look.revision() && wanted.hash().equals(look.sha256())
@@ -1033,7 +1041,7 @@ public final class ShowcaseClient {
             if (old != null && incoming.revision() <= old.appearance.revision()) return;
             if (old == null && references.size() >= MAX_REFERENCES) return;
             Ref ref = new Ref(incoming);
-            if (level != null) ref.entity = level.getPlayerByUUID(owner);
+            ref.entity = trackedPlayer(owner);
             if (old != null) {
                 if (ref.entity != null && ref.entity == old.entity && ShowcaseModels.replacement(incoming)) {
                     ref.seen = old.seen;
@@ -1297,12 +1305,14 @@ public final class ShowcaseClient {
             for (Iterator<Map.Entry<UUID, Ref>> it = references.entrySet().iterator(); it.hasNext();) {
                 var entry = it.next();
                 Ref ref = entry.getValue();
-                if (ref.entity == null) ref.entity = level.getPlayerByUUID(entry.getKey());
-                if (ref.entity == null ? clock - ref.received > VIEW_GRACE : ref.entity.isRemoved()) {
+                Player tracked = trackedPlayer(entry.getKey());
+                if (ref.entity == null) ref.entity = tracked;
+                if (ref.entity == null ? clock - ref.received > VIEW_GRACE : ref.entity != tracked || ref.entity.isRemoved()) {
                     detach(ref);
                     it.remove();
-                } else if (ShowcaseModels.applied(ref.entity) != null && clock - ref.seen > ASSEMBLY_GRACE) {
-                    detach(ref);
+                } else if (ref.entity != null && !canSee(client, ref.entity)) {
+                    if (ShowcaseModels.applied(ref.entity) != null) detach(ref);
+                    ref.seen = -1;
                 }
             }
             refreshWanted(true);
@@ -1319,28 +1329,32 @@ public final class ShowcaseClient {
                 if (maids != null) maids.want(wanted, displayingReplacement);
                 Appearance visibleSelf = ShowcaseClient.appearance(self);
                 if (visibleSelf != null && ownSource == null) want(visibleSelf, -2, true, 0);
-                if (visibleSelf != null && displayedOwnSource == null) keepDisplayed(client.player, visibleSelf, -2);
+                if (visibleSelf != null && displayedOwnSource == null) keepDisplayed(client.player, visibleSelf, -2, true);
                 var selected = inspection;
                 if (selected != null && selected.look() != null) want(selected.look(), -1, true, selected.id);
                 for (var entry : references.entrySet()) {
                     Ref ref = entry.getValue();
-                    if (ref.seen < 0 || ref.entity == null || ref.entity.isRemoved()) continue;
-                    long loadedAt = TRANSFERS.assemblyLoadedAt(ref.appearance);
+                    if (ref.seen < 0 || !renderable(ref)) continue;
+                    ref.distance = client.player.distanceToSqr(ref.entity);
                     boolean recentlySeen = canRequest(ref);
-                    boolean keepAssembly = loadedAt >= 0 && clock - Math.max(loadedAt, ref.seen) <= ASSEMBLY_GRACE;
-                    if (recentlySeen || keepAssembly) want(ref.appearance, ref.distance, recentlySeen, 0);
-                    if (ShowcaseModels.replacement(ref.appearance) && clock - ref.seen <= ASSEMBLY_GRACE
-                            && canSee(client, ref.entity)) keepDisplayed(ref.entity, ref.appearance, ref.distance);
+                    // Keep a decoded body while its observed entity remains paired and eligible.
+                    // Offscreen demand never starts a disk probe or a body pull.
+                    if (recentlySeen || TRANSFERS.assembly(ref.appearance) != null) {
+                        want(ref.appearance, ref.distance, recentlySeen, 0);
+                    }
+                    if (ShowcaseModels.replacement(ref.appearance)) {
+                        keepDisplayed(ref.entity, ref.appearance, ref.distance, recentlySeen);
+                    }
                 }
             }
             TRANSFERS.updatePulls(this, wanted, cacheConsumers, displayingReplacement, start);
         }
 
-        private void keepDisplayed(Player player, Appearance latest, double distance) {
+        private void keepDisplayed(Player player, Appearance latest, double distance, boolean protect) {
             var applied = ShowcaseModels.applied(player);
             if (applied == null || applied.sha256().isEmpty() || TRANSFERS.assembly(applied) == null) return;
-            if (!latest.sha256().equals(applied.sha256())) displayingReplacement.add(applied.sha256());
-            wanted.putIfAbsent(applied.sha256(), new ShowcaseClientTransfers.Wanted(applied.player(), applied.revision(),
+            if (protect && !latest.sha256().equals(applied.sha256())) displayingReplacement.add(applied.sha256());
+            ShowcaseClientTransfers.mergeDemand(wanted, new ShowcaseClientTransfers.Wanted(applied.player(), applied.revision(),
                     applied.sha256(), applied.packedBytes(), applied.unpackedBytes(), distance, false, 0));
         }
 
@@ -1352,8 +1366,7 @@ public final class ShowcaseClient {
                     || references.get(look.player()).appearance.revision() <= look.revision()) {
                 cacheConsumers.merge(next.owner(), next, (a, b) -> b.revision() >= a.revision() ? b : a);
             }
-            var old = wanted.get(next.hash());
-            if (old == null || next.canStart() && (!old.canStart() || distance < old.distance())) wanted.put(next.hash(), next);
+            ShowcaseClientTransfers.mergeDemand(wanted, next);
         }
     }
 }

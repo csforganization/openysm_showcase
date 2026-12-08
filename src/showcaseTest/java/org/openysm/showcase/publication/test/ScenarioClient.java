@@ -372,7 +372,9 @@ public final class ScenarioClient implements ClientModInitializer {
         }
         if (experience) {
             var draw = WireTap.world;
-            state.append("publisherEntityInView=").append(publisherInLevel != null && !publisherInLevel.isRemoved()).append('\n');
+            state.append("publisherEntityInView=").append(publisherInLevel != null && !publisherInLevel.isRemoved()).append('\n')
+                    .append("viewerYaw=").append(client.player.getYRot()).append('\n')
+                    .append("publisherAssemblyIdentity=").append(remote == null ? 0 : System.identityHashCode(remote)).append('\n');
             if (draw != null) {
                 state.append("worldDrawCurrent=").append(draw.entity() == publisherInLevel && draw.viewer() == client.player).append('\n')
                         .append("worldDrawInstance=").append(draw.instance()).append('\n')
@@ -382,6 +384,8 @@ public final class ScenarioClient implements ClientModInitializer {
                         .append("worldDrawFirstModel=").append(draw.firstModel()).append('\n')
                         .append("worldDrawMismatches=").append(draw.mismatches()).append('\n')
                         .append("worldDrawTextureMatches=").append(draw.textureMatches()).append('\n')
+                        .append("worldSubmittedTexture=").append(draw.submittedTexture()).append('\n')
+                        .append("worldForearmWidth=").append(draw.forearmWidth()).append('\n')
                         .append("worldDrawDying=").append(draw.dying()).append('\n')
                         .append("worldDrawAction=").append(draw.action()).append('\n')
                         .append("worldDrawFirstAction=").append(draw.firstAction()).append('\n');
@@ -809,8 +813,8 @@ public final class ScenarioClient implements ClientModInitializer {
             case "misc-folder" -> {
                 Screen screen = Minecraft.getInstance().gui.screen();
                 var folder = screen.children().stream().filter(PackIconButton.class::isInstance).map(PackIconButton.class::cast)
-                        .filter(button -> button.packPath().equals("misc/")).findFirst().orElseThrow();
-                click(screen, folder);
+                        .filter(button -> button.packPath().equals("misc/")).findFirst().orElse(null);
+                if (folder != null) click(screen, folder);
                 var ids = screen.children().stream().filter(ModelButton.class::isInstance).map(ModelButton.class::cast)
                         .map(ModelButton::targetModelId).toList();
                 var expected = org.openysm.showcase.model.BundledModels.PATHS.stream().map(ClientModelCatalog::builtinKey).toList();
@@ -818,9 +822,23 @@ public final class ScenarioClient implements ClientModInitializer {
                     throw new IllegalStateException("Duplicate or missing bundled model tiles: " + ids);
                 }
             }
+            case "bundled-skin" -> {
+                // Give the real player entity a synthetic skin-provider result using the bundled 64x64 textures.
+                if (input[1].equals("default")) WireTap.fixtureSkin = null;
+                else {
+                    boolean slim = input[1].equals("slim");
+                    var texture = net.minecraft.resources.Identifier.fromNamespaceAndPath("openysm_showcase",
+                            slim ? "builtin/misc/1_alex/textures/gsl.png" : "builtin/misc/2_steve/textures/tartaric_acid.png");
+                    var body = new net.minecraft.core.ClientAsset.ResourceTexture(
+                            net.minecraft.resources.Identifier.fromNamespaceAndPath("openysm_showcase", "fixture/player_skin"), texture);
+                    WireTap.fixtureSkin = net.minecraft.world.entity.player.PlayerSkin.insecure(body, null, null,
+                            slim ? net.minecraft.world.entity.player.PlayerModelType.SLIM : net.minecraft.world.entity.player.PlayerModelType.WIDE);
+                }
+            }
             case "misc-pick" -> {
                 Screen screen = Minecraft.getInstance().gui.screen();
-                var id = ClientModelCatalog.builtinKey("misc/3_default_boy");
+                String path = input.length == 1 ? "3_default_boy" : input[1];
+                var id = ClientModelCatalog.builtinKey("misc/" + path);
                 var button = screen.children().stream().filter(ModelButton.class::isInstance).map(ModelButton.class::cast)
                         .filter(model -> model.targetModelId().equals(id)).findFirst().orElseThrow();
                 click(screen, button);

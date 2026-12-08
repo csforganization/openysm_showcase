@@ -24,7 +24,6 @@ public final class YsmEventBootstrap {
             ClientPlayerJoinNotification.register();
             ClientPlayerCloneEvent.register();
             AnimationLockEvent.register();
-            PlayerSkinTextureManager.register();
             RendererManager.register();
             PlayerModelToggleKey.register();
             AnimationRouletteKey.register();

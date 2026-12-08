@@ -98,6 +98,14 @@ public final class MaidFixtureClient implements ClientModInitializer {
         PROBES.put(maid.getUUID(), probes);
         BEGGING.put(maid.getUUID(), begging);
     }
+    private record SubmittedBody(float rootOffset, float headY, int finiteVertices, int invalidVertices, float minY, float maxY) {}
+    private static final Map<UUID, SubmittedBody> BODY_GEOMETRY = new HashMap<>();
+
+    public static void observeBodyGeometry(EntityMaid maid, float rootOffset, float headY, int finiteVertices,
+                                           int invalidVertices, float minY, float maxY) {
+        BODY_GEOMETRY.put(maid.getUUID(), new SubmittedBody(rootOffset, headY, finiteVertices, invalidVertices, minY, maxY));
+    }
+
     private static final Map<UUID, Integer> NATIVE_FRAMES = new HashMap<>();
     private static final AtomicLong CONFIG_REQUESTS = new AtomicLong();
     public static void observeConfigRequest() { CONFIG_REQUESTS.incrementAndGet(); }
@@ -207,6 +215,7 @@ public final class MaidFixtureClient implements ClientModInitializer {
         state.append("policy=").append(policy.maidModels()).append('\n');
         state.append("gameTime=").append(level.getLevelData().getGameTime()).append('\n');
         state.append("persistActions=").append(policy.limits().persistActions()).append('\n');
+        state.append("localRefresh=").append(ClientModelManager.getLocalRefreshStatus()).append('\n');
         state.append("configRequests=").append(CONFIG_REQUESTS.get()).append('\n');
         state.append("operator=").append(policy.operator()).append('\n');
         state.append("protocolGeneration=").append(LookProtocol.VERSION).append('\n');
@@ -339,8 +348,19 @@ public final class MaidFixtureClient implements ClientModInitializer {
                 state.append("edit").append(i).append('=').append(ShowcaseMaidClient.canEdit(maid)).append('\n');
                 state.append("model").append(i).append('=').append(ShowcaseMaidClient.currentModel(maid)).append('\n');
                 state.append("texture").append(i).append('=').append(ShowcaseMaidClient.currentTexture(maid)).append('\n');
+                var resolved = ShowcaseMaidClient.peekLook(maid);
+                state.append("readyAssembly").append(i).append('=').append(resolved == null ? 0 : System.identityHashCode(resolved.assembly())).append('\n');
             }
             var draw = DRAWS.get(uuid);
+            var geometry = BODY_GEOMETRY.get(uuid);
+            if (geometry != null) {
+                state.append("rootOffset").append(i).append('=').append(geometry.rootOffset()).append('\n')
+                        .append("headWorldY").append(i).append('=').append(geometry.headY()).append('\n')
+                        .append("finiteVertices").append(i).append('=').append(geometry.finiteVertices()).append('\n')
+                        .append("invalidVertices").append(i).append('=').append(geometry.invalidVertices()).append('\n')
+                        .append("bodyMinY").append(i).append('=').append(geometry.minY()).append('\n')
+                        .append("bodyMaxY").append(i).append('=').append(geometry.maxY()).append('\n');
+            }
             if (draw != null) {
                 for (var probe : PROBES.getOrDefault(uuid, Map.of()).entrySet()) {
                     state.append(probe.getKey()).append(i).append('=').append(probe.getValue()).append('\n');
@@ -478,6 +498,10 @@ public final class MaidFixtureClient implements ClientModInitializer {
                 check(screen instanceof ModernPlayerTextureScreen, "Expected the current model's texture grid before Back");
                 click(screen, requiredWidget(screen, DONE));
                 check(client.gui.screen() instanceof MaidModelScreen, "Texture Back did not return to the picker");
+            }
+            case "refresh-models" -> {
+                check(screen instanceof MaidModelScreen, "Expected the maid picker before refreshing models");
+                click(screen, requiredWidget(screen, "gui.openysm_showcase.refresh_models"));
             }
             case "mode" -> {
                 check(screen instanceof MaidModelScreen, "Expected mode controls on the real maid picker");

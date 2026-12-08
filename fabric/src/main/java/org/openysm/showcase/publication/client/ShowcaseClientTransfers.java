@@ -63,6 +63,13 @@ final class ShowcaseClientTransfers {
             this(owner, revision, hash, packed, unpacked, distance, canStart, inspectionId, false);
         }
     }
+    static void mergeDemand(Map<String, Wanted> wanted, Wanted next) {
+        wanted.merge(next.hash(), next, (old, candidate) -> {
+            if (candidate.canStart() != old.canStart()) return candidate.canStart() ? candidate : old;
+            return candidate.distance() < old.distance() ? candidate : old;
+        });
+    }
+
     private record UploadOrder(Connection connection, long intent, String model, String label, String texture,
                                String expectedSourceHash, boolean acknowledged) {}
     private static final class Loaded {
@@ -415,11 +422,6 @@ final class ShowcaseClientTransfers {
                 && loaded.wanted.unpacked() == unpacked ? loaded.assembly : null;
     }
 
-    long assemblyLoadedAt(Appearance appearance) {
-        Loaded loaded = assemblies.get(appearance.sha256());
-        return loaded != null && assembly(appearance) != null ? loaded.tick : -1;
-    }
-
     void updatePulls(Connection connection, Map<String, Wanted> wanted, Map<UUID, Wanted> consumers,
                      Set<String> displayingReplacement, boolean start) {
         long now = connection.tickNow();
@@ -482,10 +484,10 @@ final class ShowcaseClientTransfers {
             }
             Wanted item = wanted.get(entry.getKey());
             if (item == null) continue;
-            // Warm offscreen maid bodies yield first. Within each class, prefer nearer demand.
-            boolean offscreen = item.maid() && !item.canStart();
+            // Reclaim warm offscreen bodies first when a visible model needs a slot.
+            boolean offscreen = !item.canStart();
             if (!offscreen && item.distance() <= next.distance()) continue;
-            boolean victimOffscreen = victimDemand != null && victimDemand.maid() && !victimDemand.canStart();
+            boolean victimOffscreen = victimDemand != null && !victimDemand.canStart();
             if (victimDemand == null || (offscreen == victimOffscreen ? item.distance() > victimDemand.distance() : offscreen)) {
                 victim = entry.getKey();
                 victimDemand = item;

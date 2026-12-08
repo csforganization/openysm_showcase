@@ -34,7 +34,6 @@ import static org.openysm.showcase.publication.LookProtocol.*;
 public final class ShowcaseMaidClient {
     private static final int MAX_REFERENCES = 1024;
     private static final long VIEW_GRACE = 40;
-    private static final double WARM_RANGE_SQUARED = 64 * 64;
     private static final long REQUEST_TIMEOUT = 1400;
     private static final double ACTION_MOVE_SQUARED = 0.1 * 0.1;
 
@@ -656,7 +655,15 @@ public final class ShowcaseMaidClient {
                 ref.entity = tracked;
                 return tracked == null && now - ref.received > VIEW_GRACE;
             }
-            if (ref.entity == tracked) return false;
+            if (ref.entity == tracked) {
+                if (!visible(ref)) {
+                    ref.seen = -1;
+                    ref.shown = null;
+                    ref.shownPlayback = Playback.EMPTY;
+                    detach(ref.entity);
+                }
+                return false;
+            }
             detach(ref.entity);
             return true;
         });
@@ -681,7 +688,7 @@ public final class ShowcaseMaidClient {
         if (client.level != maid.level() || client.player == null || maid.isRemoved()
                 || client.level.getEntity(maid.getId()) != maid) return null;
         Ref ref = ref(maid);
-        if (ref != null && hasBody(ref.look) && receiving()) {
+        if (ref != null && hasBody(ref.look) && receiving() && !maid.isInvisibleTo(client.player)) {
             ref.entity = maid;
             ref.seen = connection.tickNow();
         }
@@ -689,6 +696,7 @@ public final class ShowcaseMaidClient {
     }
 
     private @Nullable RenderLook visibleLook(TamableAnimal maid, @Nullable Ref ref, boolean requestDirectory) {
+        if (client.player == null || maid.isInvisibleTo(client.player)) return null;
         var ready = resolveWorld(maid, ref == null ? null : ref.look, requestDirectory);
         if (ready != null || ref == null || ref.shown == null || !hasBody(ref.look)
                 || ref.shown.revision() == ref.look.revision()) return ready;
@@ -733,7 +741,11 @@ public final class ShowcaseMaidClient {
         } else {
             assembly = ClientModelManager.peekLoadedModel(choice.model());
         }
-        return assembly == null ? null : renderLook(choice.model(), choice.texture(), assembly, revision);
+        if (assembly == null) return null;
+        String selected = choice.texture();
+        // Like a player's local choice, the maid remains usable after an imported texture is removed.
+        if (mode(id, look) == Mode.LOCAL && !assembly.getAnimationBundle().getTextures().containsKey(selected)) selected = "";
+        return renderLook(choice.model(), selected, assembly, revision);
     }
 
     private static @Nullable RenderLook renderLook(String model, String selected, ModelAssembly assembly, long revision) {
@@ -992,7 +1004,7 @@ public final class ShowcaseMaidClient {
 
     boolean valid(ShowcaseClientTransfers.Wanted wanted) {
         Ref ref = publicRevision(wanted.owner(), wanted.revision());
-        return ref != null && ref.entity != null && ref.entity == tracked(ref.look)
+        return visible(ref)
                 && ref.look.sha256().equals(wanted.hash()) && ref.look.packedBytes() == wanted.packed()
                 && ref.look.unpackedBytes() == wanted.unpacked();
     }
@@ -1000,7 +1012,12 @@ public final class ShowcaseMaidClient {
     boolean canStart(ShowcaseClientTransfers.Wanted wanted) {
         if (!valid(wanted) || client.player == null) return false;
         Ref ref = looks.get(wanted.owner());
-        return !ref.entity.isInvisibleTo(client.player) && (recentlySeen(ref) || hasOpenPreview(ref));
+        return recentlySeen(ref) || hasOpenPreview(ref);
+    }
+
+    private boolean visible(@Nullable Ref ref) {
+        return ref != null && client.player != null && ref.entity != null && ref.entity == tracked(ref.look)
+                && !ref.entity.isInvisibleTo(client.player);
     }
 
     private boolean recentlySeen(Ref ref) {
@@ -1024,26 +1041,23 @@ public final class ShowcaseMaidClient {
         for (Ref ref : looks.values()) {
             MaidAppearance look = ref.look;
             TamableAnimal maid = ref.entity;
-            if (!hasBody(look) || maid == null || maid != tracked(look) || maid.isInvisibleTo(player)) continue;
+            if (!hasBody(look) || !visible(ref)) continue;
             double distance = player.distanceToSqr(maid);
+            boolean visibleDemand = recentlySeen(ref) || hasOpenPreview(ref);
             MaidAppearance shown = ref.shown;
             if (shown != null && shown.revision() != look.revision() && !shown.sha256().isEmpty()
-                    && distance <= WARM_RANGE_SQUARED && transfers.assembly(shown.sha256(), shown.packedBytes(), shown.unpackedBytes()) != null) {
-                if (!look.sha256().equals(shown.sha256())) displayingReplacement.add(shown.sha256());
-                wanted.putIfAbsent(shown.sha256(), new ShowcaseClientTransfers.Wanted(shown.maid(), shown.revision(),
+                    && transfers.assembly(shown.sha256(), shown.packedBytes(), shown.unpackedBytes()) != null) {
+                if (visibleDemand && !look.sha256().equals(shown.sha256())) displayingReplacement.add(shown.sha256());
+                ShowcaseClientTransfers.mergeDemand(wanted, new ShowcaseClientTransfers.Wanted(shown.maid(), shown.revision(),
                         shown.sha256(), shown.packedBytes(), shown.unpackedBytes(), distance, false, 0, true));
             }
             if (look.sha256().isEmpty()) continue;
-            boolean visible = recentlySeen(ref) || hasOpenPreview(ref);
-            // An offscreen maid can keep its exact loaded body nearby without starting a pull.
-            if (!visible && (ref.seen < 0 || distance > WARM_RANGE_SQUARED
+            // Like players, already observed maids retain decoded bodies until depairing or cache pressure.
+            if (!visibleDemand && (ref.seen < 0
                     || transfers.assembly(look.sha256(), look.packedBytes(), look.unpackedBytes()) == null)) continue;
             var next = new ShowcaseClientTransfers.Wanted(look.maid(), look.revision(), look.sha256(), look.packedBytes(),
-                    look.unpackedBytes(), distance, visible, 0, true);
-            wanted.merge(next.hash(), next, (old, candidate) -> {
-                if (candidate.canStart() != old.canStart()) return candidate.canStart() ? candidate : old;
-                return candidate.distance() < old.distance() ? candidate : old;
-            });
+                    look.unpackedBytes(), distance, visibleDemand, 0, true);
+            ShowcaseClientTransfers.mergeDemand(wanted, next);
         }
         // The open editor may retain an already loaded preview after tracking ends. It cannot start a pull.
         Screen screen = client.gui.screen();
