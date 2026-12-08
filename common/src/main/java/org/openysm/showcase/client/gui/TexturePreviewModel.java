@@ -11,11 +11,17 @@ public final class TexturePreviewModel {
     private final String modelId;
     private final ModelAssembly assembly;
     private final @Nullable PlayerCapability runtimeOwner;
+    private final boolean detached;
 
     public TexturePreviewModel(String modelId, ModelAssembly assembly) {
+        this(modelId, assembly, false);
+    }
+
+    public TexturePreviewModel(String modelId, ModelAssembly assembly, boolean detached) {
         this.modelId = modelId;
         this.assembly = assembly;
-        var player = Minecraft.getInstance().player;
+        this.detached = detached;
+        var player = detached ? null : Minecraft.getInstance().player;
         runtimeOwner = player == null ? null : PlayerCapability.get(player).filter(this::matchesRuntime).orElse(null);
     }
 
@@ -24,7 +30,7 @@ public final class TexturePreviewModel {
     }
 
     public void bind(PlayerPreviewEntity preview, String texture) {
-        if (runtimeOwner == null) {
+        if (!detached && runtimeOwner == null) {
             preview.initModelWithTexture(modelId, texture);
         } else {
             preview.initTransientWithTexture(modelId, assembly, texture);

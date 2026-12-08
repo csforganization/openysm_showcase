@@ -2,62 +2,47 @@ package org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.ConfirmScreen;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
-import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.input.InputWithModifiers;
 import net.minecraft.locale.Language;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.Util;
 import net.minecraft.world.entity.TamableAnimal;
+import org.jetbrains.annotations.Nullable;
 import org.openysm.showcase.client.ClientModelCatalog;
 import org.openysm.showcase.client.ClientModelManager;
+import org.openysm.showcase.client.entity.PlayerPreviewEntity;
+import org.openysm.showcase.client.gui.PlayerModelScreen;
+import org.openysm.showcase.client.gui.button.ModIconButton;
+import org.openysm.showcase.client.gui.button.ModelButton;
 import org.openysm.showcase.client.model.ModelAssembly;
-import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.MaidIntegration;
+import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
+import org.openysm.showcase.internal.gui.ModernPlayerTextureScreen;
 import org.openysm.showcase.model.BundledModels;
 import org.openysm.showcase.publication.client.ShowcaseMaidClient;
 
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Objects;
-import java.util.UUID;
-
-/** Edits one live maid. The native container is reopened through its packet. */
-public final class MaidModelScreen extends Screen {
+/** The native picker and texture preview applied to one session-bound maid. */
+public final class MaidModelScreen extends PlayerModelScreen {
     private static final String PREFIX = "gui.openysm_showcase.showcase.";
-    private static final int ROW_STEP = 21;
-    private final ClientLevel level;
-    private final int entityId;
-    private final UUID maidId;
-    private final List<Button> modelRows = new ArrayList<>();
-    private final List<Button> textureRows = new ArrayList<>();
-    private Map<String, ModelAssembly> catalog = Map.of();
-    private List<String> models = List.of();
-    private List<String> textures = List.of();
-    private String search = "";
-    private String model;
-    private String texture;
-    private int modelPage;
-    private int texturePage;
-    private Component selectionStatus;
-    private ShowcaseMaidAnimatable draft;
+    private static final long MODEL_WAIT_MILLIS = 30_000;
+    private static final long DIRECTORY_RETRY_MILLIS = 500;
+    private final @Nullable ShowcaseMaidClient.Target target;
+    private final PlayerPreviewEntity currentPreview = new PlayerPreviewEntity();
+    private Button restore;
+    private ModIconButton favorite;
+    private @Nullable String waitingModel;
+    private long modelWaitUntil;
+    private long nextDirectoryAttempt;
+    private @Nullable Component restoreTooltip;
+    private @Nullable Component notice;
     private long request;
-    private int x, y, panelWidth, columnWidth, textureX, previewX, rows, pagingY, statusY;
-    private Button modelPrev, modelNext, texturePrev, textureNext, apply, share, restore;
 
     public MaidModelScreen(TamableAnimal maid) {
-        super(text("title"));
-        this.level = (ClientLevel) maid.level();
-        this.entityId = maid.getId();
-        this.maidId = maid.getUUID();
-        this.model = ShowcaseMaidClient.currentModel(maid);
-        this.texture = ShowcaseMaidClient.currentTexture(maid);
-        if (model != null && !model.isEmpty()) requestModel(model);
+        super(text("title"), false);
+        this.target = ShowcaseMaidClient.bind(maid);
     }
 
     static Component text(String key, Object... args) {
@@ -65,295 +50,325 @@ public final class MaidModelScreen extends Screen {
     }
 
     @Override
-    protected void init() {
-        panelWidth = Math.min(500, Math.max(1, width - 12));
-        x = (width - panelWidth) / 2;
-        rows = Math.clamp((height - 120) / ROW_STEP, 1, 7);
-        y = Math.max(2, (height - (116 + ROW_STEP * rows)) / 2);
-        int previewWidth = panelWidth >= 340 ? Math.min(112, panelWidth / 4) : 0;
-        columnWidth = (panelWidth - 8 - previewWidth - (previewWidth > 0 ? 8 : 0)) / 2;
-        textureX = x + columnWidth + 8;
-        previewX = previewWidth == 0 ? x + panelWidth : textureX + columnWidth + 8;
-        pagingY = y + 58 + rows * ROW_STEP;
-        statusY = pagingY + 21;
+    public void init() {
+        super.init();
+        int buttonWidth = previewWidth - 10;
+        favorite = addRenderableWidget(new ModIconButton(guiLeft + 5, guiTop + 27, this::currentModel));
+        favorite.setTooltip(Tooltip.create(text("favorite")));
+        updateFavorite();
+        restoreTooltip = null;
+        restore = addRenderableWidget(button(restoreLabel(), guiLeft + 5, pageY - 21, buttonWidth, this::restoreOriginal));
+        addRenderableWidget(button(CommonComponents.GUI_BACK, guiLeft + 5, pageY - 1, buttonWidth, this::onClose));
+        updateRestore(restore);
+    }
 
-        var searchBox = new EditBox(font, x, y + 27, columnWidth, 17, text("search"));
-        searchBox.setMaxLength(128);
-        searchBox.setHint(text("search"));
-        searchBox.setValue(search);
-        searchBox.setResponder(value -> {
-            search = value;
-            modelPage = 0;
-            filterModels();
-            updateControls();
-        });
-        addRenderableWidget(searchBox);
+    @Override
+    public ModelButton createModelButton(int x, int y, boolean locked, PlayerPreviewEntity preview,
+                                         ModelAssembly assembly, String modelId) {
+        return new ModelButton(x, y, locked, preview, assembly, modelId) {
+            @Override
+            public void onPress(InputWithModifiers input) {
+                if (!locked && activeTarget()) openDraft(modelId);
+            }
+        };
+    }
 
-        modelRows.clear();
-        textureRows.clear();
-        for (int row = 0; row < rows; row++) {
-            int index = row;
-            int rowY = y + 57 + row * ROW_STEP;
-            modelRows.add(button(Component.empty(), x, rowY, columnWidth, () -> selectModel(index)));
-            textureRows.add(button(Component.empty(), textureX, rowY, columnWidth, () -> selectTexture(index)));
+    private void openDraft(String modelId) {
+        notice = null;
+        waitingModel = modelId;
+        modelWaitUntil = Util.getMillis() + MODEL_WAIT_MILLIS;
+        nextDirectoryAttempt = 0;
+        openDraftWhenReady();
+    }
+
+    private void openDraftWhenReady() {
+        String modelId = waitingModel;
+        if (modelId == null) return;
+        long now = Util.getMillis();
+        if (!activeTarget() || now >= modelWaitUntil || !ClientModelManager.getModelAssemblyMap().containsKey(modelId)) {
+            waitingModel = null;
+            notice = text("model_missing");
+            return;
         }
-        modelPrev = button(Component.literal("‹"), x, pagingY, 19, () -> movePage(false, -1));
-        modelNext = button(Component.literal("›"), x + columnWidth - 19, pagingY, 19, () -> movePage(false, 1));
-        texturePrev = button(Component.literal("‹"), textureX, pagingY, 19, () -> movePage(true, -1));
-        textureNext = button(Component.literal("›"), textureX + columnWidth - 19, pagingY, 19, () -> movePage(true, 1));
-        modelPrev.setTooltip(Tooltip.create(text("previous")));
-        texturePrev.setTooltip(Tooltip.create(text("previous")));
-        modelNext.setTooltip(Tooltip.create(text("next")));
-        textureNext.setTooltip(Tooltip.create(text("next")));
-
-        int footer = Math.min(height - 20, statusY + 17);
-        int actionWidth = (panelWidth - 9) / 4;
-        apply = button(text("apply"), x, footer, actionWidth, this::applyLocal);
-        share = button(text("share"), x + actionWidth + 3, footer, actionWidth, this::confirmShare);
-        restore = button(text("restore"), x + (actionWidth + 3) * 2, footer, actionWidth, this::restoreOriginal);
-        button(CommonComponents.GUI_BACK, x + (actionWidth + 3) * 3, footer, actionWidth, this::onClose);
-        updateControls();
-    }
-
-    private Button button(Component label, int left, int top, int width, Runnable action) {
-        return addRenderableWidget(Button.builder(label, ignored -> action.run()).bounds(left, top, width, 18).build());
-    }
-
-    private TamableAnimal liveMaid() {
-        if (minecraft.player == null || minecraft.player.level() != level || minecraft.level != level
-                || !(level.getEntity(entityId) instanceof TamableAnimal maid) || !maid.getUUID().equals(maidId)
-                || !MaidIntegration.isMaid(maid) || !maid.isAlive() || maid.isRemoved()
-                || minecraft.player.distanceToSqr(maid) >= 25.0) return null;
-        return maid;
+        if (now >= nextDirectoryAttempt && ClientModelManager.isDirectoryModelDeferred(modelId)) {
+            ClientModelManager.requestDirectoryModel(modelId);
+            nextDirectoryAttempt = now + DIRECTORY_RETRY_MILLIS;
+        }
+        var model = ClientModelManager.getModelContext(modelId).orElse(null);
+        if (model != null) {
+            waitingModel = null;
+            if (model.getAnimationBundle().getTextures().isEmpty()) notice = text("model_missing");
+            else minecraft.gui.setScreen(new MaidTextureScreen(modelId, model));
+        }
     }
 
     @Override
     public void tick() {
-        updateControls();
+        super.tick();
+        updateRestore(restore);
+        updateFavorite();
+        openDraftWhenReady();
     }
 
-    private void filterModels() {
-        String query = search.strip().toLowerCase(Locale.ROOT);
-        models = catalog.keySet().stream()
-                .filter(id -> ClientModelCatalog.displayPath(id).toLowerCase(Locale.ROOT).contains(query))
-                .sorted(Comparator.comparing(ClientModelCatalog::displayPath, String.CASE_INSENSITIVE_ORDER)
-                        .thenComparing(Comparator.naturalOrder()))
-                .toList();
+    @Override
+    public void removed() {
+        waitingModel = null;
+        currentPreview.resetModel();
+        super.removed();
     }
 
-    private void updateControls() {
-        var nextCatalog = ClientModelManager.getModelAssemblyMap();
-        if (catalog != nextCatalog) {
-            catalog = nextCatalog;
-            filterModels();
+    @Override
+    public void onClose() {
+        var nearby = activeTarget() ? target.nearby() : null;
+        super.onClose();
+        if (nearby != null) MaidPanel.reopen(nearby);
+    }
+
+    @Override
+    public void renderModelPreview(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+        int center = guiLeft + previewWidth / 2;
+        centered(g, text("target", target == null ? "?" : target.name()), center, guiTop + 8, previewWidth - 8);
+        String current = currentModel();
+        var living = activeTarget() ? target.living() : null;
+        Component label = current.isEmpty() ? text(living == null ? "look_unavailable" : "original")
+                : Component.literal(ClientModelCatalog.displayPath(current));
+        int modelTextY = pageY - 34;
+        centered(g, text("current", label), center, modelTextY, previewWidth - 8);
+        var look = activeTarget() ? target.currentLook() : null;
+        if (look != null) {
+            currentPreview.initTransientWithTexture(look.model(), look.assembly(), look.texture());
+            currentPreview.getAnimationStateMachine().setCurrentAnimation("idle");
+            ModelPreviewRenderer.submitLivingEntityPreview(g, guiLeft + 2, guiTop + 48,
+                    guiLeft + previewWidth - 2, modelTextY, Math.min(48, (modelTextY - guiTop - 48) / 2),
+                    partialTick, currentPreview, false, true);
+        } else {
+            currentPreview.resetModel();
+            if (living != null && current.isEmpty()) {
+                InventoryScreen.extractEntityInInventoryFollowsMouse(g, guiLeft + 2, guiTop + 48,
+                        guiLeft + previewWidth - 2, modelTextY, Math.min(48, (modelTextY - guiTop - 48) / 2),
+                        0.0625f, mouseX, mouseY, living);
+            }
         }
-        var assembly = model == null || model.isEmpty() ? null : ClientModelManager.getModelContext(model).orElse(null);
-        textures = assembly == null ? List.of() : assembly.getAnimationBundle().getTextures().getKeys().stream().toList();
-        if (!textures.isEmpty() && !hasSelectedTexture()) {
-            String preferred = assembly.getModelData().getModelProperties().getDefaultTexture();
-            texture = textures.contains(preferred) ? preferred : textures.getFirst();
-        }
-        modelPage = Math.min(modelPage, pages(models) - 1);
-        texturePage = Math.min(texturePage, pages(textures) - 1);
-        showRows(modelRows, models, modelPage, model, true);
-        showRows(textureRows, textures, texturePage, texture, false);
-        modelPrev.active = modelPage > 0;
-        modelNext.active = modelPage + 1 < pages(models);
-        texturePrev.active = texturePage > 0;
-        textureNext.active = texturePage + 1 < pages(textures);
-
-        var maid = liveMaid();
-        boolean editable = maid != null && ShowcaseMaidClient.canEdit(maid) && !busy();
-        apply.active = editable && hasSelectedTexture();
-        boolean directory = isDirectorySelection(model);
-        boolean localSource = ClientModelManager.hasLocalShowcaseSource(model);
-        share.active = apply.active && (directory || localSource) && ShowcaseMaidClient.canShare(maid);
-        boolean privateLook = maid != null && ShowcaseMaidClient.hasLocalOverride(maid);
-        restore.setMessage(text(privateLook ? "clear_local" : "restore"));
-        restore.active = editable && (privateLook || !empty(ShowcaseMaidClient.currentModel(maid)));
-        share.setTooltip(Tooltip.create(text(directory ? "share_directory_hint"
-                : localSource ? "share_hint" : "local_source_required")));
+        centered(g, feedback(null), guiLeft + previewWidth + 3 + (panelWidth - previewWidth - 3) / 2,
+                pageY + 20, panelWidth - previewWidth - 11);
     }
 
-    private void showRows(List<Button> widgets, List<String> items, int page, String selected, boolean modelColumn) {
-        for (int row = 0; row < widgets.size(); row++) {
-            Button button = widgets.get(row);
-            int index = page * rows + row;
-            button.visible = button.active = index < items.size();
-            if (!button.visible) continue;
-            String id = items.get(index);
-            String label = modelColumn ? ClientModelCatalog.displayPath(id) : id;
-            String shown = (Objects.equals(id, selected) ? "✓ " : "") + label;
-            if (font.width(shown) > columnWidth - 8) shown = font.plainSubstrByWidth(shown, columnWidth - 16) + "…";
-            button.setMessage(Component.literal(shown));
-            button.setTooltip(Tooltip.create(Component.literal(label)));
-        }
+    private String currentModel() {
+        return activeTarget() ? target.currentModel() : "";
     }
 
-    private int pages(List<String> list) {
-        return Math.max(1, (list.size() + rows - 1) / rows);
+    private void updateFavorite() {
+        favorite.visible = favorite.active = !currentModel().isEmpty();
     }
 
-    private void movePage(boolean texturesColumn, int offset) {
-        if (texturesColumn) texturePage += offset;
-        else modelPage += offset;
-        updateControls();
-    }
-
-    private void selectModel(int row) {
-        int index = modelPage * rows + row;
-        if (index >= models.size()) return;
-        String id = models.get(index);
-        if (!id.equals(model)) {
-            model = id;
-            texture = null;
-            texturePage = 0;
-        }
-        requestModel(id);
-        updateControls();
-    }
-
-    private static void requestModel(String id) {
-        if (ClientModelManager.isDirectoryModelDeferred(id)) ClientModelManager.requestDirectoryModel(id);
-        else ClientModelManager.getModelContext(id);
-    }
-
-    private void selectTexture(int row) {
-        int index = texturePage * rows + row;
-        if (index < textures.size()) texture = textures.get(index);
-        updateControls();
-    }
-
-    private boolean hasSelectedTexture() {
-        return texture != null && textures.contains(texture);
+    private boolean activeTarget() {
+        return target != null && target.active();
     }
 
     private boolean busy() {
         return request != 0 && ShowcaseMaidClient.pending(request);
     }
 
-    private static boolean empty(String value) {
-        return value == null || value.isEmpty();
+    private Component restoreLabel() {
+        return text(activeTarget() && target.hasLocalOverride() ? "clear_local" : "restore");
     }
 
-    private void applyLocal() {
-        var maid = liveMaid();
-        if (maid != null && ShowcaseMaidClient.canEdit(maid) && !busy() && hasSelectedTexture()) {
-            selectionStatus = null;
-            request = ShowcaseMaidClient.apply(maid, model, texture, false);
+    private boolean canRestore() {
+        return activeTarget() && target.canLocalEdit() && !busy()
+                && (target.hasLocalOverride() || !target.currentModel().isEmpty() && target.canShare());
+    }
+
+    private void updateRestore(Button button) {
+        button.setMessage(restoreLabel());
+        button.active = canRestore();
+        Component hint = activeTarget() && target.hasLocalOverride() ? text("clear_local_hint")
+                : activeTarget() && !target.canShare() ? shareGate() : text("restore_hint");
+        if (!hint.equals(restoreTooltip)) {
+            restoreTooltip = hint;
+            button.setTooltip(Tooltip.create(hint));
         }
-        updateControls();
-    }
-
-    private static boolean isDirectorySelection(String id) {
-        return !empty(id) && (ClientModelManager.isServerDirectoryModel(id) || BundledModels.contains(id));
-    }
-
-    private void confirmShare() {
-        var maid = liveMaid();
-        if (maid == null || busy() || !ShowcaseMaidClient.canEdit(maid) || !ShowcaseMaidClient.canShare(maid)
-                || !hasSelectedTexture()) return;
-        selectionStatus = null;
-        if (isDirectorySelection(model)) {
-            request = ShowcaseMaidClient.apply(maid, model, texture, true);
-            updateControls();
-            return;
-        }
-        if (!ClientModelManager.hasLocalShowcaseSource(model)) return;
-        String confirmedModel = model;
-        String confirmedTexture = texture;
-        String sourceHash = ClientModelManager.localShowcaseSourceHash(confirmedModel);
-        minecraft.gui.setScreen(new ConfirmScreen(confirmed -> {
-            var target = liveMaid();
-            if (confirmed && target != null && !busy() && ShowcaseMaidClient.canEdit(target)
-                    && ShowcaseMaidClient.canShare(target)) {
-                if (sourceHash != null && sourceHash.equals(ClientModelManager.localShowcaseSourceHash(confirmedModel))) {
-                    request = ShowcaseMaidClient.apply(target, confirmedModel, confirmedTexture, true);
-                } else {
-                    selectionStatus = text("source_changed");
-                }
-            }
-            minecraft.gui.setScreen(this);
-        }, text("confirm"), text("confirm_body", ClientModelCatalog.displayPath(confirmedModel), confirmedTexture),
-                text("share"), CommonComponents.GUI_CANCEL));
     }
 
     private void restoreOriginal() {
-        var maid = liveMaid();
-        if (maid != null && !busy() && ShowcaseMaidClient.canEdit(maid)) {
-            selectionStatus = null;
-            request = ShowcaseMaidClient.restoreDefault(maid);
-        }
-        updateControls();
+        if (canRestore()) record(target.restoreDefault());
     }
 
-    @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        var maid = liveMaid();
-        graphics.centeredText(font, title, width / 2, y + 2, 0xFFFFFFFF);
-        if (maid != null) {
-            String current = ShowcaseMaidClient.currentModel(maid);
-            Component label = empty(current) ? text("original") : Component.literal(ClientModelCatalog.displayPath(current));
-            graphics.centeredText(font, font.plainSubstrByWidth(text("current", label).getString(), panelWidth),
-                    width / 2, y + 14, 0xFFD5D5D5);
-        }
-        graphics.text(font, text("models"), x, y + 46, 0xFFFFFFFF);
-        graphics.text(font, text("textures"), textureX, y + 46, 0xFFFFFFFF);
-        if (models.isEmpty()) graphics.text(font, text("no_models"), x + 2, y + 61, 0xFFD5D5D5);
-        if (textures.isEmpty() && !empty(model)) {
-            Component message = catalog.containsKey(model) ? text("loading") : text("model_missing");
-            for (var line : font.split(message, columnWidth - 4)) {
-                graphics.text(font, line, textureX + 2, y + 61, 0xFFD5D5D5);
-                break;
+    private void record(long id) {
+        request = id;
+        notice = id == 0 ? text("action_unavailable") : null;
+    }
+
+    private Component shareGate() {
+        if (!activeTarget()) return text("unavailable");
+        if (!target.canLocalEdit()) return text("share_owner");
+        if (target.nearby() == null) return text("share_far");
+        return text("share_unavailable");
+    }
+
+    private Component feedback(@Nullable Component nextStep) {
+        if (!activeTarget()) return text("unavailable");
+        if (waitingModel != null) return text("loading");
+        if (notice != null) return notice;
+        if (request != 0) {
+            String status = ShowcaseMaidClient.status(request);
+            if (status != null && !status.isEmpty() && !"stale".equals(status)) {
+                String key = PREFIX + "status." + status;
+                return Language.getInstance().has(key) ? Component.translatable(key)
+                        : Component.translatable(PREFIX + "status.unknown_code", status);
             }
         }
-        graphics.centeredText(font, (modelPage + 1) + "/" + pages(models), x + columnWidth / 2, pagingY + 5, 0xFFD5D5D5);
-        graphics.centeredText(font, (texturePage + 1) + "/" + pages(textures), textureX + columnWidth / 2,
-                pagingY + 5, 0xFFD5D5D5);
-        if (maid != null && previewX < x + panelWidth) {
-            int right = x + panelWidth;
-            graphics.fill(previewX, y + 57, right, pagingY, 0x80161920);
-            var assembly = hasSelectedTexture() ? ClientModelManager.getModelContext(model).orElse(null) : null;
-            if (assembly != null) {
-                if (draft == null) draft = new ShowcaseMaidAnimatable(maid);
-                ShowcaseMaidRenderer.extractDraft(graphics, maid, draft,
-                        new ShowcaseMaidClient.RenderLook(model, texture, assembly), previewX, y + 57, right, pagingY, mouseX, mouseY);
-            } else {
-                InventoryScreen.extractEntityInInventoryFollowsMouse(graphics, previewX, y + 57, right, pagingY,
-                        Math.min(right - previewX, pagingY - y - 57) / 2, 0.0625F, mouseX, mouseY, maid);
-            }
-            graphics.centeredText(font, text("preview"), (previewX + right) / 2, y + 46, 0xFFFFFFFF);
+        if (busy()) return Component.translatable(PREFIX + "status.waiting");
+        return nextStep == null ? text("choose_model") : nextStep;
+    }
+
+    private void centered(GuiGraphicsExtractor g, Component message, int center, int y, int maxWidth) {
+        String label = message.getString();
+        if (font.width(label) > maxWidth) label = font.plainSubstrByWidth(label, Math.max(1, maxWidth - 6)) + "…";
+        g.centeredText(font, label, center, y, 0xFFF3EEE0);
+    }
+
+    private static Button button(Component label, int x, int y, int width, Runnable action) {
+        return Button.builder(label, ignored -> action.run()).bounds(x, y, width, 18).build();
+    }
+
+    /** Uses the shared compact-capable preview without borrowing or changing a player's appearance. */
+    private final class MaidTextureScreen extends ModernPlayerTextureScreen {
+        private String texture;
+        private Button apply;
+        private Button share;
+        private Button restoreDraft;
+        private Button back;
+        private @Nullable Component lastShareHint;
+
+        private MaidTextureScreen(String modelId, ModelAssembly model) {
+            super(MaidModelScreen.this, modelId, model, text("draft"), true);
+            String current = modelId.equals(target.currentModel()) ? target.currentTexture() : "";
+            String preferred = model.getAnimationBundle().getDefaultTextureName();
+            texture = validTexture(current) ? current : validTexture(preferred) ? preferred : textureMap.getKeyAt(0);
         }
-        Component feedback = feedback(maid);
-        graphics.centeredText(font, font.plainSubstrByWidth(feedback.getString(), panelWidth), width / 2, statusY, 0xFFFFE5B0);
-        super.extractRenderState(graphics, mouseX, mouseY, partialTick);
-    }
 
-    private Component feedback(TamableAnimal maid) {
-        if (maid == null) return text("unavailable");
-        if (selectionStatus != null) return selectionStatus;
-        String code = request == 0 ? null : ShowcaseMaidClient.status(request);
-        if (empty(code)) return busy() ? Component.translatable(PREFIX + "status.waiting") : Component.empty();
-        String key = PREFIX + "status." + code;
-        return Language.getInstance().has(key) ? Component.translatable(key)
-                : Component.translatable(PREFIX + "status.unknown_code", code);
-    }
+        @Override
+        protected void init() {
+            super.init();
+            removeWidget(saveBtn);
+            saveBtn.visible = false;
+            int gap = 4;
+            int w = (panelRight - panelLeft - 3 * gap) / 4;
+            int x = panelLeft;
+            int y = panelBottom - 56;
+            apply = addRenderableWidget(button(text("apply"), x, y, w, this::applyLocal));
+            apply.setTooltip(Tooltip.create(text("apply_hint")));
+            int step = w + gap;
+            share = addRenderableWidget(button(text("share"), x + step, y, w, this::confirmShare));
+            restoreDraft = addRenderableWidget(button(restoreLabel(), x + 2 * step, y, w, MaidModelScreen.this::restoreOriginal));
+            back = addRenderableWidget(button(CommonComponents.GUI_BACK, x + 3 * step, y, w, this::onClose));
+            lastShareHint = null;
+            restoreTooltip = null;
+            updateControls();
+        }
 
-    @Override
-    public void removed() {
-        draft = null;
-        super.removed();
-    }
+        @Override
+        protected boolean isPreviewAvailable() {
+            return activeTarget() && ClientModelManager.getModelAssemblyMap().get(modelId) == renderContext;
+        }
 
-    @Override
-    public void onClose() {
-        var maid = liveMaid();
-        if (maid != null) MaidPanel.reopen(maid);
-        super.onClose();
-    }
+        @Override
+        public void tick() {
+            if (!isPreviewAvailable()) {
+                notice = text("model_missing");
+                onClose();
+            } else updateControls();
+        }
 
-    @Override
-    public boolean isPauseScreen() {
-        return false;
+        @Override
+        public String currentTextureName() {
+            return texture;
+        }
+
+        @Override
+        public void selectTexture(String name) {
+            if (isPreviewAvailable() && validTexture(name)) {
+                texture = name;
+                notice = null;
+            }
+        }
+
+        private boolean validTexture(@Nullable String name) {
+            return name != null && textureMap.containsKey(name);
+        }
+
+        private boolean canApply() {
+            return isPreviewAvailable() && target.canLocalEdit() && !busy() && validTexture(texture);
+        }
+
+        private boolean directory() {
+            return ClientModelManager.isServerDirectoryModel(modelId) || BundledModels.contains(modelId);
+        }
+
+        private Component shareHint() {
+            if (!activeTarget() || !target.canShare()) return shareGate();
+            if (directory()) return text("share_directory_hint");
+            return text(ClientModelManager.hasLocalShowcaseSource(modelId) ? "share_hint" : "local_source_required");
+        }
+
+        private void updateControls() {
+            apply.active = canApply();
+            share.active = apply.active && target.canShare() && (directory() || ClientModelManager.hasLocalShowcaseSource(modelId));
+            Component hint = shareHint();
+            if (!hint.equals(lastShareHint)) {
+                lastShareHint = hint;
+                share.setTooltip(Tooltip.create(hint));
+            }
+            updateRestore(restoreDraft);
+        }
+
+        private void applyLocal() {
+            if (canApply()) record(target.apply(modelId, texture, false));
+            updateControls();
+        }
+
+        private void confirmShare() {
+            if (!canApply() || !target.canShare()) return;
+            if (directory()) {
+                record(target.apply(modelId, texture, true));
+                updateControls();
+                return;
+            }
+            String hash = ClientModelManager.localShowcaseSourceHash(modelId);
+            if (hash == null) return;
+            String selectedTexture = texture;
+            minecraft.gui.setScreen(new ConfirmScreen(confirmed -> {
+                if (confirmed) {
+                    if (!isPreviewAvailable() || !hash.equals(ClientModelManager.localShowcaseSourceHash(modelId))) {
+                        notice = text("source_changed");
+                    } else if (!target.canShare()) {
+                        notice = shareGate();
+                    } else if (canApply()) {
+                        record(target.apply(modelId, selectedTexture, true));
+                    }
+                }
+                minecraft.gui.setScreen(isPreviewAvailable() ? this : MaidModelScreen.this);
+            }, text("confirm"), text("confirm_body", ClientModelCatalog.displayPath(modelId), selectedTexture),
+                    text("share"), CommonComponents.GUI_CANCEL));
+        }
+
+        @Override
+        protected void collectBlurRegions(java.util.List<int[]> out) {
+            super.collectBlurRegions(out);
+            for (Button control : new Button[]{apply, share, restoreDraft, back}) {
+                if (control != null) out.add(new int[]{control.getX(), control.getY(), control.getWidth(), control.getHeight()});
+            }
+        }
+
+        @Override
+        protected void renderDescription(GuiGraphicsExtractor g, int descY) {
+            super.renderDescription(g, descY);
+            int mid = (panelLeft + panelRight) / 2;
+            int w = panelRight - panelLeft;
+            g.fill(panelLeft, descY + 28, panelRight, descY + 52, 0x90000000);
+            centered(g, text("draft_target", target.name(), ClientModelCatalog.displayPath(modelId)), mid, descY + 30, w - 12);
+            Component next = target.canShare() ? text("draft_hint") : shareGate();
+            centered(g, feedback(next), mid, descY + 41, w - 12);
+        }
     }
 }

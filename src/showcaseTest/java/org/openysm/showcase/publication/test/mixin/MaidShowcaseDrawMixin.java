@@ -22,7 +22,19 @@ abstract class MaidShowcaseDrawMixin {
                 && state instanceof EntityMaidRenderState nativeState
                 && (Object) nativeState.maid instanceof MaidRenderAttachment attached) {
             var model = attached.openysm_showcase$getAnimatable();
-            if (model != null) MaidFixtureClient.observe(nativeState.maid, model.getModelId() + ":" + model.getCurrentTextureName());
+            if (model == null || model.getCurrentModel() == null) return;
+            var animated = model.getCurrentModel();
+            var bones = animated.getGeoModel().bakedBones();
+            int cubeCount = 0;
+            float roll = Float.NaN;
+            for (int i = 0; i < bones.size(); i++) {
+                var bone = bones.get(i);
+                cubeCount += bone.cubes.size();
+                // The native submission consumes this same per-bone rotation (XYZ radians, stride 12).
+                if (bone.name.equals("replay_probe")) roll = animated.getMatrixData()[i * 12 + 2];
+            }
+            MaidFixtureClient.observe(nativeState.maid, model.getModelId() + ":" + model.getCurrentTextureName(),
+                    cubeCount, model.getTextureLocation().toString(), roll, nativeState.sitting, state.walkAnimationSpeed);
         }
     }
 }

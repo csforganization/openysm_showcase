@@ -2,6 +2,12 @@ package org.openysm.showcase.internal.gui;
 
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.capability.PlayerCapability;
+import org.openysm.showcase.client.ClientModelCatalog;
+import org.openysm.showcase.client.ClientOnlyMode;
+import org.openysm.showcase.client.ClientOnlySelection;
+import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.network.message.C2SRequestSwitchModelPacket;
+import org.openysm.showcase.publication.client.ShowcaseClient;
 import org.openysm.showcase.client.entity.PlayerPreviewEntity;
 import org.openysm.showcase.client.gui.PlayerModelScreen;
 import org.openysm.showcase.client.gui.TexturePreviewModel;
@@ -12,6 +18,7 @@ import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.util.data.OrderedStringMap;
 import it.unimi.dsi.fastutil.objects.Object2ReferenceMap;
 import net.minecraft.ChatFormatting;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -43,6 +50,7 @@ public class ModernPlayerTextureScreen extends OptionScreen {
     public final OrderedStringMap<String, ? extends AbstractTexture> textureMap;
     private final PlayerPreviewEntity modelHolder;
     private final TexturePreviewModel previewModel;
+    private final boolean detached;
     private final List<IconButton> icons = new ArrayList<>();
     private IconButton hoveredIcon;
     private EditBox searchBox;
@@ -61,22 +69,28 @@ public class ModernPlayerTextureScreen extends OptionScreen {
     private int draggingButton = -1;
 
     public ModernPlayerTextureScreen(PlayerModelScreen parent, String modelId, ModelAssembly modelAssembly) {
-        super(Component.translatable("gui.openysm_showcase.texture_screen.title"), parent);
+        this(parent, modelId, modelAssembly, Component.translatable("gui.openysm_showcase.texture_screen.title"), false);
+    }
+
+    protected ModernPlayerTextureScreen(PlayerModelScreen parent, String modelId, ModelAssembly modelAssembly,
+                                        Component title, boolean detached) {
+        super(title, parent);
+        this.detached = detached;
         this.renderContext = modelAssembly;
         this.modelId = modelId;
         this.textureMap = modelAssembly.getAnimationBundle().getTextures();
         this.modelHolder = new PlayerPreviewEntity();
-        this.previewModel = new TexturePreviewModel(modelId, modelAssembly);
+        this.previewModel = new TexturePreviewModel(modelId, modelAssembly, detached);
     }
 
     @Override
     protected int computePanelWidth() {
-        return Math.min(this.width - 40, 780);
+        return Math.min(this.width - (detached && this.width < 440 ? 12 : 40), 780);
     }
 
     @Override
     protected int computePanelHeight() {
-        return Math.min(this.height - 40, 380);
+        return Math.min(this.height - (detached && this.height < 250 ? 12 : 40), 380);
     }
 
     @Override
@@ -90,7 +104,7 @@ public class ModernPlayerTextureScreen extends OptionScreen {
     }
 
     private int previewWidth() {
-        return compactTabs ? 200 : 280;
+        return compactTabs ? (detached ? Math.min(200, computePanelWidth() * 2 / 5) : 200) : 280;
     }
 
     @Override
@@ -218,15 +232,19 @@ public class ModernPlayerTextureScreen extends OptionScreen {
         if (this.minecraft != null) this.minecraft.gui.setScreen(parentScreen);
     }
 
+    protected boolean isPreviewAvailable() {
+        return previewModel.isAvailable();
+    }
+
     @Override
     public void tick() {
         super.tick();
-        if (!previewModel.isAvailable()) onClose();
+        if (!isPreviewAvailable()) onClose();
     }
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
-        if (!previewModel.isAvailable()) return;
+        if (!isPreviewAvailable()) return;
         hoveredIcon = null;
         for (IconButton btn : icons) {
             if (btn.contains(mouseX, mouseY)) {
@@ -326,12 +344,34 @@ public class ModernPlayerTextureScreen extends OptionScreen {
         if (!modelHolder.getAnimationStateMachine().isCurrentAnimation(currentAnimation)) {
             modelHolder.getAnimationStateMachine().setCurrentAnimation(currentAnimation);
         }
-        PlayerCapability.get(this.minecraft.player).ifPresent(cap -> {
-            initTexturePreview(modelHolder, cap.getCurrentTextureName());
-            float cx = (previewLeft + previewRight) / 2.0f + offsetX;
-            float cy = previewTop + (previewBottom - previewTop) * 0.65f + offsetY;
-            ModelPreviewRenderer.submitTexturePreview(g, previewLeft, previewTop, previewRight, previewBottom,
-                    cx, cy, zoom, pitch, yaw, modelHolder, showGround, partialTick);
+        if (!detached && PlayerCapability.get(this.minecraft.player).isEmpty()) return;
+        initTexturePreview(modelHolder, currentTextureName());
+        float cx = (previewLeft + previewRight) / 2.0f + offsetX;
+        int previewHeight = previewBottom - previewTop;
+        float scale = detached ? Math.min(1.0f, previewHeight / 180.0f) : 1.0f;
+        float cy = previewTop + previewHeight * 0.65f + offsetY * scale;
+        ModelPreviewRenderer.submitTexturePreview(g, previewLeft, previewTop, previewRight, previewBottom,
+                cx, cy, zoom * scale, pitch, yaw, modelHolder, showGround, partialTick);
+    }
+
+    public String currentTextureName() {
+        var player = Minecraft.getInstance().player;
+        return player == null ? StringPool.EMPTY
+                : PlayerCapability.get(player).map(PlayerCapability::getCurrentTextureName).orElse(StringPool.EMPTY);
+    }
+
+    public void selectTexture(String name) {
+        var player = Minecraft.getInstance().player;
+        if (player == null) return;
+        PlayerCapability.get(player).ifPresent(cap -> {
+            if (ShowcaseClient.texture(modelId, name)) return;
+            cap.setCurrentTexture(name);
+            if (NetworkHandler.isClientConnected() && !ClientOnlyMode.isForced() && !ClientModelCatalog.isLocalKey(modelId)) {
+                NetworkHandler.sendToServer(new C2SRequestSwitchModelPacket(modelId, name));
+                return;
+            }
+            cap.initModelWithTexture(modelId, name);
+            ClientOnlySelection.save(modelId, name);
         });
     }
 
@@ -345,7 +385,7 @@ public class ModernPlayerTextureScreen extends OptionScreen {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        if (!previewModel.isAvailable()) return false;
+        if (!isPreviewAvailable()) return false;
         if (event.button() == 0) {
             for (IconButton btn : icons) {
                 if (btn.contains(event.x(), event.y())) {

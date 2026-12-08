@@ -2027,7 +2027,35 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
     note("The dedicated JVM reopened the same world with Vanilla and the 6 MB limit from TOML. The untoggled player followed Vanilla, the saved Local player stayed Local, and the saved Public custom model restored with zero reupload.")
 
 
+def make_maid_models(instance):
+    for name, seed, cubes in (("maid-a", 1206, 2), ("maid-b", 1208, 1)):
+        make_model(instance, name=name, size=32, seed=seed, with_action=True, alternate_texture=True)
+        folder = instance / "config/openysm_showcase/custom" / name
+        for filename in ("main.json", "arm.json"):
+            path = folder / filename
+            geometry = json.loads(path.read_text())
+            bone = geometry["minecraft:geometry"][0]["bones"][0]
+            bone["name"] = "replay_probe"
+            bone["pivot"] = [0, 14, 0]
+            bone["cubes"][0]["origin"] = [-4, 10, -4]
+            if cubes == 2:
+                bone["cubes"].append({"origin": [4, 13, -2], "size": [6, 4, 4], "uv": [0, 0]})
+            path.write_text(json.dumps(geometry))
+        extra_path = folder / "extra.animation.json"
+        extra = json.loads(extra_path.read_text())
+        for clip in extra["animations"].values():
+            clip["bones"]["replay_probe"] = clip["bones"].pop("head")
+        extra_path.write_text(json.dumps(extra))
+        motions = {name: {"loop": True, "animation_length": 1.0,
+                          "bones": {"replay_probe": {"rotation": {"0.0": [0, 0, start],
+                                                               "0.5": [0, 0, end], "1.0": [0, 0, start]}}}}
+                   for name, start, end in (("idle", 12, 36), ("walk", 48, 72), ("sit", 90, 126))}
+        (folder / "main.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": motions}))
+
+
 def run_maid(args, work, signals, watch, reboot, marker, wait_for):
+    import os
+
     owner, observer = PUBLISHER, VIEWERS[0]
 
     def note(message):
@@ -2055,8 +2083,13 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
         client(owner, f"picker {index} {stage}")
 
     def close_maid(index, stage):
-        client(owner, f"back {stage}")
+        client(owner, f"preview-back {stage}")
+        client(owner, f"picker-back native {stage}")
         client(owner, f"close-native {index} {stage}")
+
+    def choose(name, texture, stage):
+        client(owner, f"choose {name} {stage}")
+        client(owner, f"preview {texture} extra2 {stage}")
 
     def screenshot(role, name):
         client(role, f"screenshot {name}")
@@ -2102,11 +2135,11 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
     client(owner, "sound 0 native-sound")
     client(owner, "open 0 native-picker")
     client(owner, "picker 0 native-picker")
-    client(owner, "back native-return")
+    client(owner, "picker-back native native-return")
     client(owner, "picker 0 after-return")
     note("The original Sound button at (52,14) opened Tsumugi's sound-pack screen. The new adjacent (42,14) icon opened the real maid picker, and Back reopened the same maid container.")
 
-    client(owner, "choose maid-b surface local")
+    choose("maid-b", "surface", "local")
     if args.evidence_dir:
         screenshot(owner, "draft-preview")
     client(owner, "apply local")
@@ -2117,8 +2150,88 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
             and transfer(owner) == transfer(observer) == (0, 0, 0, 0), "Local apply changed an observer or sent a transfer")
     note("Selecting the second authored model and applying locally changed only the owner's first maid, with zero offers and bytes.")
 
+    def sample_roll(sitting, low, high, walking=False):
+        observation = []
+
+        def changing():
+            report = state(owner)
+            if (report.get("draw0", "").endswith("maid-b:surface")
+                    and report.get("sitting0") == str(sitting).lower()
+                    and (not walking or float(report.get("walkSpeed0", 0)) > 0.05)):
+                roll = abs(float(report["roll0"]))
+                if low < roll < high:
+                    observation.append(roll)
+            return observation and max(observation) - min(observation) >= 0.12
+
+        wait_for(f"changing submitted replay_probe rotation while sitting={sitting}, walking={walking}",
+                 changing, watch, min(args.timeout, 12) if walking else args.timeout)
+        return f"{min(observation):.3f}–{max(observation):.3f} rad"
+
+    idle_roll = sample_roll(False, 0.16, 0.72)
+    server("maid-sit")
+    sit_roll = sample_roll(True, 1.45, 2.30)
+    server("maid-stand")
+    stand_roll = sample_roll(False, 0.16, 0.72)
+    note(f"Actual maid replay_probe rotation moved continuously on idle ({idle_roll}), seated ({sit_roll}), and standing again ({stand_roll}).")
+
+    if os.environ.get("SHOWCASE_MAID_WALK_PROBE") == "1":
+        server("maid-walk")
+        walk_roll = sample_roll(False, 0.78, 1.33, walking=True)
+        note(f"Walking the actual maid changed its submitted replay_probe rotation ({walk_roll}) with native limb movement above 0.05.")
+        wait_for("actual maid completed its pacing loop", lambda:
+                 abs(float((get(owner, "maidPos0") or "(0,").split(",", 1)[0][1:]) - 7.05) < 0.08
+                 and float(get(owner, "walkSpeed0") or 1) < 0.05, watch, min(args.timeout, 12))
+
+    initial = {role: state(role) for role in (owner, observer)}
+    require(initial[owner]["cubes0"] == "1", "Local maid-b was not submitted with its authored geometry")
+
+    def same_level_and_players():
+        return all(get(role, "level") == initial[role]["level"] and get(role, "onStage") == "true"
+                   for role in (owner, observer))
+
+    open_maid(0, "distance")
+    server("maid-distance")
+    wait("target stays tracked but moves beyond interaction range in the same level", lambda: same_level_and_players()
+         and all(get(role, "tracked") == "true,true" and get(role, "inRange0") == "false" for role in (owner, observer)))
+    choose("maid-b", "accent", "distance")
+    client(owner, "private-only distance")
+    client(owner, "apply distance")
+    client(owner, "preview-back distance")
+
+    server("maid-untrack")
+    wait("target vanishes from both entity trackers while second maid and same level remain", lambda:
+         same_level_and_players() and all(get(role, "tracked") == "false,true" for role in (owner, observer)))
+    client(owner, "window 640 360 small-preview")
+    wait("replay switches to a compact GUI", lambda: 0 < int(get(owner, "width") or 0) <= 640
+         and 0 < int(get(owner, "height") or 0) <= 360)
+    choose("maid-a", "accent", "untracked")
+    client(owner, "private-only untracked")
+    if args.evidence_dir:
+        screenshot(owner, "untracked-preview")
+    client(owner, "apply untracked")
+    client(owner, "preview-back untracked")
+    client(owner, "picker-back world untracked")
+    client(owner, "window 854 480 restore-size")
+    server("maid-return")
+    wait("same UUID returns as a new tracked instance with two-cube model and accent texture", lambda:
+         same_level_and_players()
+         and all(get(role, "tracked") == "true,true" and get(role, "uuid0") == initial[role]["uuid0"]
+                 and get(role, "instance0") != initial[role]["instance0"] for role in (owner, observer))
+         and get(owner, "draw0").endswith("maid-a:accent") and get(owner, "cubes0") == "2"
+         and get(owner, "textureDraw0") not in ("", initial[owner]["textureDraw0"]))
+    require(tuple(get(observer, f"draw{i}") for i in (0, 1)) == original[observer]
+            and get(owner, "draw1") == original[owner][1]
+            and all(get(role, "instance1") == initial[role]["instance1"] for role in (owner, observer))
+            and all(get(role, key) == initial[role][key] for role in (owner, observer)
+                    for key in ("requests", "appearances0", "appearances1"))
+            and transfer(owner) == transfer(observer) == (0, 0, 0, 0),
+            "Local replay changed another maid or the observer, or sent a transfer")
+    note(f"Same-level distance and tracking loss preserved browsing and local Apply. The same maid UUID rendered two authored cubes and {get(owner, 'textureDraw0')} on return; the second maid and observer retained their native appearances.")
+    if args.evidence_dir:
+        screenshot(owner, "returned-body")
+
     open_maid(0, "first-share")
-    client(owner, "choose maid-a accent first-share")
+    choose("maid-a", "accent", "first-share")
     client(owner, "share veto")
     client(owner, "cancel veto")
     require(transfer(owner) == (0, 0, 0, 0), "Cancelling confirmation still uploaded")
@@ -2139,7 +2252,7 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
     note(f"After confirmation the server accepted a {first[1]}-byte authored body ({digest}). Both clients submitted it with accent; cancellation sent zero offers.")
 
     open_maid(1, "second-share")
-    client(owner, "choose maid-a surface second-share")
+    choose("maid-a", "surface", "second-share")
     client(owner, "share second-share")
     client(owner, "confirm second-share")
     close_maid(1, "second-share")
@@ -2161,7 +2274,7 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
     note("The ordinary observer's well-formed reset for the first maid returned denied; both confirmed looks remained.")
 
     open_maid(0, "private-over-shared")
-    client(owner, "choose maid-b surface private-over-shared")
+    choose("maid-b", "surface", "private-over-shared")
     client(owner, "apply private-over-shared")
     close_maid(0, "private-over-shared")
     wait("local override masks the shared body only for the owner", lambda:
@@ -2183,6 +2296,7 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
     note("A fresh dedicated server and two fresh clients recovered the same maid UUIDs and their exact public and private looks with zero reupload.")
 
     open_maid(0, "clear-private")
+    choose("maid-b", "surface", "clear-private")
     client(owner, "clear_local clear-private")
     close_maid(0, "clear-private")
     wait("clearing the private override reveals the unchanged shared appearance", lambda:
@@ -2193,6 +2307,7 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
 
     for index in (0, 1):
         open_maid(index, f"reset-{index}")
+        choose("maid-a", "accent", f"reset-{index}")
         client(owner, f"restore reset-{index}")
         close_maid(index, f"reset-{index}")
         wait(f"maid {index} returns to its exact original native body on both clients", lambda: all(

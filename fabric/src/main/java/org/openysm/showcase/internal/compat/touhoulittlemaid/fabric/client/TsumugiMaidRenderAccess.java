@@ -33,6 +33,7 @@ final class TsumugiMaidRenderAccess {
     private final Field maid;
     private final Field sitting;
     private final Field begging;
+    private final Field playerVehicle;
     private final Method partialTick;
     private @Nullable Gear gear;
 
@@ -40,6 +41,7 @@ final class TsumugiMaidRenderAccess {
         maid = stateClass.getField("maid");
         sitting = stateClass.getField("sitting");
         begging = stateClass.getField("begging");
+        playerVehicle = stateClass.getField("playerVehicle");
         partialTick = stateClass.getMethod("tlm$partialTick");
         try {
             gear = Gear.resolve(stateClass);
@@ -66,6 +68,10 @@ final class TsumugiMaidRenderAccess {
 
     boolean begging(LivingEntityRenderState state) {
         return booleanField(begging, state);
+    }
+
+    boolean carriedByPlayer(LivingEntityRenderState state) {
+        return booleanField(playerVehicle, state);
     }
 
     private static boolean booleanField(Field field, LivingEntityRenderState state) {

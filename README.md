@@ -5,7 +5,7 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 ## 安装与试用
 
 1. 在 Minecraft 26.2 实例中安装 Fabric Loader 0.19.3 或更新的兼容版本，以及 Fabric API 0.154.0+26.2 或更新的 26.2 版本。客户端和专服安装同一版 Showcase。随包已提供 Architectury API、Forge Config API Port 和所需的 Cardinal Components 模块。
-2. 把 `openysm-showcase-fabric-1.2.0-dev.21+mc26.2.jar` 放进实例的 `mods`。更新时用新版替换原 JAR，保留原实例的 `config/`。旧 OpenYSM 或 Yes Steve Model 可保留在另一实例。若同一实例装了两个模组，Fabric 会在启动时报告冲突。
+2. 把 `openysm-showcase-fabric-1.2.0-dev.22+mc26.2.jar` 放进实例的 `mods`。更新时用新版替换原 JAR，保留原实例的 `config/`。旧 OpenYSM 或 Yes Steve Model 可保留在另一实例。若同一实例装了两个模组，Fabric 会在启动时报告冲突。
 3. 将 `.ysm`、`.mxc`、模型目录、ZIP 或 7z 复制到本实例的 `config/openysm_showcase/custom/`。归档可直接包含模型文件，也可用子目录包裹或组织多个模型。按 **Y → 刷新模型** 可以重新扫描本机文件和更新列表。专服的目录由服主使用 `/openysm_showcase model reload` 更新。
 4. 游戏里按 **Y → 外观模式** 选择原版、本地或公开。Android 也可从暂停菜单打开选模。没有保存偏好时，进服应用服务器设置的默认模式。默认为本地，可恢复本机的模型和贴图。进入公开模式先显示服务器默认模型，选择本机模型时才会准备发布。重连同一服务器时恢复该账号上次选择的模式、模型和贴图，无需重新打包或上传。同一连接内死亡重生和跨维度也保留外观。按 **Y → 设置 → HUD** 或默认快捷键 **P**，可拖动、缩放、隐藏和保存 HUD 人偶。
 
@@ -13,11 +13,11 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 
 选模列表按模型原有路径展示。本机根目录的模型直接显示在首页，作者自建的文件夹保留。同名本机和服端模型各有一张卡片，可在提示中看来源。原有本机选择和收藏可以继续读取。 模组随包的四款杂项模型各显示一次。公开使用时仅同步模型标识和贴图，不上传或下载这些模型的正文。普通玩家可直接选择服务端目录里的公开模型；这一操作不受玩家上传开关影响，仍遵守服主的换模及单独授权规则。
 
-如果外观模式提示找不到匹配的频道，请核对服务端和客户端实际加载的 OpenYSM Showcase 版本。频道已匹配但尚未收到回复时，客户端会继续低频重试。服务器要求登录时，正常完成登录后可以留在当前连接等待。dev.21 使用 `appearance_v10`。服务端与客户端需要同步升级才能协商公开模式并读取新版验收的运行包。如果日志提示 Zstandard 加载故障，查看第一条 Showcase 异常的 `Caused by`，可区分缺失本地库和接口版本冲突。
+如果外观模式提示找不到匹配的频道，请核对服务端和客户端实际加载的 OpenYSM Showcase 版本。频道已匹配但尚未收到回复时，客户端会继续低频重试。服务器要求登录时，正常完成登录后可以留在当前连接等待。dev.21 和 dev.22 均使用 `appearance_v10` 和 LOOK v5。公开模式需要服务端和客户端协商到同一协议。如果日志提示 Zstandard 加载故障，查看第一条 Showcase 异常的 `Caused by`，可区分缺失本地库和接口版本冲突。
 
 ## 车万女仆
 
-支持 Minecraft 26.2 Fabric 的 Touhou Little Maid: Tsumugi `1.0.24+mc26.2`。打开女仆面板，点「声音包」左边的 **OpenYSM 女仆外观** 图标，为当前女仆预览和选择模型、贴图。「本地应用」只保存在当前客户端。配套专服上的「分享」使用服务器目录模型，选本机模型时会先确认上传。客户端和专服都需加载匹配的 Showcase 及 Tsumugi。女仆的主人和 OP 可在五格内修改公开外观。「清除本机」撤销本机覆盖，「恢复原版」撤下这只女仆的公开外观。女仆在模型加载期间和资源缺失时呈现原版外观。服主可用 `/openysm_showcase maid restore <女仆UUID>` 清理已经移除的女仆外观。 [单机和联机验收](<docs/verification/showcase-maid.md>)
+支持 Minecraft 26.2 Fabric 的 Touhou Little Maid: Tsumugi `1.0.24+mc26.2`。打开女仆面板，点「声音包」左边的 **OpenYSM 女仆外观** 图标。用模型卡片、文件夹、搜索或收藏查找模型，再选择贴图和预览动作。女仆走远后，打开的选模页仍可预览并为这只女仆保存「本地应用」。配套专服上的「分享」使用服务器目录模型，选本机模型时会先确认上传。女仆的主人和 OP 可在五格内修改公开外观。「清除本机」撤销本机覆盖，「恢复原版」撤下这只女仆的公开外观。女仆在模型加载期间和资源缺失时呈现原版外观。服主可用 `/openysm_showcase maid restore <女仆UUID>` 清理已经移除的女仆外观。 [单机和联机验收](<docs/verification/showcase-maid.md>)
 
 ## 公开外观
 

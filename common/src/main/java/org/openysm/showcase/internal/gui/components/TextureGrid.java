@@ -1,16 +1,8 @@
 package org.openysm.showcase.internal.gui.components;
 
-import org.openysm.showcase.publication.client.ShowcaseClient;
-import org.openysm.showcase.capability.PlayerCapability;
-import org.openysm.showcase.client.ClientModelCatalog;
-import org.openysm.showcase.client.ClientOnlyMode;
-import org.openysm.showcase.client.ClientOnlySelection;
 import org.openysm.showcase.client.entity.PlayerPreviewEntity;
 import org.openysm.showcase.client.gui.ModelMetadataPresenter;
 import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
-import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
-import org.openysm.showcase.network.NetworkHandler;
-import org.openysm.showcase.network.message.C2SRequestSwitchModelPacket;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -94,7 +86,7 @@ public final class TextureGrid extends OptionRow<Object> {
     private void renderSlot(GuiGraphicsExtractor g, int x, int y, int idx, int mx, int my, float pt) {
         String name = textureNames.get(idx);
         PlayerPreviewEntity holder = holders[idx];
-        String currentTex = currentTextureName();
+        String currentTex = owner.currentTextureName();
         boolean selected = name.equals(currentTex);
         boolean hover = mx >= x && mx < x + TEX_BTN_W && my >= y && my < y + TEX_BTN_H;
         int bg = selected ? 0x90333333 : (hover ? 0x90171717 : 0x90000000);
@@ -111,12 +103,6 @@ public final class TextureGrid extends OptionRow<Object> {
             g.fill(x, y, x + 1, y + TEX_BTN_H, border);
             g.fill(x + TEX_BTN_W - 1, y, x + TEX_BTN_W, y + TEX_BTN_H, border);
         }
-    }
-
-    private String currentTextureName() {
-        Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null) return StringPool.EMPTY;
-        return PlayerCapability.get(mc.player).map(PlayerCapability::getCurrentTextureName).orElse(StringPool.EMPTY);
     }
 
     private void renderHolderPreview(GuiGraphicsExtractor graphics, int x, int y, PlayerPreviewEntity holder, float partialTick) {
@@ -143,18 +129,6 @@ public final class TextureGrid extends OptionRow<Object> {
         double localX = mouseX - getX() - col * slotW;
         double localY = mouseY - getY() - row * slotH;
         if (localX >= TEX_BTN_W || localY >= TEX_BTN_H) return;
-        String name = textureNames.get(idx);
-        Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null) return;
-        PlayerCapability.get(mc.player).ifPresent(cap -> {
-            if (ShowcaseClient.texture(owner.modelId, name)) return;
-            cap.setCurrentTexture(name);
-            if (NetworkHandler.isClientConnected() && !ClientOnlyMode.isForced() && !ClientModelCatalog.isLocalKey(owner.modelId)) {
-                NetworkHandler.sendToServer(new C2SRequestSwitchModelPacket(owner.modelId, name));
-                return;
-            }
-            cap.initModelWithTexture(owner.modelId, name);
-            ClientOnlySelection.save(owner.modelId, name);
-        });
+        owner.selectTexture(textureNames.get(idx));
     }
 }

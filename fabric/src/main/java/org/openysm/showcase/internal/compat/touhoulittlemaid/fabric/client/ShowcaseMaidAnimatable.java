@@ -1,22 +1,35 @@
 package org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client;
 
+import com.mojang.blaze3d.systems.RenderSystem;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.TamableAnimal;
 import org.openysm.showcase.client.animation.IAnimationPredicate;
 import org.openysm.showcase.client.entity.LivingAnimatable;
+import org.openysm.showcase.client.event.ClientTickEvent;
 import org.openysm.showcase.client.model.ModelAssembly;
+import org.openysm.showcase.geckolib3.core.AnimatableEntity;
+import org.openysm.showcase.geckolib3.core.builder.ILoopType;
 import org.openysm.showcase.geckolib3.core.controller.CompositeAnimationController;
 import org.openysm.showcase.geckolib3.core.enums.PlayState;
 import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
+import org.openysm.showcase.geckolib3.core.molang.context.AnimationContext;
 import org.openysm.showcase.geckolib3.model.provider.data.EntityModelData;
 import org.openysm.showcase.publication.client.ShowcaseMaidClient.RenderLook;
 
+import java.util.TreeSet;
+
 /** A render-thread animatable for one real maid. Each draw samples the same entity as Tsumugi. */
 public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal> {
+    private static final float MIN_WALK_SPEED = 0.05f;
+    private static final IAnimationPredicate<ShowcaseMaidAnimatable> STOP = (event, evaluator) -> PlayState.STOP;
+
+    private final int clockStart = ClientTickEvent.getTickCount();
     private RenderLook look;
-    private boolean sitting;
     private boolean begging;
-    private float headPitch;
-    private float headYaw;
+    private boolean carriedByPlayer;
+    private int previousSwingTime = -1;
 
     ShowcaseMaidAnimatable(TamableAnimal maid) {
         super(maid, false);
@@ -38,21 +51,38 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
                 && next.texture().equals(getCurrentTextureName()) && getCurrentModel() != null;
     }
 
-    void updatePose(boolean sitting, boolean begging, float pitch, float yaw) {
-        this.sitting = sitting;
-        this.begging = begging;
-        this.headPitch = pitch;
-        this.headYaw = yaw;
+    void animate(LivingEntityRenderState state, TsumugiMaidRenderAccess access) {
+        RenderSystem.assertOnRenderThread();
+        begging = access.begging(state);
+        carriedByPlayer = access.carriedByPlayer(state);
+
+        // The entity's age and walkAnimation can stall on a non-ticking client replica.
+        // Tsumugi extracts the rendered stride, including its interpolation fallback.
+        int tick = ClientTickEvent.getTickCount() - clockStart;
+        float partialTick = access.partialTick(state);
+        float frameTime = partialTick == 1.0f
+                ? Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false) : partialTick;
+        EntityModelData data = new EntityModelData();
+        data.isSitting = access.sitting(state) || entity.isPassenger();
+        data.isChild = entity.isBaby();
+        data.rawHeadPitch = state.xRot;
+        data.headPitch = -state.xRot;
+        data.rawNetHeadYaw = state.yRot;
+        data.netHeadYaw = -state.yRot;
+        data.lerpBodyRot = state.bodyRot;
+        data.lerpedAge = state.ageInTicks;
+        var event = new AnimationEvent<AnimatableEntity<TamableAnimal>>(this, state.walkAnimationPos,
+                state.walkAnimationSpeed, tick, partialTick, frameTime,
+                state.walkAnimationSpeed > MIN_WALK_SPEED, false, data);
+        var context = new AnimationContext<>(entity, this, event, data);
+        context.setLogger(getLogger());
+        setCustomAnimations(context, event);
     }
 
     @Override
-    public void applyHeadTracking(AnimationEvent<? extends org.openysm.showcase.geckolib3.core.AnimatableEntity<TamableAnimal>> event, boolean evaluated) {
-        EntityModelData data = event.getModelData();
-        data.rawHeadPitch = headPitch;
-        data.headPitch = -headPitch;
-        data.rawNetHeadYaw = headYaw;
-        data.netHeadYaw = -headYaw;
-        super.applyHeadTracking(event, evaluated);
+    public boolean shouldSkipAnimation(AnimationEvent<?> event) {
+        // Select the rate-limited controller update path for this synchronous renderer.
+        return true;
     }
 
     @Override
@@ -62,49 +92,124 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
 
     @Override
     public void registerAnimationControllers() {
-        addController("pre_main", (event, evaluator) -> PlayState.STOP);
-        addController("main", (event, evaluator) -> movement(event));
-        addController("post_main", (event, evaluator) -> PlayState.STOP);
-        addController("hold_offhand", (event, evaluator) -> PlayState.STOP);
-        addController("hold_mainhand", (event, evaluator) -> PlayState.STOP);
-        addController("swing", (event, evaluator) -> {
-            if (!entity.swinging) return PlayState.STOP;
-            String name = entity.swingingArm == net.minecraft.world.InteractionHand.OFF_HAND ? "swing_offhand" : "swing_hand";
-            return getAnimation(name) == null ? PlayState.STOP : IAnimationPredicate.predicate(event, name);
-        });
-        addController("use", (event, evaluator) -> {
-            if (!entity.isUsingItem()) return PlayState.STOP;
-            String name = entity.getUsedItemHand() == net.minecraft.world.InteractionHand.OFF_HAND ? "use_offhand" : "use_mainhand";
-            return play(event, name);
-        });
-        addController("parallel", (event, evaluator) -> PlayState.STOP);
+        previousSwingTime = -1;
+        addParallelControllers("pre_parallel");
+        addAuthoredSlots("pre_main");
+        addController("main", 0.1f, (event, evaluator) -> movement(event));
+        addAuthoredSlots("post_main");
+        addAuthoredSlots("pre_hold");
+        addController("hold_offhand", 0.1f, (event, evaluator) -> hold(event, InteractionHand.OFF_HAND));
+        addController("hold_mainhand", 0.1f, (event, evaluator) -> hold(event, InteractionHand.MAIN_HAND));
+        addAuthoredSlots("post_hold");
+        addAuthoredSlots("pre_swing");
+        addController("swing", 0, (event, evaluator) -> swing(event));
+        addAuthoredSlots("post_swing");
+        addAuthoredSlots("pre_use");
+        addController("use", 0.1f, (event, evaluator) -> use(event));
+        addAuthoredSlots("post_use");
+        addParallelControllers("parallel");
     }
 
-    private void addController(String slot, IAnimationPredicate<ShowcaseMaidAnimatable> predicate) {
+    private void addAuthoredSlots(String slot) {
+        for (String name : authoredSlots(slot)) addController(name, 0, STOP);
+    }
+
+    private void addParallelControllers(String slot) {
+        var slots = authoredSlots(slot);
+        for (int i = 0; i < 8; i++) {
+            var clip = getAnimation(slot + i);
+            if (clip != null && !clip.isEmpty()) slots.add(slot + "_" + i);
+        }
+        for (String name : slots) {
+            String suffix = name.substring(slot.length());
+            String clip = suffix.isEmpty() ? slot : slot + suffix.substring(1);
+            addController(name, 0, (event, evaluator) -> play(event, clip));
+        }
+    }
+
+    private TreeSet<String> authoredSlots(String slot) {
+        var names = new TreeSet<String>();
+        getModelAssembly().getAnimationBundle().getAnimationEntries().keySet().forEach(key -> {
+            if (key.startsWith("maid.")) addSlotName(names, slot, key.substring("maid.".length()));
+            if (key.startsWith("player.")) addSlotName(names, slot, key.substring("player.".length()));
+        });
+        getModelAssembly().getExpressionCache().getEvents().keySet().forEach(key -> {
+            if (key.startsWith("maid_ctrl_")) addSlotName(names, slot, key.substring("maid_ctrl_".length()));
+            if (key.startsWith("player_ctrl_")) addSlotName(names, slot, key.substring("player_ctrl_".length()));
+        });
+        return names;
+    }
+
+    private static void addSlotName(TreeSet<String> names, String slot, String name) {
+        if (name.equals(slot) || name.startsWith(slot + "_")) names.add(name);
+    }
+
+    private void addController(String slot, float transition, IAnimationPredicate<ShowcaseMaidAnimatable> predicate) {
         String maidKey = "maid." + slot;
-        String key = getAnimationEntries(maidKey) != null ? maidKey : "player." + slot;
-        addAnimationController(new CompositeAnimationController<>(this, key, 0.1f, predicate));
+        String playerKey = "player." + slot;
+        String key = hasAuthoring(maidKey) ? maidKey : playerKey;
+        addAnimationController(new CompositeAnimationController<>(this, key, transition, predicate));
+    }
+
+    private boolean hasAuthoring(String key) {
+        return getAnimationEntries(key) != null || getAnimationExpressions(key.replace(".", "_ctrl_")) != null;
     }
 
     private PlayState movement(AnimationEvent<ShowcaseMaidAnimatable> event) {
         if (entity.isDeadOrDying()) return play(event, "death", "idle");
         if (entity.isSleeping()) return play(event, "sleep", "sit", "idle");
-        if (entity.isPassenger() && entity.getVehicle() instanceof net.minecraft.world.entity.player.Player) {
-            return play(event, "carryon:princess", "sit", "idle");
-        }
-        if (sitting || entity.isInSittingPose() || entity.isPassenger()) return play(event, "sit", "idle");
+        if (carriedByPlayer) return play(event, "carryon:princess", "sit", "idle");
+        if (event.getModelData().isSitting) return play(event, "sit", "idle");
         if (begging) return play(event, "beg", "idle");
         if (entity.isSwimming()) return play(event, "swim", "walk", "idle");
         if (entity.isFallFlying()) return play(event, "elytra_fly", "fly", "idle");
-        if (event.getLimbSwingAmount() > 0.05f) {
+        if (event.isMoving()) {
             return entity.isSprinting() ? play(event, "run", "walk", "idle") : play(event, "walk", "idle");
         }
         return play(event, "idle");
     }
 
+    private PlayState hold(AnimationEvent<ShowcaseMaidAnimatable> event, InteractionHand hand) {
+        if (entity.isDeadOrDying() || entity.isSleeping()) return PlayState.STOP;
+        var conditions = hand == InteractionHand.MAIN_HAND ? getModelConfig().getHoldMainhand() : getModelConfig().getHoldOffhand();
+        return play(event, conditions.doTest(entity, hand));
+    }
+
+    private PlayState swing(AnimationEvent<ShowcaseMaidAnimatable> event) {
+        if (entity.isDeadOrDying() || entity.isSleeping()) {
+            previousSwingTime = -1;
+            return PlayState.STOP;
+        }
+        if (!entity.swinging) {
+            previousSwingTime = -1;
+            // Let the one-shot finish after the vanilla swing flag clears.
+            return PlayState.CONTINUE;
+        }
+        if (previousSwingTime < 0 || entity.swingTime < previousSwingTime) event.getController().stopTransition();
+        previousSwingTime = entity.swingTime;
+        InteractionHand hand = entity.swingingArm == InteractionHand.OFF_HAND ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+        var conditions = hand == InteractionHand.MAIN_HAND ? getModelConfig().getSwingMainhand() : getModelConfig().getSwingOffhand();
+        String clip = conditions.doTest(entity, hand);
+        if (clip.isEmpty()) clip = hand == InteractionHand.MAIN_HAND ? "swing_hand" : "swing_offhand";
+        return IAnimationPredicate.playAnimationWithValid(event, clip, ILoopType.EDefaultLoopTypes.PLAY_ONCE,
+                getModelAssembly().getModelData().getFormatVersion());
+    }
+
+    private PlayState use(AnimationEvent<ShowcaseMaidAnimatable> event) {
+        if (!entity.isUsingItem() || entity.isDeadOrDying() || entity.isSleeping()) return PlayState.STOP;
+        InteractionHand hand = entity.getUsedItemHand();
+        var conditions = hand == InteractionHand.MAIN_HAND ? getModelConfig().getUseMainhand() : getModelConfig().getUseOffhand();
+        String clip = conditions.doTest(entity, hand);
+        if (clip.isEmpty()) clip = hand == InteractionHand.MAIN_HAND ? "use_mainhand" : "use_offhand";
+        if (getAnimation(clip) == null) return PlayState.STOP;
+        if (entity.getTicksUsingItem() == 1 && getPositionTracker().markProcessed(2)) event.getController().stopTransition();
+        return IAnimationPredicate.playAnimationWithValid(event, clip, ILoopType.EDefaultLoopTypes.LOOP,
+                getModelAssembly().getModelData().getFormatVersion());
+    }
+
     private PlayState play(AnimationEvent<ShowcaseMaidAnimatable> event, String... names) {
         for (String name : names) {
-            if (getAnimation(name) != null) return IAnimationPredicate.predicate(event, name);
+            if (!name.isEmpty() && getAnimation(name) != null) return IAnimationPredicate.predicate(event, name);
         }
         return PlayState.STOP;
     }

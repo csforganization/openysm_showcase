@@ -82,6 +82,8 @@ public final class ShowcaseGameTest {
             if (!action.isEmpty() && !action.equals(lastAction)) {
                 if (action.startsWith("maid-recover ")) {
                     if (!recoverMaids(server, action.split(" "))) helper.fail("waiting for persisted maid entities");
+                } else if (action.equals("maid-walk")) {
+                    walkMaid(helper, server);
                 } else {
                     apply(server, action.split(" "));
                 }
@@ -91,6 +93,22 @@ public final class ShowcaseGameTest {
             if (!Signals.has("done")) helper.fail("waiting for launcher assertions");
             Signals.write("passed", ROLES.size() + " TCP loopback peers verified by dedicated Fabric GameTest");
         });
+    }
+
+    private static void walkMaid(GameTestHelper helper, MinecraftServer server) {
+        var level = server.overworld();
+        int id = Integer.parseInt(Signals.read("maid-ids").split(" ")[0]);
+        if (!(level.getEntity(id) instanceof net.minecraft.world.entity.TamableAnimal maid)) {
+            throw new IllegalStateException("Missing staged maid " + id);
+        }
+        // Pace inside the camera cone on the stage. The ordinary tracker carries each movement.
+        for (int tick = 1; tick <= 80; tick++) {
+            double dx = (tick - 1) % 20 < 10 ? -0.13 : 0.13;
+            helper.runAfterDelay(tick, () -> {
+                maid.move(net.minecraft.world.entity.MoverType.SELF, new net.minecraft.world.phys.Vec3(dx, 0, 0));
+                maid.needsSync = true;
+            });
+        }
     }
 
     private static boolean recoverMaids(MinecraftServer server, String[] input) {
@@ -114,9 +132,14 @@ public final class ShowcaseGameTest {
             case "maid-stage" -> {
                 var level = server.overworld();
                 command(server, "forceload add 8 8");
+                command(server, "forceload add 520 8");
                 level.getChunk(0, 0);
-                command(server, "fill 3 80 3 13 80 13 minecraft:glass");
-                command(server, "fill 3 81 3 13 86 13 minecraft:air");
+                level.getChunk(1, 0);
+                level.getChunk(32, 0);
+                command(server, "fill 3 80 3 20 80 13 minecraft:glass");
+                command(server, "fill 3 81 3 20 86 13 minecraft:air");
+                command(server, "setblock 520 80 8 minecraft:glass");
+                command(server, "fill 520 81 8 520 84 8 minecraft:air");
                 var owner = server.getPlayerList().getPlayer("Publisher");
                 var observer = server.getPlayerList().getPlayer("ViewerA");
                 for (ServerPlayer player : List.of(owner, observer)) {
@@ -148,6 +171,30 @@ public final class ShowcaseGameTest {
                     ids.add(Integer.toString(maid.getId()));
                 }
                 Signals.write("maid-ids", String.join(" ", ids));
+            }
+            case "maid-sit", "maid-stand", "maid-distance", "maid-untrack", "maid-return" -> {
+                var level = server.overworld();
+                var id = Integer.parseInt(Signals.read("maid-ids").split(" ")[0]);
+                if (!(level.getEntity(id) instanceof net.minecraft.world.entity.TamableAnimal maid)) {
+                    throw new IllegalStateException("Missing staged maid " + id);
+                }
+                switch (action) {
+                    case "maid-sit" -> maid.setInSittingPose(true);
+                    case "maid-stand" -> maid.setInSittingPose(false);
+                    case "maid-distance", "maid-untrack", "maid-return" -> {
+                        double x = switch (action) {
+                            case "maid-distance" -> 13.9;
+                            case "maid-untrack" -> 520.5;
+                            default -> 7.05;
+                        };
+                        command(server, "execute in minecraft:overworld run tp " + maid.getUUID() + " " + x + " 81 8.5");
+                        // A same-section move need not wake the GameTest server's entity tracker.
+                        maid.needsSync = true;
+                        if (Math.abs(maid.getX() - x) > 0.01) {
+                            throw new IllegalStateException("Maid " + maid.getUUID() + " did not move to x=" + x + ": " + maid.position());
+                        }
+                    }
+                }
             }
             case "maid-save" -> command(server, "save-all flush");
             case "maid-diagnose" -> {
