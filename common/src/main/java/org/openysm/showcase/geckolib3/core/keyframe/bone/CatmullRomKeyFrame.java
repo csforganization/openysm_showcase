@@ -23,6 +23,16 @@ public class CatmullRomKeyFrame extends BoneKeyFrame {
     }
 
     @Override
+    public Vector3v declaredPrePoint() {
+        return this.endPoint;
+    }
+
+    @Override
+    public Vector3v declaredPostPoint() {
+        return this.postPoint;
+    }
+
+    @Override
     public Vector3f evaluate(ExpressionEvaluator<?> evaluator, float percentCompleted, Vector3f target) {
         if (isBegin(percentCompleted)) {
             return this.beginPoint.eval(evaluator, target);

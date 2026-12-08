@@ -1,6 +1,7 @@
 package org.openysm.showcase.util;
 
 import org.openysm.showcase.client.entity.IPreviewAnimatable;
+import org.openysm.showcase.client.entity.PlayerGeoEntity;
 import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
 import org.openysm.showcase.geckolib3.core.AnimatableEntity;
 import org.openysm.showcase.geckolib3.core.molang.context.IContext;
@@ -11,7 +12,8 @@ import org.openysm.showcase.internal.compat.oculus.OculusCompat;
 
 public final class CameraUtil {
     public static int getCameraType(IContext<? extends Entity> IContext) {
-        if (IContext.entity() == Minecraft.getInstance().player && ModelPreviewRenderer.isFirstPerson()) {
+        if (IContext.entity() == Minecraft.getInstance().player
+                && (IContext.geoInstance() instanceof PlayerGeoEntity || ModelPreviewRenderer.isFirstPerson())) {
             return IContext.mc().options.getCameraType().ordinal();
         }
         return CameraType.THIRD_PERSON_FRONT.ordinal();

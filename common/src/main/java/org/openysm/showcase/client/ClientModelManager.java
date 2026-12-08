@@ -1627,8 +1627,7 @@ public class ClientModelManager {
             for (VehicleModelBundle bundle : assembly.getVehicleModels().values()) {
                 bundle.getModel().freeNativeCache();
             }
-            assembly.getAnimationBundle().getMainModel().freeNativeCache();
-            assembly.getAnimationBundle().getArmModel().freeNativeCache();
+            assembly.getAnimationBundle().freeNativeCaches();
         }
     }
 

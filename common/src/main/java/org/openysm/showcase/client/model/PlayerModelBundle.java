@@ -22,6 +22,10 @@ public class PlayerModelBundle {
 
     private final GeoModel armModel;
 
+    private final FirstPersonAttackEffects firstPersonAttackEffects;
+
+    private final FirstPersonHeldItems firstPersonHeldItems;
+
     private final Object2ReferenceMap<String, Animation> mainAnimations;
 
     private final Object2ReferenceMap<String, Animation> armAnimations;
@@ -55,6 +59,8 @@ public class PlayerModelBundle {
                              String defaultTextureName, AbstractTexture defaultTexture, ModelResourceBundle modelResourceBundle) {
         this.mainModel = mainModel;
         this.armModel = armModel;
+        this.firstPersonAttackEffects = new FirstPersonAttackEffects(mainModel);
+        this.firstPersonHeldItems = new FirstPersonHeldItems(mainModel, mainAnimations);
         this.mainAnimations = mainAnimations;
         this.armAnimations = armAnimations;
         this.conditionManager = conditionManager;
@@ -70,6 +76,20 @@ public class PlayerModelBundle {
 
     public GeoModel getMainModel() {
         return this.mainModel;
+    }
+
+    public FirstPersonAttackEffects firstPersonAttackEffects() {
+        return firstPersonAttackEffects;
+    }
+
+    public FirstPersonHeldItems firstPersonHeldItems() {
+        return firstPersonHeldItems;
+    }
+
+    public void freeNativeCaches() {
+        mainModel.freeNativeCache();
+        armModel.freeNativeCache();
+        firstPersonHeldItems.freeNativeCaches();
     }
 
     public GeoModel getArmModel() {

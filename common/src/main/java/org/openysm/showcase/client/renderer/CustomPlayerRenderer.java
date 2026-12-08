@@ -16,6 +16,8 @@ import org.openysm.showcase.client.renderer.layer.CustomPlayerItemInHandLayer;
 import org.openysm.showcase.client.renderer.layer.CustomPlayerParrotLayer;
 import org.openysm.showcase.event.api.SpecialPlayerRenderEvent;
 import org.openysm.showcase.geckolib3.geo.GeoReplacedEntityRenderer;
+import org.openysm.showcase.geckolib3.geo.NativeModelRenderer;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
@@ -54,6 +56,38 @@ public class CustomPlayerRenderer extends GeoReplacedEntityRenderer<Player, Cust
             return;
         }
         renderEntityWithTexture(capability, renderState, renderEvent.getTextureLocation(), entityYaw, partialTick, poseStack, bufferSource, packedLight);
+    }
+
+    /** Draws the local attack effect on the same world pose as the ordinary player body. */
+    public void submitFirstPersonAttackEffects(LocalPlayer player, PlayerCapability cap, CameraRenderState camera,
+                                               float partialTick, PoseStack poses, SubmitNodeCollector collector) {
+        if (SWarfareCompat.isPlayerAiming(player)) return;
+        var model = cap.getCurrentModel();
+        if (model == null) return;
+        var event = cap.processAnimation(partialTick);
+        if (event == null) return;
+        var effects = cap.getModelAssembly().getAnimationBundle().firstPersonAttackEffects();
+        float[] animation = effects.isolate(model.getMatrixData(), cap.getAnimationData());
+        if (animation == null) return;
+        var renderEvent = new SpecialPlayerRenderEvent(player, cap, cap.getModelId());
+        if (SpecialPlayerRenderEvent.post(renderEvent).isFalse()) return;
+        Identifier override = renderEvent.getTextureLocation();
+        Identifier texture = override == null ? cap.getTextureLocation() : override;
+        var mesh = model.getGeoModel();
+        var material = getRenderType(texture, true, false, mesh.isTranslucentTexture(override == null ? cap.getTextureIndex() : 0));
+        var vanilla = Minecraft.getInstance().getEntityRenderDispatcher().getPlayerRenderer(player);
+        var state = vanilla.createRenderState(player, partialTick);
+        var offset = vanilla.getRenderOffset(state);
+        poses.pushPose();
+        try {
+            poses.translate(state.x - camera.pos.x + offset.x, state.y - camera.pos.y + offset.y, state.z - camera.pos.z + offset.z);
+            applyEntityPose(player, state, poses, event.getModelData(), partialTick);
+            poses.scale(cap.getHeightScale(), cap.getWidthScale(), cap.getHeightScale());
+            NativeModelRenderer.submitMesh(collector, poses, material, texture, mesh, animation, null, 0,
+                    state.lightCoords, packOverlayCoords(player, getHurtOverlayProgress(player, partialTick)), 1, 1, 1, 1);
+        } finally {
+            poses.popPose();
+        }
     }
 
     @Override

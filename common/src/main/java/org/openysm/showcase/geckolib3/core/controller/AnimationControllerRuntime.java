@@ -8,6 +8,7 @@ import org.openysm.showcase.geckolib3.core.AnimatableEntity;
 import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
 import org.openysm.showcase.geckolib3.core.keyframe.AnimationPoint;
 import org.openysm.showcase.geckolib3.core.keyframe.BoneAnimationQueue;
+import org.openysm.showcase.geckolib3.core.keyframe.bone.BoneKeyFrame;
 import org.openysm.showcase.geckolib3.core.molang.value.IValue;
 import org.openysm.showcase.geckolib3.core.snapshot.BoneTopLevelSnapshot;
 import org.openysm.showcase.geckolib3.core.util.EulerNlerpScratch;
@@ -31,6 +32,7 @@ import org.joml.Vector3f;
 
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 public class AnimationControllerRuntime<T extends AnimatableEntity<?>> implements IAnimationController<T> {
 
@@ -429,6 +431,14 @@ public class AnimationControllerRuntime<T extends AnimatableEntity<?>> implement
                 if (this.blendSources.get(i).left().isActive()) {
                     return true;
                 }
+            }
+            return false;
+        }
+
+        @Override
+        public boolean hasActiveScaleTrack(Predicate<List<BoneKeyFrame>> filter) {
+            for (var source : this.blendSources) {
+                if (source.left().isActive() && source.right().hasActiveScaleTrack(filter)) return true;
             }
             return false;
         }

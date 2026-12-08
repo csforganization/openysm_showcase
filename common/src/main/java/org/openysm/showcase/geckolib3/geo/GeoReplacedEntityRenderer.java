@@ -35,7 +35,6 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
-import org.joml.Vector3f;
 import org.openysm.showcase.internal.api.client.RenderLivingBridge;
 
 import java.util.List;
@@ -85,7 +84,6 @@ public abstract class GeoReplacedEntityRenderer<TEntity extends Player, T extend
     }
 
     public void renderEntityWithTexture(T t, S state, @Nullable Identifier identifier, float entityYaw, float partialTick, PoseStack poseStack, SubmitNodeCollector multiBufferSource, int packedLight) {
-        Direction bedOrientation;
         boolean fireRenderEvents = !ModelPreviewRenderer.isPreview();
         if (fireRenderEvents && RenderLivingBridge.firePre(t.getEntity(), this, partialTick, poseStack, multiBufferSource, packedLight)) {
             return;
@@ -140,21 +138,7 @@ public abstract class GeoReplacedEntityRenderer<TEntity extends Player, T extend
             this.dispatchedMat.set(poseStack.last().pose());
             setCurrentModelRenderCycle(EModelRenderCycle.INITIAL);
             poseStack.pushPose();
-            if (entity.getPose() == Pose.SLEEPING && (bedOrientation = entity.getBedOrientation()) != null) {
-                float eyeHeight = entity.getEyeHeight(Pose.STANDING) - 0.1f;
-                poseStack.translate((-bedOrientation.getStepX()) * eyeHeight, 0.0f, (-bedOrientation.getStepZ()) * eyeHeight);
-            }
-            setupRotations(entity, state, poseStack, modelData.lerpedAge, modelData.lerpBodyRot, partialTick, 1.0f);
-            if (t.getEntity().getVehicle() != null) {
-                VehicleCapability.get(t.getEntity().getVehicle()).ifPresent(cap -> {
-                    Vector3f vector3f = cap.getExpressionOffset();
-                    if (vector3f != null) {
-                        poseStack.mulPose(new Quaternionf().rotateZYX(vector3f.z, 0.0f, vector3f.x).invert());
-                    }
-                });
-            }
-            preRenderCallback(entity, poseStack, partialTick);
-            poseStack.translate(0.0f, 0.01f, 0.0f);
+            applyEntityPose(entity, state, poseStack, modelData, partialTick);
             AnimatedGeoModel animatedGeoModel = t.getCurrentModel();
             int textureIndex = identifier == null ? t.getTextureIndex() : 0;
             RenderType renderType = getRenderType(identifier == null ? t.getTextureLocation() : identifier, isBodyVisible(state) && !entity.isInvisibleTo(minecraft.player), minecraft.shouldEntityAppearGlowing(entity), t.getCurrentModel().getGeoModel().isTranslucentTexture(textureIndex));
@@ -179,6 +163,24 @@ public abstract class GeoReplacedEntityRenderer<TEntity extends Player, T extend
             ((LivingEntityRendererAccessor) this).tlm$renderNameTag(state, poseStack, activeCollector, activeCameraState);
         }
         if (fireRenderEvents) RenderLivingBridge.firePost(entity, this, partialTick, poseStack, multiBufferSource, packedLight);
+    }
+
+    protected final void applyEntityPose(TEntity entity, S state, PoseStack poses, EntityModelData modelData, float partialTick) {
+        Direction bedOrientation;
+        if (entity.getPose() == Pose.SLEEPING && (bedOrientation = entity.getBedOrientation()) != null) {
+            float eyeHeight = entity.getEyeHeight(Pose.STANDING) - 0.1f;
+            poses.translate(-bedOrientation.getStepX() * eyeHeight, 0.0f, -bedOrientation.getStepZ() * eyeHeight);
+        }
+        setupRotations(entity, state, poses, modelData.lerpedAge, modelData.lerpBodyRot, partialTick, 1.0f);
+        var vehicle = entity.getVehicle();
+        if (vehicle != null) {
+            VehicleCapability.get(vehicle).ifPresent(cap -> {
+                var offset = cap.getExpressionOffset();
+                if (offset != null) poses.mulPose(new Quaternionf().rotateZYX(offset.z, 0.0f, offset.x).invert());
+            });
+        }
+        preRenderCallback(entity, poses, partialTick);
+        poses.translate(0.0f, 0.01f, 0.0f);
     }
 
     public void render(T entity, S state, float partialTick, PoseStack poseStack, SubmitNodeCollector bufferSource, int packedLightIn, AnimationEvent<?> event, EntityModelData data) {
