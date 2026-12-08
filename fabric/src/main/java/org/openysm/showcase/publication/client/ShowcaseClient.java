@@ -310,6 +310,19 @@ public final class ShowcaseClient {
         return session.previewModel;
     }
 
+    static @Nullable Appearance approvedLocalLook(String model, String sourceHash) {
+        Session session = current;
+        if (session == null || !session.live() || !session.canCosmetics() || session.own.kind() != Kind.CUSTOM) return null;
+        if (session.selfUsesSource && model.equals(session.previewModel) && sourceHash.equals(session.previewSourceHash)) {
+            return session.own;
+        }
+        // A restored LOOK may already be rendered from its approved body when the local catalog finishes.
+        var choice = session.resumeChoice;
+        return choice != null && choice.packageHash().equals(session.own.sha256())
+                && model.equals(ClientModelCatalog.localKey(choice.model())) && sourceHash.equals(choice.sourceHash())
+                ? session.own : null;
+    }
+
     public static boolean animationStateEnabled() {
         Session session = current;
         if (session == null) return false;
@@ -839,7 +852,7 @@ public final class ShowcaseClient {
             requestSelection("", "");
             String label = ClientModelManager.localShowcaseLabel(model);
             if (label == null) status = "pack_failed";
-            else TRANSFERS.upload(this, intent, model, label, texture);
+            else TRANSFERS.upload(this, intent, model, label, texture, sourceHash);
         }
 
         private boolean texture(String model, String texture) {

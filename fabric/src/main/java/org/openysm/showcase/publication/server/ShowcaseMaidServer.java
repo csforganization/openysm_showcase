@@ -11,6 +11,7 @@ import org.openysm.showcase.config.ServerConfig;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.MaidIntegration;
 import org.openysm.showcase.model.ServerModelManager;
 import org.openysm.showcase.publication.LookProtocol;
+import org.openysm.showcase.publication.LookProtocol.Kind;
 import org.openysm.showcase.publication.LookProtocol.MaidAct;
 import org.openysm.showcase.publication.LookProtocol.MaidAction;
 import org.openysm.showcase.publication.LookProtocol.MaidAppearance;
@@ -89,6 +90,7 @@ final class ShowcaseMaidServer {
         Snapshot previous = files.saved.maidSnapshot(maid.getUUID());
         switch (request.action()) {
             case DIRECTORY -> directory(peer, maid, request, previous);
+            case PLAYER_LOOK -> usePlayerLook(peer, editor, maid, request, previous);
             case RESET -> save(peer, intent, maid, previous, blank(Mode.PUBLIC), "maid_restored");
             case VANILLA, LOCAL, PUBLIC -> {
                 Mode mode = switch (request.action()) {
@@ -153,7 +155,7 @@ final class ShowcaseMaidServer {
             result(peer, intent, false, "busy");
         } else {
             editor.checkingTexture = requestId;
-            transfers.checkMaidTexture(entry, request.texture(), status -> {
+            transfers.checkSavedTexture(entry, request.texture(), status -> {
                 editor.checkingTexture = 0;
                 commitTexture(peer, editor, request, previous, state, maid, status);
             });
@@ -220,6 +222,56 @@ final class ShowcaseMaidServer {
             return;
         }
         save(peer, intent, maid, previous, new Entry(model, texture, null, null, null, Mode.PUBLIC), "published");
+    }
+
+    private void usePlayerLook(Peer peer, Editor editor, TamableAnimal maid, MaidSelect request, @Nullable Snapshot previous) {
+        long intent = -request.requestId();
+        Snapshot source = peer.saved;
+        if (!matchesPlayerLook(peer, source, request.model()) || !publicMode(previous)) {
+            result(peer, intent, false, "stale");
+            return;
+        }
+        if (!ShowcaseServer.safeText(request.texture(), false)) {
+            result(peer, intent, false, "invalid_texture");
+            return;
+        }
+        if (editor.checkingTexture != 0) {
+            result(peer, intent, false, "busy");
+            return;
+        }
+        var entry = source.entry();
+        editor.checkingTexture = request.requestId();
+        transfers.checkSavedTexture(entry, request.texture(), status -> {
+            editor.checkingTexture = 0;
+            if (!connected(peer)) return;
+            UUID id = maid.getUUID();
+            if (editor.lastRequestId != request.requestId() || loadedMaid(peer, id) != maid
+                    || files.saved.maidSnapshot(id) != previous || !publicMode(previous)
+                    || !matchesPlayerLook(peer, source, request.model())) {
+                status = "stale";
+            } else if (!mayEdit(peer, maid)) {
+                status = "denied";
+            }
+            if (status != null) {
+                result(peer, intent, false, status);
+                return;
+            }
+            // Like the current card in the player picker, a reselect keeps its chosen texture and playback.
+            Entry selected = previous != null && entry.body().equals(previous.entry().body()) ? previous.entry()
+                    : new Entry(entry.model(), request.texture(), entry.blob(), entry.body(), null, Mode.PUBLIC);
+            save(peer, intent, maid, previous, selected, "published");
+        });
+    }
+
+    private boolean matchesPlayerLook(Peer peer, @Nullable Snapshot source, String expectedHash) {
+        // A digest only confirms intent. Authorization and the body come from the sender's live player publication.
+        return source != null && peer.mode == Mode.PUBLIC && peer.kind == Kind.CUSTOM && peer.saved == source
+                && files.saved.snapshot(peer.id) == source && peer.content != null && source.entry().body() != null
+                && source.entry().body().equals(peer.content.descriptor) && expectedHash.equals(peer.content.descriptor.sha256());
+    }
+
+    private static boolean publicMode(@Nullable Snapshot current) {
+        return (current == null ? ServerConfig.getShowcaseDefaultMaidMode() : current.entry().effectiveMaidMode()) == Mode.PUBLIC;
     }
 
     private static Entry blank(Mode mode) { return new Entry("", "", null, null, null, mode); }

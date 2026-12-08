@@ -28,7 +28,7 @@ GAMETEST = "4.0.23+4a7fa0819e"
 MINIMUM_FABRIC = ("0.19.3", "0.154.0+26.2", "4.0.21+4a7fa0819e")
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.25+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.26+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -520,6 +520,14 @@ def run(args, work):
             from scenario import make_maid_models
             make_maid_models(client_dirs["Publisher"], sound)
             legacy = client_dirs["Publisher"] / "config/openysm_showcase"
+            custom = legacy / "custom"
+            folder = custom / "maid-a"
+            assert folder.resolve(strict=True) == work / "Publisher/config/openysm_showcase/custom/maid-a"
+            source = custom / "maid-a.ysm"
+            subprocess.run([*java_options, "-cp", classpath([*client, mod, fixture]),
+                            "org.openysm.showcase.publication.test.PackedModelFixture", str(folder), str(source)],
+                           cwd=work, env=env, check=True)
+            shutil.rmtree(folder)
             (legacy / "cache/local-picker").mkdir(parents=True)
             (legacy / "cache/local-picker/key").write_bytes(bytes(range(56)))
             (legacy / "client_selection.json").write_text(json.dumps({"model_id": "default", "texture_id": "default"}))

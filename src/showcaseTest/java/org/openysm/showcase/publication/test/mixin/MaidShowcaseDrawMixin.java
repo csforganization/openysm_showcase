@@ -17,6 +17,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 abstract class MaidShowcaseDrawMixin {
     @Unique private static float showcase$entityY;
     @Unique private static float showcase$footY;
+    @Unique private static float showcase$hipY;
     @Unique private static float showcase$footLift;
 
     @Inject(method = "submit", at = @At("HEAD"))
@@ -25,6 +26,7 @@ abstract class MaidShowcaseDrawMixin {
                                        CallbackInfoReturnable<Boolean> result) {
         showcase$entityY = poses.last().pose().m31();
         showcase$footY = Float.NaN;
+        showcase$hipY = Float.NaN;
         showcase$footLift = Float.NaN;
     }
 
@@ -44,11 +46,14 @@ abstract class MaidShowcaseDrawMixin {
         var bones = animated.getGeoModel().bakedBones();
         for (int i = 0; i < bones.size(); i++) {
             var bone = bones.get(i);
-            if (!bone.name.equals("foot_probe")) continue;
-            // The authored foot is a root bone with unit scale, zero rotation and a vertex at Y=0.
-            showcase$footLift = animated.getMatrixData()[i * 12 + 4];
-            var worldFoot = poses.last().pose().transformPosition(new org.joml.Vector3f(0, showcase$footLift / 16, 0));
-            showcase$footY = worldFoot.y - showcase$entityY;
+            float lift = animated.getMatrixData()[i * 12 + 4];
+            // Each authored probe cube translates independently from a fixed bind height.
+            if (bone.name.equals("foot_probe")) {
+                showcase$footLift = lift;
+                showcase$footY = poses.last().pose().transformPosition(new org.joml.Vector3f(0, lift / 16, 0)).y - showcase$entityY;
+            } else if (bone.name.equals("seat_group") || bone.name.equals("hips")) {
+                showcase$hipY = poses.last().pose().transformPosition(new org.joml.Vector3f(0, (10 + lift) / 16, 0)).y - showcase$entityY;
+            }
         }
     }
 
@@ -84,7 +89,7 @@ abstract class MaidShowcaseDrawMixin {
             MaidFixtureClient.observeProbes(nativeState.maid, probes, model.maidBegging());
             MaidFixtureClient.observe(nativeState.maid, model.getModelId() + ":" + model.getCurrentTextureName(),
                     cubeCount, model.getTextureLocation().toString(), roll, syncPitch, model.maidSitting(), state.walkAnimationSpeed,
-                     showcase$footY, showcase$footLift, clip);
+                     showcase$footY, showcase$footLift, showcase$hipY, clip);
         }
     }
 }

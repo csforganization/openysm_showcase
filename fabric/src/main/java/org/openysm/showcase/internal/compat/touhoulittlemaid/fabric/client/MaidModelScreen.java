@@ -209,6 +209,11 @@ public final class MaidModelScreen extends PlayerModelScreen {
             notice = text("local_source_required");
             return;
         }
+        long reused = target.usePlayerLook(model, texture, hash);
+        if (reused != 0) {
+            record(reused);
+            return;
+        }
         minecraft.gui.setScreen(new ConfirmScreen(confirmed -> {
             if (confirmed) {
                 if (!activeTarget() || !target.canShare()) notice = shareGate();
@@ -218,8 +223,9 @@ public final class MaidModelScreen extends PlayerModelScreen {
                 } else if (!busy()) record(target.selectModel(model, texture, hash));
             }
             minecraft.gui.setScreen(this);
-        }, text("confirm"), text("confirm_body", ClientModelCatalog.displayPath(model), texture),
-                text("confirm_upload"), CommonComponents.GUI_CANCEL));
+        }, text("confirm"), text("confirm_source", ClientModelCatalog.displayPath(model), texture).copy()
+                .append("\n\n").append(Component.translatable("gui.openysm_showcase.showcase.public.upload_privacy")),
+                Component.translatable("gui.openysm_showcase.showcase.mode.public"), CommonComponents.GUI_CANCEL));
     }
 
     private void openCurrentTextures() {

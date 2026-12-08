@@ -703,7 +703,7 @@ final class ShowcaseTransfers {
     }
 
     /** Null means the requested texture is a member of this exact saved body. */
-    void checkMaidTexture(ShowcaseSavedLooks.Entry entry, String texture, Consumer<String> completion) {
+    void checkSavedTexture(ShowcaseSavedLooks.Entry entry, String texture, Consumer<String> completion) {
         Path path = files.saved.packagePath(entry.blob());
         if (!files.usableSavedPath(path)) {
             completion.accept("unavailable");

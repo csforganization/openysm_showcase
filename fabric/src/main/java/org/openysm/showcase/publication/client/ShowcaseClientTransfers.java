@@ -155,10 +155,6 @@ final class ShowcaseClientTransfers {
         nextPullAttempt = 0;
     }
 
-    void upload(Connection connection, long intent, String model, String label, String texture) {
-        upload(connection, intent, model, label, texture, null);
-    }
-
     void upload(Connection connection, long intent, String model, String label, String texture, String expectedSourceHash) {
         cancelUpload();
         order = new UploadOrder(connection, intent, model, label, texture, expectedSourceHash, false);
@@ -330,8 +326,7 @@ final class ShowcaseClientTransfers {
 
     private static Packed pack(UploadTransfer transfer) throws IOException {
         if (transfer.cancelled) return null;
-        var source = transfer.expectedSourceHash == null ? ShowcaseModels.localSource(transfer.model)
-                : org.openysm.showcase.client.ClientModelManager.readLocalShowcaseSource(transfer.model, transfer.expectedSourceHash);
+        var source = org.openysm.showcase.client.ClientModelManager.readLocalShowcaseSource(transfer.model, transfer.expectedSourceHash);
         if (source == null) throw new IOException("Local source is unavailable");
         if (transfer.cancelled) return null;
         Path file = Files.createTempFile("openysm-showcase-", ".pack");

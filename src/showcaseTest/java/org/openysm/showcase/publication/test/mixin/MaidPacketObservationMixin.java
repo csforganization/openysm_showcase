@@ -23,6 +23,7 @@ abstract class MaidPacketObservationMixin {
                 && custom.payload() instanceof LookProtocol.ToServer look
                 && !(look.message() instanceof LookProtocol.Hello)) {
             MaidFixtureClient.observeRequest();
+            if (look.message() instanceof LookProtocol.UploadPart part) MaidFixtureClient.observeUploadHeader(part);
             if (look.message() instanceof LookProtocol.MaidForm
                     || look.message() instanceof LookProtocol.MaidValues values && values.configuration()) {
                 MaidFixtureClient.observeConfigRequest();
@@ -53,6 +54,10 @@ abstract class MaidPacketObservationMixin {
                 && custom.payload() instanceof LookProtocol.ToClient look
                 && look.message() instanceof LookProtocol.MaidFormApplied form) {
             MaidFixtureClient.observeForm(form);
+        } else if (packet instanceof ClientboundCustomPayloadPacket custom
+                && custom.payload() instanceof LookProtocol.ToClient look
+                && look.message() instanceof LookProtocol.PullPart part) {
+            MaidFixtureClient.observePullHeader(part);
         }
     }
 }

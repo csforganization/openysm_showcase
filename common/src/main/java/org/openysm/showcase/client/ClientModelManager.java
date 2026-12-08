@@ -496,17 +496,10 @@ public class ClientModelManager {
         return catalog != null && catalog.modelIds().contains(id);
     }
 
-    public static RawYsmModel readLocalShowcaseSource(String id) throws java.io.IOException {
-        var retained = retainedPublication;
-        var source = retained != null && retained.id.equals(id) && retainsPublication(retained)
-                ? retained.source : localShowcaseSource(id);
-        return source == null ? null : readShowcaseSource(source);
-    }
-
-    /** Read the exact current picker source, independent of the player's retained publication. */
+    /** Read the exact picker source used to approve an outgoing LOOK package. */
     public static RawYsmModel readLocalShowcaseSource(String id, String expectedHash) throws java.io.IOException {
         var source = localShowcaseSource(id);
-        if (source == null || !expectedHash.equals(source.modelInfo().getModelHash())) return null;
+        if (source == null || expectedHash == null || !expectedHash.equals(source.modelInfo().getModelHash())) return null;
         return readShowcaseSource(source);
     }
 

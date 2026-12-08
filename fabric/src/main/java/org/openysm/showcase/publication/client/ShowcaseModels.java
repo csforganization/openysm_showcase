@@ -33,7 +33,6 @@ import net.fabricmc.api.Environment;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.player.Player;
 
-import java.io.IOException;
 import java.util.Map;
 import java.util.UUID;
 import java.util.WeakHashMap;
@@ -50,10 +49,6 @@ public final class ShowcaseModels {
 
     public static boolean hasLocalSource(String id) {
         return ClientModelManager.hasLocalShowcaseSource(id);
-    }
-
-    public static RawYsmModel localSource(String id) throws IOException {
-        return ClientModelManager.readLocalShowcaseSource(id);
     }
 
     public static ModelAssembly assemble(RawYsmModel raw) {

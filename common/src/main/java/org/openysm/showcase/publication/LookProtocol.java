@@ -17,7 +17,7 @@ import java.util.UUID;
 
 /** Versioned independently of Showcase’s directory transport and runtime package. */
 public final class LookProtocol {
-    public static final int VERSION = 13;
+    public static final int VERSION = 14;
     public static final int CHUNK_BYTES = 24 * 1024;
     public static final int PULL_WINDOW = 8;
     public static final int BYTES_PER_MB = 1 << 20;
@@ -76,8 +76,9 @@ public final class LookProtocol {
             MaidSelect, MaidAct, MaidValues, MaidForm, MaidEvent, MaidTexture {}
     public record Hello(boolean localOnly, boolean maidModels) implements Request {}
     public record Select(long intent, Mode mode, String directory, String texture) implements Request {}
-    public enum MaidAction { DIRECTORY, UPLOAD, RESET, CANCEL, VANILLA, LOCAL, PUBLIC }
+    public enum MaidAction { DIRECTORY, UPLOAD, RESET, CANCEL, VANILLA, LOCAL, PUBLIC, PLAYER_LOOK }
     /** Positive edit IDs use the corresponding negative intent for the shared upload lane. */
+    /** PLAYER_LOOK carries the expected digest of the sender’s current approved player appearance in model. */
     public record MaidSelect(long requestId, int entityId, UUID maid, MaidAction action,
                              String model, String texture) implements Request {}
     public record MaidTexture(long requestId, UUID maid, long revision, String texture) implements Request {}

@@ -703,17 +703,17 @@ public final class ShowcaseTransferPressureSmoke {
                     model.descriptor().unpackedBytes());
             var wrong = new ShowcaseSavedLooks.Entry(entry.model(), entry.texture(), entry.blob(), wrongDescriptor);
             var rejected = new CompletableFuture<String>();
-            transfers.checkMaidTexture(wrong, "skin1", rejected::complete);
+            transfers.checkSavedTexture(wrong, "skin1", rejected::complete);
             await(rejected::isDone);
             check("unavailable".equals(rejected.join()), "matching name cannot validate an incorrect digest");
 
             var verified = new CompletableFuture<String>();
             transfers.pull(viewer, new Pull(1, maid, saved.revision(), 0, true), now);
-            transfers.checkMaidTexture(entry, "skin1", verified::complete);
+            transfers.checkSavedTexture(entry, "skin1", verified::complete);
             await(verified::isDone);
             check(verified.join() == null, "cold exact body contains the second authored texture");
             var missing = new CompletableFuture<String>();
-            transfers.checkMaidTexture(entry, "missing", missing::complete);
+            transfers.checkSavedTexture(entry, "missing", missing::complete);
             check(missing.isDone() && "invalid_texture".equals(missing.join()), "warm metadata rejects absent texture");
             check(files.saved.putMaidTexture(maid, saved, "skin1"), "persist texture-only edit");
             var updated = files.saved.maidSnapshot(maid);

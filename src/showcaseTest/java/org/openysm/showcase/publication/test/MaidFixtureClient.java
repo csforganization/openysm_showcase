@@ -64,6 +64,20 @@ public final class MaidFixtureClient implements ClientModInitializer {
     private static final int TARGET_OUTLINE = 0xFFFFCC55;
     private static final Map<UUID, Draw> DRAWS = new HashMap<>();
     private static final AtomicLong REQUESTS = new AtomicLong();
+    private static volatile String maidUploadHeader = "";
+    private static volatile String playerUploadHeader = "";
+    private static volatile String lookPullHeader = "";
+
+    public static void observeUploadHeader(LookProtocol.UploadPart part) {
+        if (part.offset() != 0 || part.bytes().length < 8) return;
+        String header = java.util.HexFormat.of().formatHex(part.bytes(), 0, 8);
+        if (part.intent() < 0) maidUploadHeader = header;
+        else playerUploadHeader = header;
+    }
+
+    public static void observePullHeader(LookProtocol.PullPart part) {
+        if (part.offset() == 0 && part.bytes().length >= 8) lookPullHeader = java.util.HexFormat.of().formatHex(part.bytes(), 0, 8);
+    }
     private static final Map<UUID, OutlineDraw> OUTLINES = new HashMap<>();
     private record OutlineDraw(int color, long count, UUID hit, boolean sneaking, boolean selected) {}
     private static final Map<UUID, LookProtocol.MaidAppearance> APPEARANCES = new ConcurrentHashMap<>();
@@ -72,7 +86,7 @@ public final class MaidFixtureClient implements ClientModInitializer {
     private static final Map<UUID, Long> APPEARANCE_PACKETS = new ConcurrentHashMap<>();
     private static final Map<UUID, Long> STATE_PACKETS = new ConcurrentHashMap<>();
     private record Draw(String body, long count, int cubes, String texture, float roll, float syncPitch, boolean sitting, float walkSpeed,
-                        float footWorldY, float footLift, String clip) {}
+                        float footWorldY, float footLift, float hipWorldY, String clip) {}
     private static final Map<UUID, Boolean> BEGGING = new HashMap<>();
     private static final Map<UUID, Map<String, Float>> PROBES = new HashMap<>();
     public static void observeProbes(EntityMaid maid, Map<String, Float> probes, boolean begging) {
@@ -139,14 +153,14 @@ public final class MaidFixtureClient implements ClientModInitializer {
 
     public static void observe(EntityMaid maid, String body) {
         if (Minecraft.getInstance().gui.screen() == null) NATIVE_FRAMES.merge(maid.getUUID(), 1, Integer::sum);
-        observe(maid, body, 0, "", Float.NaN, Float.NaN, false, 0, Float.NaN, Float.NaN, "native");
+        observe(maid, body, 0, "", Float.NaN, Float.NaN, false, 0, Float.NaN, Float.NaN, Float.NaN, "native");
     }
 
     public static void observe(EntityMaid maid, String body, int cubes, String texture, float roll, float syncPitch, boolean sitting, float walkSpeed,
-                               float footWorldY, float footLift, String clip) {
+                               float footWorldY, float footLift, float hipWorldY, String clip) {
         if (Minecraft.getInstance().gui.screen() != null) return;
         DRAWS.compute(maid.getUUID(), (id, previous) ->
-                new Draw(body, previous == null ? 1 : previous.count() + 1, cubes, texture, roll, syncPitch, sitting, walkSpeed, footWorldY, footLift, clip));
+                new Draw(body, previous == null ? 1 : previous.count() + 1, cubes, texture, roll, syncPitch, sitting, walkSpeed, footWorldY, footLift, hipWorldY, clip));
     }
 
     private void tick(Minecraft client) {
@@ -210,6 +224,14 @@ public final class MaidFixtureClient implements ClientModInitializer {
         state.append("requests=").append(REQUESTS.get()).append('\n');
         state.append("width=").append(client.getWindow().getGuiScaledWidth()).append('\n');
         state.append("height=").append(client.getWindow().getGuiScaledHeight()).append('\n');
+        state.append("selfMode=").append(ShowcaseClient.mode()).append('\n');
+        state.append("maidUploadHeader=").append(maidUploadHeader).append('\n');
+        state.append("playerUploadHeader=").append(playerUploadHeader).append('\n');
+        state.append("lookPullHeader=").append(lookPullHeader).append('\n');
+        var publisher = level.players().stream().filter(player -> player.getScoreboardName().equals("Publisher")).findFirst().orElse(null);
+        var playerLook = publisher == null ? null : ShowcaseClient.appearance(publisher.getUUID());
+        state.append("playerLook=").append(playerLook == null ? "" : playerLook.sha256()).append('\n');
+        state.append("playerLookReady=").append(playerLook != null && ShowcaseClient.remoteAssembly(publisher.getUUID()) != null).append('\n');
         state.append("packs=").append(WireTap.PACK_CALLS.get()).append('\n');
         state.append("offers=").append(WireTap.OFFERS.get()).append('\n');
         state.append("up=").append(WireTap.UP_BYTES.get()).append('\n');
@@ -308,6 +330,7 @@ public final class MaidFixtureClient implements ClientModInitializer {
                 state.append("walkSpeed").append(i).append('=').append(draw.walkSpeed()).append('\n');
                 state.append("footWorldY").append(i).append('=').append(draw.footWorldY()).append('\n');
                 state.append("footLift").append(i).append('=').append(draw.footLift()).append('\n');
+                state.append("hipWorldY").append(i).append('=').append(draw.hipWorldY()).append('\n');
                 state.append("clip").append(i).append('=').append(draw.clip()).append('\n');
             }
         }
@@ -519,6 +542,28 @@ public final class MaidFixtureClient implements ClientModInitializer {
                 click(screen, requiredWidget(screen, "gui.openysm_showcase.config.done"));
                 check(client.gui.screen() instanceof ModernAnimationRouletteScreen, "Settings Done lost the targeted wheel");
             }
+            case "player-public" -> ShowcaseClient.setMode(LookProtocol.Mode.PUBLIC);
+            case "player-local" -> ShowcaseClient.setMode(LookProtocol.Mode.LOCAL);
+            case "player-select" -> {
+                var model = ClientModelManager.getModelAssemblyMap().keySet().stream()
+                        .filter(id -> id.endsWith(action[1])).findFirst().orElseThrow();
+                check(ShowcaseClient.select(model, "surface"), "The regular player publisher did not handle the card");
+            }
+            case "reselect-player-look" -> {
+                var maid = maids[1];
+                if (maid == null) return false;
+                var target = ShowcaseMaidClient.bind(maid);
+                String model = ClientModelCatalog.localKey("maid-b");
+                String sourceHash = ClientModelManager.localShowcaseSourceHash(model);
+                check(target != null && sourceHash != null && target.usePlayerLook(model, "surface", sourceHash) > 0,
+                        "The approved player reference could not be reapplied");
+            }
+            case "reject-look" -> {
+                var maid = maids[1];
+                check(maid != null, "Expected a tracked maid for the invalid reference test");
+                ClientPlayNetworking.send(new LookProtocol.ToServer(new LookProtocol.MaidSelect(
+                        8000, maid.getId(), maid.getUUID(), LookProtocol.MaidAction.PLAYER_LOOK, action[1], "surface")));
+            }
             case "world" -> client.gui.setScreen(null);
             case "escape" -> {
                 check(screen != null, "Escape expected an open screen");
@@ -554,7 +599,7 @@ public final class MaidFixtureClient implements ClientModInitializer {
             }
             case "player-preferences" -> {
                 ShowcaseClient.setMode(LookProtocol.Mode.LOCAL);
-                var model = ClientModelCatalog.localKey("maid-a");
+                var model = ClientModelCatalog.localKey("maid-a.ysm");
                 if (!ClientModelManager.hasLocalShowcaseSource(model)) return false;
                 org.openysm.showcase.client.ClientOnlySelection.save(model, "surface");
             }
@@ -600,7 +645,7 @@ public final class MaidFixtureClient implements ClientModInitializer {
             }
             case "confirm", "cancel" -> {
                 if (!(screen instanceof ConfirmScreen)) return false;
-                click(screen, requiredWidget(screen, action[0].equals("confirm") ? PREFIX + "confirm_upload" : "gui.cancel"));
+                click(screen, requiredWidget(screen, action[0].equals("confirm") ? SHOWCASE + "mode.public" : "gui.cancel"));
                 check(client.gui.screen() instanceof MaidModelScreen, "Consent did not return to the maid picker");
             }
             case "window" -> client.getWindow().setWindowed(Integer.parseInt(action[1]), Integer.parseInt(action[2]));

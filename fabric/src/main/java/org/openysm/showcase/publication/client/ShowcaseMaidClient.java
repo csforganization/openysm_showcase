@@ -183,6 +183,10 @@ public final class ShowcaseMaidClient {
             return session.selectModel(this, model, texture, expectedSourceHash);
         }
 
+        public long usePlayerLook(String model, String texture, String sourceHash) {
+            return session.usePlayerLook(this, model, texture, sourceHash);
+        }
+
         public boolean isCurrentModel(String model) {
             return active() && session.isCurrentModel(this, model);
         }
@@ -385,10 +389,21 @@ public final class ShowcaseMaidClient {
         if (label.length() > 128) return report("directory_denied");
         if (!policy.get().limits().uploads()) return report("uploads_disabled");
         if (transfers.uploadBusy()) return report("busy");
-        var upload = new UploadSource(model, expectedSourceHash, target.confirmed);
+        var upload = new PublicationSource(model, expectedSourceHash, target.confirmed, null);
         long id = request(target, maid, MaidAction.UPLOAD, "", texture, upload);
         if (pending != null) transfers.upload(connection, -id, model, label, texture, expectedSourceHash);
         return id;
+    }
+
+    private long usePlayerLook(Target target, String model, String texture, String sourceHash) {
+        var maid = target.living();
+        if (pending != null || !target.canEdit(maid) || target.mode() != Mode.PUBLIC
+                || !sourceHash.equals(ClientModelManager.localShowcaseSourceHash(model))) return 0;
+        Appearance approved = ShowcaseClient.approvedLocalLook(model, sourceHash);
+        if (approved == null) return 0;
+        ++requestId;
+        var source = new PublicationSource(model, sourceHash, target.confirmed, approved.sha256());
+        return request(target, maid, MaidAction.PLAYER_LOOK, approved.sha256(), texture, source);
     }
 
     private long changeTexture(Target target, RenderLook expected, String texture) {
@@ -434,16 +449,16 @@ public final class ShowcaseMaidClient {
     }
 
     private long request(Target target, @Nullable TamableAnimal maid, MaidAction action, String model, String texture,
-                         @Nullable UploadSource upload) {
+                         @Nullable PublicationSource source) {
         int entityId = maid == null ? -1 : maid.getId();
         if (!connection.send(new MaidSelect(requestId, entityId, target.uuid, action, model, texture))) {
             return report("upload_disconnected");
         }
-        return startPending(target, entityId, action, upload);
+        return startPending(target, entityId, action, source);
     }
 
-    private long startPending(Target target, int entityId, @Nullable MaidAction action, @Nullable UploadSource upload) {
-        pending = new Pending(requestId, entityId, target, action, connection.tickNow() + REQUEST_TIMEOUT, upload);
+    private long startPending(Target target, int entityId, @Nullable MaidAction action, @Nullable PublicationSource source) {
+        pending = new Pending(requestId, entityId, target, action, connection.tickNow() + REQUEST_TIMEOUT, source);
         status = "";
         return requestId;
     }
@@ -463,7 +478,10 @@ public final class ShowcaseMaidClient {
     void result(UploadResult result) {
         if (pending == null || result.intent() != -pending.id) return;
         if (result.ok() && pending.action == MaidAction.UPLOAD) transfers.uploadResult(connection, result);
-        else finish(result.status(), false);
+        else {
+            if (result.ok() && pending.action == MaidAction.PLAYER_LOOK) rememberPublishedSource(pending);
+            finish(result.status(), false);
+        }
     }
 
     void uploadStatus(long intent, String value) {
@@ -480,11 +498,13 @@ public final class ShowcaseMaidClient {
     }
 
     private void rememberPublishedSource(Pending edit) {
-        UploadSource source = edit.upload;
+        PublicationSource source = edit.source;
         MaidAppearance look = edit.target.confirmed;
-        String completedHash = transfers.completedUploadHash(connection, -edit.id);
-        // The server echoes the committed body before the result for this upload.
-        if (source == null || !hasBody(look) || completedHash == null || !completedHash.equals(look.sha256())
+        if (source == null || !hasBody(look)) return;
+        String completedHash = source.approvedBody() != null ? source.approvedBody()
+                : transfers.completedUploadHash(connection, -edit.id);
+        // The server echoes the committed body before acknowledging the selection.
+        if (completedHash == null || !completedHash.equals(look.sha256())
                 || look.revision() == 0 || !look.model().equals(ClientModelCatalog.displayPath(source.model()))) return;
         MaidAppearance previous = source.previousLook();
         if (previous != null && (look == previous || look.revision() < previous.revision())) return;
@@ -972,10 +992,11 @@ public final class ShowcaseMaidClient {
         }
     }
 
-    private record UploadSource(String model, String sourceHash, @Nullable MaidAppearance previousLook) {}
+    private record PublicationSource(String model, String sourceHash, @Nullable MaidAppearance previousLook,
+                                     @Nullable String approvedBody) {}
 
     private record Pending(long id, int entityId, Target target, @Nullable MaidAction action, long deadline,
-                           @Nullable UploadSource upload) {}
+                           @Nullable PublicationSource source) {}
 
     private static final class Ref {
         MaidAppearance look;

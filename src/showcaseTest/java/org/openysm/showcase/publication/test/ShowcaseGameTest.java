@@ -250,6 +250,10 @@ public final class ShowcaseGameTest {
                 if (mount != null) mount.discard();
                 command(server, "tp " + maid.getUUID() + " 7.05 81 8.5");
             }
+            case "maid-player-in-view" -> {
+                command(server, "execute in minecraft:overworld run tp Publisher 8.25 81.25 10.0 180 15");
+                command(server, "execute in minecraft:overworld run tp ViewerA 8.0 81.25 4.5 0 12");
+            }
             case "maid-refocus" -> {
                 command(server, "execute in minecraft:overworld run tp Publisher 8.0 81.25 5.7 0 18");
                 command(server, "execute in minecraft:overworld run tp ViewerA 6.1 81.25 5.7 0 18");

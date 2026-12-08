@@ -1912,8 +1912,8 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
              and get(role, "managerDefaultMode") == mode and get(role, "limitsDefaultMode") == mode
              and get(role, "limitsInputs") == f"{cap},4,4,2,16" and get(role, "limitsSaveActive") == "false")
 
-    wait("generation 13 peers start in Local", lambda: all(
-        get(role, "protocolGeneration") == "13" and get(role, "policyDefaultMaidMode") == "VANILLA"
+    wait("generation 14 peers start in Local", lambda: all(
+        get(role, "protocolGeneration") == "14" and get(role, "policyDefaultMaidMode") == "VANILLA"
         and mode_is(role, "LOCAL") for role in roles))
     settings("LOCAL", 8)
     wait("the retained local source is indexed", lambda: get(PUBLISHER, "localSource") == "true")
@@ -1930,7 +1930,7 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
     require(get(PUBLISHER, "rows") == "0", "The denied request exposed management rows")
     action("menu-close ordinary", PUBLISHER)
     settings("LOCAL", 8)
-    note("Generation 13 defaults to Local. An ordinary client saw no operator entry and its wire edit was denied.")
+    note("Generation 14 defaults to Local. An ordinary client saw no operator entry and its wire edit was denied.")
 
     action("op")
     action("op-viewer-a")
@@ -2064,6 +2064,7 @@ def make_maid_models(instance, sound):
     for name, seed, cubes in (("maid-a", 1206, 2), ("maid-b", 1208, 1)):
         make_model(instance, name=name, size=32, seed=seed, with_action=True, alternate_texture=True)
         folder = instance / "config/openysm_showcase/custom" / name
+        support = "seat_group" if name == "maid-a" else "hips"
         for filename in ("main.json", "arm.json"):
             path = folder / filename
             geometry = json.loads(path.read_text())
@@ -2076,6 +2077,10 @@ def make_maid_models(instance, sound):
                 bone["cubes"].append({"origin": [4, 13, -2], "size": [6, 4, 4], "uv": [0, 0]})
             bones.append({"name": "foot_probe", "pivot": [0, 0, 0],
                           "cubes": [{"origin": [-1, 0, -1], "size": [2, 1, 2], "uv": [0, 0]}]})
+            bones.append({"name": support, "pivot": [0, 12, 0],
+                          "cubes": [{"origin": [-2, 10, -2], "size": [4, 4, 4], "uv": [0, 0]}]})
+            if name == "maid-a":
+                bones.append({"name": "SeatLocator", "parent": support, "pivot": [0, 10, 0]})
             for probe in ("health_probe", "roaming_probe", "number_probe", "string_probe"):
                 bones.append({"name": probe, "pivot": [0, 0, 0]})
             path.write_text(json.dumps(geometry))
@@ -2110,6 +2115,7 @@ def make_maid_models(instance, sound):
                                                                    "0.5": [0, 0, high], "1.0": [0, 0, low]}}}}
                    for motion, low, high in (("idle", 12, 36), ("walk", 48, 72), ("run", 75, 89), ("sit", 92, 109))}
         motions["sit"]["bones"]["foot_probe"] = {"position": [0, 6, 0]}
+        motions["sit"]["bones"][support] = {"position": [0, 2, 0]}
         probes = {"health_probe": "q.health", "roaming_probe": "v.roaming.fixture_state",
                   "number_probe": "v.fixture_number", "string_probe": "v.fixture_radio == 'cobalt' ? 1 : (v.fixture_radio == 'ochre' ? 2 : 0)"}
         for clip in (*motions.values(), *extra["animations"].values()):
@@ -2207,9 +2213,9 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     def stays_original(role, index):
         return get(role, f"draw{index}") == original[role][index] and not get(role, f"model{index}")
 
-    wait("generation 13 negotiates initial Vanilla maids and Local players", lambda: all(
+    wait("generation 14 negotiates initial Vanilla maids and Local players", lambda: all(
         get(role, "policy") == "true" and get(role, "operator") == "false"
-        and get(role, "protocolGeneration") == "13" and get(role, "defaultMaidMode") == "VANILLA"
+        and get(role, "protocolGeneration") == "14" and get(role, "defaultMaidMode") == "VANILLA"
         and get(role, "defaultMode") == "LOCAL" and get(role, "persistActions") == "false" for role in (owner, observer)))
     config = work / "server/config/openysm_showcase-server.toml"
     initial_config = tomllib.loads(config.read_text())["showcase"]
@@ -2271,9 +2277,9 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     wait("switching to Local reveals the privately retained model", lambda:
          get(owner, "draw0").endswith("maid-b:surface") and get(owner, "draw1") == original[owner][1])
     open_maid(0, "local-card")
-    card("maid-a", "local-card")
+    card("maid-a.ysm", "local-card")
     wait("one Local card press immediately applies the selected model in the picker", lambda:
-         get(owner, "model0").endswith("maid-a") and get(owner, "texture0") == "surface"
+         get(owner, "model0").endswith("maid-a.ysm") and get(owner, "texture0") == "surface"
          and get(owner, "screen") == "MaidModelScreen")
     card("maid-b", "local-gait")
     wait("the second Local card press directly restores the gait fixture", lambda:
@@ -2284,7 +2290,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     require(tuple(get(observer, f"draw{i}") for i in (0, 1)) == original[observer]
             and model_work(owner) == model_work(observer) == (0, 0, 0, 0, 0),
             "Local card selection leaked a model or prepared a transfer")
-    note("Generation 13 started in Vanilla for maids and Local for players. A Vanilla card retained the private look while both clients drew the native body. Switching to Local revealed it and further card presses changed it directly with zero packing or transfer.")
+    note("Generation 14 started in Vanilla for maids and Local for players. A Vanilla card retained the private look while both clients drew the native body. Switching to Local revealed it and further card presses changed it directly with zero packing or transfer.")
 
     def sample_roll(role, description, low, high, *, sitting=False, moving=False, covered=None):
         observation = []
@@ -2329,11 +2335,12 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
 
     idle_y = sample_roll(owner, "idle", 0.16, 0.72, covered="footWorldY0")
     server("maid-sit")
-    sit_y = sample_roll(owner, "seated", 1.57, 1.94, sitting=True, covered="footWorldY0")
-    require(all(math.isfinite(y) and abs(y - 0.01) < 0.065 for y, _ in idle_y + sit_y)
-            and all(abs(lift - 6.0) < 0.05 for _, lift in sit_y),
-            f"Expected ground contact with the authored seat lift, got (contact, lift): standing={idle_y}, seated={sit_y}")
-    note(f"The submitted foot vertex stayed at ground height with the authored six-pixel seat lift: standing={idle_y}, seated={sit_y}.")
+    sit_y = sample_roll(owner, "seated", 1.57, 1.94, sitting=True, covered="hipWorldY0")
+    require(all(abs(y - 0.01) < 0.04 for y, _ in idle_y)
+            and all(abs(y - 0.01) < 0.04 and abs(lift - 6.0) < 0.05 for y, lift in sit_y)
+            and -0.44 < float(get(owner, "footWorldY0")) < -0.28,
+            f"Expected standing feet and seated hips to contact the floor: standing={idle_y}, seated={sit_y}")
+    note(f"Standing foot contacts {idle_y}. Seated pelvis contacts {sit_y}; feet are {get(owner, 'footWorldY0')} blocks below the hip anchor.")
     server("maid-stand")
     sample_roll(owner, "standing again", 0.16, 0.72)
 
@@ -2353,7 +2360,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     paced("walk", "main walk", low=0.81, high=1.27)
     paced("fast", "main run", low=1.30, high=1.57)
     initial = {role: state(role) for role in (owner, observer)}
-    require(initial[owner]["cubes0"] == "2", "Local maid-b did not submit its authored geometry and foot probe")
+    require(initial[owner]["cubes0"] == "3", "Local maid-b did not submit its authored geometry and foot probe")
 
     def same_level_and_players():
         return all(get(role, "level") == initial[role]["level"] and get(role, "onStage") == "true"
@@ -2379,14 +2386,14 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     require(model_work(owner) == model_work(observer) == (0, 0, 0, 0, 0),
             "Distant or off-tracked Local texture selection prepared or sent model bytes")
     mode("PUBLIC", "untracked")
-    card("maid-a", "off-tracked-veto")
+    card("maid-a.ysm", "off-tracked-veto")
     wait("new Public local card opens consent without preparing publication", lambda: get(owner, "screen") == "ConfirmScreen")
     require(model_work(owner) == (0, 0, 0, 0, 0), "The Public consent prompt initiated publication before confirmation")
     if args.evidence_dir:
         screenshot(owner, "off-tracked-consent")
     client(owner, "cancel off-tracked-veto")
     require(model_work(owner) == (0, 0, 0, 0, 0), "Vetoing Public consent prepared or sent model bytes")
-    card("maid-a", "off-tracked-confirm")
+    card("maid-a.ysm", "off-tracked-confirm")
     client(owner, "confirm off-tracked-confirm")
     wait("server confirms upload for the same bound UUID with no tracked client entity", lambda:
          get(owner, "result").endswith(":true:published") and get(owner, "tracked") == "false,true")
@@ -2399,7 +2406,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
                  and get(role, "instance0") != initial[role]["instance0"]
                  and get(role, "instance1") == initial[role]["instance1"] for role in (owner, observer))
          and all(get(role, "draw0").startswith("showcase:") and get(role, "draw0").endswith(":surface")
-                 and get(role, "cubes0") == "3" and get(role, "draw1") == original[role][1] for role in (owner, observer)))
+                 and get(role, "cubes0") == "4" and get(role, "draw1") == original[role][1] for role in (owner, observer)))
     first_draw = get(observer, "draw0")
     digest = first_draw.split(":")[1]
     wait("both clients draw the exact published body", lambda: get(owner, "draw0") == first_draw)
@@ -2409,7 +2416,14 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
             f"Expected one confirmed upload and one cold observer pull, got {first} and {cold}")
     wait("dedicated server stores one exact shared body file", lambda: len(bodies()) == 1)
     blob, = bodies()
-    require(hashlib.sha256(blob.read_bytes()).hexdigest() == digest, "Stored body SHA-256 differed from both rendered bodies")
+    packed = blob.read_bytes()
+    original_source = work / owner / "config/openysm_showcase/custom/maid-a.ysm"
+    look_header = "59534d4c00000005"
+    require(hashlib.sha256(packed).hexdigest() == digest and packed[:8].hex() == look_header
+            and packed != original_source.read_bytes() and all(get(role, key) == look_header for role, key in
+                ((owner, "maidUploadHeader"), (observer, "lookPullHeader"))),
+            "Maid upload/pull and persisted bytes must use LOOK v5 instead of the imported archive")
+    note(f"The real .ysm input was {original_source.stat().st_size} bytes. Upload, disk and received body carried the LOOK v5 header and {len(packed)} bytes.")
     owner_config = work / owner / "config/openysm_showcase"
     preference_dirs = ("server-appearances", "maid-appearances")
     for name in preference_dirs:
@@ -2580,8 +2594,8 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     server("maid-save")
     signals, watch = reboot()
     maid_default("VANILLA")
-    wait("fresh generation 13 maid clients are ordinary again", lambda: all(
-         get(role, "policy") == "true" and get(role, "protocolGeneration") == "13" and get(role, "operator") == "false"
+    wait("fresh generation 14 maid clients are ordinary again", lambda: all(
+         get(role, "policy") == "true" and get(role, "protocolGeneration") == "14" and get(role, "operator") == "false"
          for role in peers))
     server("maid-stage")
     wait("both restarted clients reach the saved platform", lambda: all(get(role, "onStage") == "true" for role in peers))
@@ -2598,7 +2612,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
          get(owner, "selectedMode") == "PUBLIC" and get(owner, "textureButton") == "true")
     repeat_before = {role: state(role) for role in peers}
     repeat_work = {role: model_work(role) for role in peers}
-    client(owner, "current-card maid-a same-public-card-reboot")
+    client(owner, "current-card maid-a.ysm same-public-card-reboot")
     textures(f"showcase:{digest}", "accent", "same-public-card-reboot")
     client(owner, "texture-back same-public-card-reboot")
     close_maid(0, "same-public-card-reboot")
@@ -2640,7 +2654,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
             "Selecting the directory model sent or prepared a Showcase body")
 
     open_maid(1, "second-share")
-    card("maid-a", "second-share")
+    card("maid-a.ysm", "second-share")
     client(owner, "confirm second-share")
     close_maid(1, "second-share")
     second_draw = f"showcase:{digest}:surface"
@@ -2748,7 +2762,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
             for probe, expected in (("roaming", 17), ("number", 23), ("string", 1)))
     wait("typed roaming, plain numeric timeline and string config reach actual rendered probes", lambda:
          all(typed_pose(role) for role in peers))
-    note(f"Wire v13 decoded roaming and plain numeric writes as numbers and the authored radio as a string. "
+    note(f"Wire v14 decoded roaming and plain numeric writes as numbers and the authored radio as a string. "
          f"Observer {observer} rendered 17, 23 and cobalt for maid {maid_uuids[0]} and received {get(observer, 'values0')}.")
 
     def sync_drawn(role):
@@ -2877,8 +2891,9 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
             get(role, "vehicle0") == mount_id and get(role, "passenger0") == "true"
             and get(role, "clip0").endswith(" -> sit") and get(role, "draw0") == first_draw
             and abs(float(get(role, "footLift0") or "nan") - 6.0) < 0.06
-            and -0.04 <= float(get(role, "footWorldY0") or "nan") < 0.23 for role in peers))
-        note(f"{mount}: rendered the authored seat above entity {mount_id}; rider Y offsets {get(owner, 'rideY0')} / {get(observer, 'rideY0')}.")
+            and abs(float(get(role, "hipWorldY0") or "nan") - 0.01) < 0.045
+            and -0.44 < float(get(role, "footWorldY0") or "nan") < -0.28 for role in peers))
+        note(f"{mount}: placed the seated hips at the native attachment; observer hip={get(observer, 'hipWorldY0')} and feet={get(observer, 'footWorldY0')} blocks relative to attachment.")
         server(f"maid-dismount {mount}")
         wait(f"dismount from {mount}", lambda: all(get(role, "passenger0") == "false" for role in peers))
     server("maid-cake chase")
@@ -2891,6 +2906,49 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     wait("both clients bind a rendered vanilla arrow to the exact Public maid and model revision", lambda:
          all(get(role, "maidArrow") == f"{maid_uuids[0]}:{get(role, 'revision0')}" for role in (owner, observer)))
     note(f"Both clients bound the actual arrow to maid {maid_uuids[0]} and her authored Public projectile model.")
+
+    server("maid-player-in-view")
+    client(owner, "player-public publish-seat-look")
+    wait("own player is in Public mode", lambda: get(owner, "selfMode") == "PUBLIC")
+    client(owner, "player-select maid-b")
+    wait("observer has assembled the player's distinct LOOK", lambda: len(get(observer, "playerLook")) == 64
+         and get(observer, "playerLookReady") == "true" and get(owner, "playerUploadHeader") == look_header)
+    shared_hash = get(observer, "playerLook")
+    wait("player and original maid bodies are both preserved", lambda: len(bodies()) == 2)
+    confirmed_body = next(body for body in bodies() if body != blob)
+    require(hashlib.sha256(confirmed_body.read_bytes()).hexdigest() == shared_hash, "Observed player LOOK does not match saved body")
+    before_reuse = {role: model_work(role) for role in peers}
+    client(observer, "reject-look " + shared_hash)
+    wait("an ordinary nonowner cannot attach a digest to the maid", lambda: get(observer, "result") == "-8000:false:denied")
+    open_maid(1, "reuse-player-look")
+    card("maid-b", "reuse-player-look")
+    wait("the maid card applies the approved LOOK directly", lambda: all(get(role, "sha1") == shared_hash for role in peers)
+         and get(owner, "screen") == "MaidModelScreen")
+    close_maid(1, "reuse-player-look")
+    second_draw = f"showcase:{shared_hash}:surface"
+    wait("both clients draw the same player LOOK on the maid", lambda: all(get(role, "draw1") == second_draw for role in peers))
+    shared_maid = json.loads(blob.with_name(f"maid-{maid_uuids[1]}.json").read_text())
+    require(shared_maid["blob"] == confirmed_body.stem and model_work(owner)[:3] == before_reuse[owner][:3]
+            and model_work(observer) == before_reuse[observer],
+            "Applying the confirmed player LOOK repacked, reuploaded or repulled a warm body")
+    open_maid(1, "reused-look-texture")
+    textures(f"showcase:{shared_hash}", "surface", "reused-look-texture")
+    choose_texture("accent", "reused-look-texture")
+    wait("the new maid texture is confirmed without modifying the player", lambda: all(
+         get(role, "wireTexture1") == "accent" for role in peers))
+    close_maid(1, "reused-look-texture")
+    revision = get(observer, "revision1")
+    previous_reply = get(owner, "result")
+    client(owner, "reselect-player-look keep-texture")
+    wait("reusing the same body again acknowledges without resetting texture or revision", lambda:
+         get(owner, "result").endswith(":true:published") and get(owner, "result") != previous_reply
+         and get(observer, "wireTexture1") == "accent" and get(observer, "revision1") == revision)
+    second_draw = f"showcase:{shared_hash}:accent"
+    client(owner, "player-local withdraw-player-look")
+    wait("maid keeps the shared body after the player withdraws", lambda: get(owner, "selfMode") == "LOCAL"
+         and confirmed_body.is_file() and get(observer, "draw1") == second_draw)
+    note("Applying the owner's exact approved player LOOK to a maid used the same blob with zero packing, offers, upload bytes, or warm observer downloads. A nonowner was denied.")
+    server("maid-refocus final-vanilla")
 
     for index in (0, 1):
         open_maid(index, f"final-vanilla-{index}")
