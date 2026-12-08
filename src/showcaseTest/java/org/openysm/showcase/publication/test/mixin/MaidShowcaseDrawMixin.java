@@ -50,7 +50,7 @@ abstract class MaidShowcaseDrawMixin {
             // Each authored probe cube translates independently from a fixed bind height.
             if (bone.name.equals("foot_probe")) {
                 showcase$footLift = lift;
-                showcase$footY = poses.last().pose().transformPosition(new org.joml.Vector3f(0, lift / 16, 0)).y - showcase$entityY;
+                showcase$footY = poses.last().pose().transformPosition(new org.joml.Vector3f(0, (bone.pivotY + lift) / 16, 0)).y - showcase$entityY;
             } else if (bone.name.equals("seat_group") || bone.name.equals("hips")) {
                 showcase$hipY = poses.last().pose().transformPosition(new org.joml.Vector3f(0, (10 + lift) / 16, 0)).y - showcase$entityY;
             }

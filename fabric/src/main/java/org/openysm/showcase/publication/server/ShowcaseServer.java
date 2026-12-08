@@ -244,6 +244,7 @@ public final class ShowcaseServer {
                 if (select.action() == MaidAction.CANCEL || peer.directoryRate.take(now)) maids.select(peer, select);
                 else if (select.requestId() > 0) send(peer, new UploadResult(-select.requestId(), false, "rate_limited"));
             }
+            case MaidQuery query -> { if (peer.maidQueryRate.take(now)) maids.query(peer, query); }
             case MaidTexture texture -> {
                 if (peer.directoryRate.take(now)) maids.texture(peer, texture);
                 else if (texture.requestId() > 0) send(peer, new UploadResult(-texture.requestId(), false, "rate_limited"));
@@ -301,43 +302,68 @@ public final class ShowcaseServer {
         if (select.intent() <= peer.intent) {
             if (select.intent() == peer.intent && !peer.restoring && !pendingSelects.contains(peer) && peer.selectReplayRate.take(now)) {
                 send(peer, appearance(peer));
+                acknowledgeSelection(peer);
             }
             return;
         }
-        // A newer intent invalidates pending transfers even when committing the new look fails.
-        motion.clearAction(peer.motionScope);
-        clearPublication(peer);
+        if (select.prepareUpload() && (select.mode() != Mode.PUBLIC || !select.directory().isEmpty())) {
+            send(peer, new UploadResult(select.intent(), false, "invalid_offer"));
+            return;
+        }
+        boolean replacing = peer.mode == Mode.PUBLIC && select.mode() == Mode.PUBLIC
+                && (select.prepareUpload() || !select.directory().isEmpty())
+                && peer.kind != Kind.FORCED_DIRECTORY && peer.kind != Kind.FORCED_VANILLA && !hasLegacyOverride(peer);
+        if (replacing) {
+            cancelSelection(peer);
+        } else {
+            motion.clearAction(peer.motionScope);
+            clearPublication(peer);
+            peer.mode = select.mode();
+            peer.kind = select.mode() == Mode.PUBLIC ? Kind.DEFAULT : Kind.VANILLA;
+            peer.model = peer.texture = "";
+        }
         peer.intent = select.intent();
-        peer.mode = select.mode();
-        peer.kind = select.mode() == Mode.PUBLIC ? Kind.DEFAULT : Kind.VANILLA;
-        peer.model = peer.texture = "";
         peer.selectFailure = null;
         if (applyLegacyOverride(peer)) {
             if (peer.mode == Mode.PUBLIC) peer.selectFailure = "switch_denied";
         } else if (peer.mode != Mode.PUBLIC) {
             if (!forgetSaved(peer.id)) peer.selectFailure = "appearance_save_failed";
-        } else if (select.directory().isEmpty()) {
-            // Keep the confirmed look until a replacement upload commits.
-            peer.offerAllowed = canChoose(peer);
-        } else if (!peer.directoryRate.take(now)) {
-            peer.selectFailure = "rate_limited";
-        } else if (canChoose(peer)) {
-            String model = ServerModelManager.resolveLegacyDirectoryId(select.directory());
-            String texture = directoryTexture(peer, model, select.texture(), true);
-            if (texture == null) {
-                peer.selectFailure = "directory_denied";
-            } else if (save(peer, new ShowcaseSavedLooks.Entry(model, texture, null, null, peer.player().getScoreboardName()))) {
-                peer.kind = Kind.DIRECTORY;
-                peer.model = model;
-                peer.texture = texture;
-                bindMotion(peer, false);
-            } else {
-                peer.selectFailure = "appearance_save_failed";
-            }
-        } else {
-            peer.selectFailure = "directory_denied";
+        } else if (select.prepareUpload()) {
+            if (!canChoose(peer)) peer.selectFailure = "switch_denied";
+            else if (!limits.uploads()) peer.selectFailure = "uploads_disabled";
+            else peer.offerAllowed = true;
+        } else if (!select.directory().isEmpty()) {
+            selectDirectory(peer, select, now);
         }
-        pendingSelects.add(peer);
+        if (replacing && (select.prepareUpload() || peer.selectFailure != null)) send(peer, appearance(peer));
+        else broadcast(peer, appearance(peer));
+        acknowledgeSelection(peer);
+    }
+
+    private void selectDirectory(Peer peer, Select select, long now) {
+        if (!peer.directoryRate.take(now)) {
+            peer.selectFailure = "rate_limited";
+            return;
+        }
+        String model = ServerModelManager.resolveLegacyDirectoryId(select.directory());
+        String texture = canChoose(peer) ? directoryTexture(peer, model, select.texture(), true) : null;
+        if (texture == null) {
+            peer.selectFailure = "directory_denied";
+        } else if (!save(peer, new ShowcaseSavedLooks.Entry(model, texture, null, null, peer.player().getScoreboardName()))) {
+            peer.selectFailure = "appearance_save_failed";
+        } else {
+            motion.clearAction(peer.motionScope);
+            retirePublication(peer);
+            peer.kind = Kind.DIRECTORY;
+            peer.model = model;
+            peer.texture = texture;
+            bindMotion(peer, false);
+        }
+    }
+
+    private void acknowledgeSelection(Peer peer) {
+        if (peer.selectFailure != null) send(peer, new UploadResult(peer.intent, false, peer.selectFailure));
+        else if (peer.offerAllowed) send(peer, new UploadReady(peer.intent));
     }
 
     private void restore(Peer peer, Restore request, long now) {
@@ -431,7 +457,7 @@ public final class ShowcaseServer {
     private void flushSelects() {
         for (Peer peer : pendingSelects) {
             broadcast(peer, appearance(peer));
-            if (peer.selectFailure != null) send(peer, new UploadResult(peer.intent, false, peer.selectFailure));
+            acknowledgeSelection(peer);
         }
         pendingSelects.clear();
     }
@@ -511,7 +537,8 @@ public final class ShowcaseServer {
     }
 
     private void applyPublication(Peer peer, String model, String texture, ShowcaseTransfers.Content content, boolean resumeAction) {
-        peer.revision = files.saved.nextRevision();
+        if (!resumeAction) motion.clearAction(peer.motionScope);
+        retirePublication(peer);
         peer.kind = Kind.CUSTOM;
         peer.model = model;
         peer.texture = texture;
@@ -521,12 +548,20 @@ public final class ShowcaseServer {
     }
 
     private void clearPublication(Peer peer) {
+        cancelSelection(peer);
+        retirePublication(peer);
+        peer.saved = null;
+    }
+
+    private void cancelSelection(Peer peer) {
         pendingSelects.remove(peer);
-        peer.revision = files.saved.nextRevision();
         peer.offerAllowed = false;
         peer.restoring = false;
-        peer.saved = null;
         if (peer.upload != null && peer.upload.offer.intent() > 0) transfers.stopUpload(peer, null);
+    }
+
+    private void retirePublication(Peer peer) {
+        peer.revision = files.saved.nextRevision();
         if (peer.content != null) {
             transfers.cancelTarget(peer.id, "stale");
             transfers.release(peer.content);
@@ -552,7 +587,7 @@ public final class ShowcaseServer {
     }
 
     private void relayFormAction(Peer peer, RunFormAction action) {
-        if (!motion.enabled() || !canRelayModelAction(peer, action.intent(), action.revision())) return;
+        if (!canRelayModelAction(peer, action.intent(), action.revision())) return;
         // The owner's UI executes immediately. An echo would run the same side effects twice.
         broadcastTracking(peer, new FormAction(peer.id, peer.revision, action.form()));
     }
@@ -584,8 +619,7 @@ public final class ShowcaseServer {
     }
 
     private void cosmetics(Peer peer, Cosmetics cosmetics, long now) {
-        if (!canRelayModelAction(peer, cosmetics.intent(), cosmetics.revision())
-                || cosmetics.configuration() && !motion.enabled()) return;
+        if (!canRelayModelAction(peer, cosmetics.intent(), cosmetics.revision())) return;
         // A plain stop needs no rate token and only broadcasts for an accepted start.
         if (cosmetics.setAction() && cosmetics.action().isEmpty() && cosmetics.actionTicks() == 0 && cosmetics.values().isEmpty()) {
             stopAction(peer);
@@ -1067,6 +1101,7 @@ public final class ShowcaseServer {
         final Rate helloRate = new Rate(1, 1);
         final Rate selectReplayRate = new Rate(1, 2);
         final Rate directoryRate = new Rate(6, 4);
+        final Rate maidQueryRate = new Rate(4, 2);
         final Rate offerRate = new Rate(6, 4);
         final Rate pullRate = new Rate(16, 8);
         final Rate cosmeticsRate = new Rate(20, 20);

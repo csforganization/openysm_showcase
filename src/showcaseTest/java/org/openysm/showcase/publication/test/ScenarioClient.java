@@ -265,6 +265,7 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("publisherSelectedAction=").append(publisherCapability == null ? "" : publisherCapability.getSelectedModelId()).append('\n')
                 .append("forwardConsumed=").append(forwardConsumed).append('\n')
                 .append("publisherBoundModel=").append(publisherCapability == null ? "" : publisherCapability.getModelId()).append('\n')
+                .append("publisherForm=").append(WireTap.playerForm == null ? "" : WireTap.playerForm.form().input()).append('\n')
                 .append("publisherSavedRadio=").append(publisher == null ? "" : publisher.values().get("v.fixture_radio")).append('\n')
                 .append("persistActions=").append(limits.persistActions()).append('\n')
                 .append("operator=").append(policy.operator()).append('\n')
@@ -359,6 +360,7 @@ public final class ScenarioClient implements ClientModInitializer {
         appendAppearance(state, "viewerA", viewerA);
         appendAppearance(state, "viewerB", viewerB);
         appendInspection(state, screen);
+        WireTap.appendCutover(state);
         if (isLimitsScreen(screen)) {
             var defaultMode = limitsMode(screen);
             state.append("limitsViewport=").append(screen.width).append('x').append(screen.height).append('\n')
@@ -423,6 +425,8 @@ public final class ScenarioClient implements ClientModInitializer {
                         && !ClientModelManager.isDirectoryModelDeferred("directory-fixture")).append('\n')
                 .append("ownCardReady=").append(screen instanceof PlayerModelScreen
                         && ClientModelManager.hasLocalShowcaseSource(MODEL) && !ClientModelManager.isModelPending(MODEL)).append('\n')
+                .append("replacementCardReady=").append(screen instanceof PlayerModelScreen
+                        && ClientModelManager.getModelContext(ClientModelCatalog.localKey("replacement-fixture")).isPresent()).append('\n')
                 .append("privateCardReady=").append(screen instanceof PlayerModelScreen
                         && ClientModelManager.hasLocalShowcaseSource(ClientModelCatalog.localKey("private-fixture"))
                         && !ClientModelManager.isModelPending(ClientModelCatalog.localKey("private-fixture"))).append('\n')
@@ -709,7 +713,7 @@ public final class ScenarioClient implements ClientModInitializer {
                 var button = capability.getModelAssembly().getModelData().getModelProperties()
                         .getExtraAnimationButtons().get("fixture_palette");
                 var form = (org.openysm.showcase.client.gui.custom.configs.RadioConfig) button.getConfigForms()[0];
-                int option = 1;
+                int option = input.length > 1 && input[1].equals("ochre") ? 0 : 1;
                 org.openysm.showcase.internal.gui.molang.MolangOption.executeForm(capability, button.getId(), 0,
                         form, option, form.getLabels().getValueAt(option));
             }
@@ -825,6 +829,7 @@ public final class ScenarioClient implements ClientModInitializer {
                 var screen = (PlayerModelScreen) Minecraft.getInstance().gui.screen();
                 String key = switch (input[1]) {
                     case "local" -> MODEL;
+                    case "replacement" -> ClientModelCatalog.localKey("replacement-fixture");
                     case "private" -> ClientModelCatalog.localKey("private-fixture");
                     case "directory" -> "directory-fixture";
                     default -> throw new IllegalArgumentException(input[1]);
@@ -836,6 +841,10 @@ public final class ScenarioClient implements ClientModInitializer {
             case "experience-textures" -> click(Minecraft.getInstance().gui.screen(), "gui.openysm_showcase.model.texture");
             case "experience-texture" -> chooseTexture((ModernPlayerTextureScreen) Minecraft.getInstance().gui.screen(), input[1]);
             case "experience-action-texture" -> ShowcaseClient.texture(MODEL, input[1]);
+            case "upload-barrier" -> WireTap.armUploadBarrier(input[1]);
+            case "upload-release" -> WireTap.releaseUploadOffer();
+            case "cutover-arm" -> WireTap.armCutover(PUBLISHER, input[1]);
+            case "cutover-release" -> WireTap.releaseCutover(input[1]);
             case "expect-world-look" -> WireTap.expectWorldLook("showcase:" + input[1], input[2]);
             case "experience-respawn" -> click(Minecraft.getInstance().gui.screen(), "deathScreen.respawn");
             case "experience-rejoin" -> {

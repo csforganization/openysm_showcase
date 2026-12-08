@@ -72,13 +72,23 @@ public final class ShowcaseMaidRenderer {
             poses.scale(state.scale, state.scale, state.scale);
             setupRotations.apply(state, poses, state.bodyRot, state.scale);
             // As in IGeoRenderer, YSM meshes are already feet-relative and Y-up.
-            poses.translate(0.0f, 0.01f, 0.0f);
             float width = animatable.getHeightScale();
             float height = animatable.getWidthScale();
-            poses.scale(width, height, width);
+            double verticalOffset = 0.01f;
             if (access.needsSeatContact(maid, state)) {
-                poses.translate(0.0f, animatable.seatSupport.verticalOffset(animated), 0.0f);
+                var vehicle = maid.getVehicle();
+                if (vehicle == null) {
+                    // Minecraft's feet position is already resolved against the floor collision shape.
+                    verticalOffset = -height * animatable.seatSupport.floorHeight(animated);
+                } else {
+                    float riderHeight = animatable.seatSupport.riderHeight(animated);
+                    if (Float.isFinite(riderHeight)) {
+                        verticalOffset += access.riderSeatLift(maid, vehicle) / state.scale - height * riderHeight;
+                    }
+                }
             }
+            poses.translate(0.0, verticalOffset, 0.0);
+            poses.scale(width, height, width);
             int overlay = LivingEntityRenderer.getOverlayCoords(state, 0.0f);
             boolean layersFirst = animatable.isRenderLayersFirst();
             if (layersFirst) access.submitGear(nativeRenderer, state, poses, collector, animated);
@@ -96,6 +106,7 @@ public final class ShowcaseMaidRenderer {
         } finally {
             poses.popPose();
         }
+        ShowcaseMaidClient.submitted(maid, look);
         return true;
     }
 }

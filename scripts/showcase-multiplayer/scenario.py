@@ -386,10 +386,14 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
     wait("both observers submit the selected appearance before death", lambda: all(map(draws_public, VIEWERS)))
     views_before = {role: state(role) for role in VIEWERS}
 
+    death_revisions = {}
+
     def verify_dying():
         wait("both observers draw the dying owner's custom model with the action cleared", lambda:
              all(draws_public(role) and get(role, "worldDrawDying") == "true"
-                 and not get(role, "publisherAction") and not get(role, "worldDrawAction") for role in VIEWERS))
+                 and not get(role, "publisherAction") and not get(role, "worldDrawAction")
+                 and int(get(role, "publisherRevision")) > int(views_before[role]["publisherRevision"]) for role in VIEWERS))
+        death_revisions.update((role, get(role, "publisherRevision")) for role in VIEWERS)
         client(PUBLISHER, "death-action extra2")
 
     respawn(PUBLISHER, "in-view", verify_dying)
@@ -404,7 +408,7 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
     require(first_actions == current_actions == published_actions == ("", ""),
             "The previous life's looping action reached the new player entity")
     for role in VIEWERS:
-        require(get(role, "publisherRevision") == views_before[role]["publisherRevision"], "Respawn created a new publication")
+        require(get(role, "publisherRevision") == death_revisions[role], "Respawn changed the appearance revision again")
     require(publication_work() == (1, 1, size), "Death or respawn resubmitted the appearance")
     note("Both stationary observers drew the approved model and texture through death and the replacement entity, without a teleport or new publication.")
     respawn_draws = {role: int(get(role, "worldDrawCount")) for role in VIEWERS}
@@ -448,10 +452,11 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
             "The finite action appeared on the owner at the distant respawn point")
     wait("the original viewer loses its pairing when the owner respawns outside range", lambda:
          get("ViewerA", "publisherKind") == "NONE" and get("ViewerA", "publisherEntityInView") == "false")
-    wait("respawn terminated the old tracking pair's active transfer", lambda:
-         get("ViewerA", "failedId") == str(CANCEL_PULL_ID) and get("ViewerA", "failedStatus") == "not_tracking")
+    wait("death invalidates the old appearance revision and its active transfer", lambda:
+         get("ViewerA", "failedId") == str(CANCEL_PULL_ID) and get("ViewerA", "failedStatus") == "stale")
     client("ViewerA", f"ack {8 * 24 * 1024} after-distant")
-    client("ViewerA", f"pull 1000002 {revision} after-distant")
+    current_revision = get("ViewerB", "publisherRevision")
+    client("ViewerA", f"pull 1000002 {current_revision} after-distant")
     wait("server rejects a new pull for the now untracked owner", lambda:
          get("ViewerA", "failedId") == "1000002" and get("ViewerA", "failedStatus") == "not_tracking")
     require(get("ViewerA", "down") == losing_down and int(get("ViewerA", "pulls")) == int(losing_pulls) + 1
@@ -504,6 +509,59 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
          owner_bound() and get(PUBLISHER, "ownTransient") == "true")
     require(publication_work() == (0, 0, 0), "Changing the retained runtime's texture repacked or reuploaded the body")
     note("The normal texture grid changed the retained appearance, and a fresh JVM restored that texture without reupload.")
+
+    viewer = "ViewerA"
+    # The earlier manual pull IDs deliberately exceed ordinary client IDs. Rejoin before
+    # testing the normal downloader, keeping the observer's on-disk cache warm.
+    restart(viewer, suffix="-experience-cutover")
+    server("experience-near cold-replacement")
+    wait("the observer submits the existing body before replacement", lambda: draws_public(viewer))
+    previous = state(viewer)
+    client(viewer, f"cutover-arm showcase:{digest}:{texture}")
+    client(PUBLISHER, "upload-barrier replacement-fixture")
+    client(PUBLISHER, "model-menu cold-replacement")
+    wait("the distinct replacement card has loaded", lambda: get(PUBLISHER, "replacementCardReady") == "true")
+    client(PUBLISHER, "experience-pick replacement cold-replacement")
+    client(PUBLISHER, "menu-close cold-replacement")
+    wait("server acknowledges the player selection before offering its new body", lambda: bool(get(PUBLISHER, "heldUploadIntent")))
+    wait("observer renders the old player repeatedly while the upload is withheld", lambda:
+         int(get(viewer, "worldDrawCount")) >= int(previous["worldDrawCount"]) + 20 and draws_public(viewer))
+    require(get(viewer, "publisherSha") == digest and get(viewer, "cutoverWrongFrames") == "0"
+            and get(viewer, "heldPullRevision") == "" and owner_bound(),
+            "Preparing the player's new upload replaced the existing body")
+    note("The player kept the old approved appearance on both sides while the replacement upload was withheld.")
+    client(PUBLISHER, "upload-release cold-replacement")
+    wait("the new player revision reaches the observer and its cold body request is withheld", lambda:
+         get(viewer, "publisherModel") == "replacement-fixture" and get(viewer, "publisherSha") != digest
+         and get(viewer, "heldPullRevision") == get(viewer, "publisherRevision"))
+    assert_pending_frames(wait, state, viewer, previous["down"])
+    new_digest = get(viewer, "publisherSha")
+    client(viewer, f"cutover-release showcase:{new_digest}:surface")
+    try:
+        wait("the observer submits at least 20 frames of the new player body", lambda:
+             int(get(viewer, "cutoverNewFrames") or 0) >= 20)
+    except RuntimeError:
+        report = state(viewer)
+        note("Player replacement state " + str({key: report.get(key) for key in (
+            "publisherTexture", "publisherSha", "publisherAssembly", "publisherBoundModel", "clientStatus",
+            "worldDrawModel", "worldDrawTexture", "worldDrawTextureMatches", "heldPullRevision",
+            "cutoverWaitingFrames", "cutoverNewFrames", "cutoverWrongFrames", "failedStatus", "down")}))
+        raise
+    after = state(viewer)
+    require(after["worldDrawCurrent"] == "true" and after["worldDrawInstance"] == previous["worldDrawInstance"]
+            and after["cutoverWrongFrames"] == "0" and int(after["down"]) > int(previous["down"]),
+            f"Player replacement skipped a body, used the wrong texture, or reverted after cutover: {after}")
+    note(f"Player replacement kept {after['cutoverWaitingFrames']} observed old-body frames while the pull was held, "
+         f"then submitted {after['cutoverNewFrames']} new-body frames on the same tracked entity with zero mismatches.")
+
+
+def assert_pending_frames(wait, state, observer, downloaded):
+    wait("observer attempts enough world draws to evaluate the withheld-body interval", lambda:
+         (int(state(observer).get("cutoverWaitingFrames", 0))
+          + int(state(observer).get("cutoverWrongFrames", 0))) >= 20)
+    report = state(observer)
+    require(report["cutoverWrongFrames"] == "0" and report["down"] == downloaded,
+            f"Pending replacement submitted a missing or wrong body or downloaded through the barrier: {report}")
 
 
 def run_scenario(args, work, signals, watch, restart, marker, wait_for):
@@ -946,12 +1004,6 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
     await_state("direct management screen opened from the narrow home and accepted a page", lambda:
                 state("ViewerB").get("adminScreen") == "true" and state("ViewerB").get("managerStatus") == "ok"
                 and int(state("ViewerB").get("managerAcceptedId", "0")) > 0)
-    send("ViewerB", "admin-cap persistence")
-    send("ViewerB", "limits-persist")
-    send("ViewerB", "limits-save persistence")
-    await_state("operator enables animation state for the action parity fixture", lambda: all(
-        state(role).get("persistActions") == "true" for role in (PUBLISHER, *VIEWERS)))
-    send("ViewerB", "limits-back persistence")
     send("ViewerB", "admin-close")
     await_state("management returns to the same YSM home", lambda: state("ViewerB").get("sameAdminHome") == "true"
                 and state("ViewerB").get("adminEntry") == "true")
@@ -968,10 +1020,15 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
     await_state("validated animated fixture and local animation readiness",
                 lambda: state(PUBLISHER).get("publisherKind") == "CUSTOM"
                 and state(PUBLISHER).get("publisherTexture") == "§aSurface"
-                and state(PUBLISHER).get("actionReady") == "true")
+                and state(PUBLISHER).get("actionReady") == "true"
+                and state(PUBLISHER).get("publisherBoundModel") == "\x00local:" + action_id
+                and state(PUBLISHER).get("publisherModelReady") == "true")
     note("The public appearance retained the texture key with a Minecraft formatting marker.")
     send(PUBLISHER, "play extra0")
     await_state("bounded long action announced", lambda: action_announced("extra0"))
+    await_state("the owner starts playing the action before either observer joins", lambda:
+                int(state(PUBLISHER).get("clock", "0")) >= int(state(PUBLISHER)["publisherActionStart"]) + 12
+                and state(PUBLISHER).get("publisherSwitching") == "true")
     server("near late")
     await_state("late observers consume elapsed animation offsets", lambda: near() and all(seek(role) > 0 for role in VIEWERS))
     note(f"The real render predicates sought an already-running action {seek('ViewerA')} and {seek('ViewerB')} ticks after start.")
@@ -1040,10 +1097,31 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
                 all(state(role).get("paritySync") == "41.0" for role in VIEWERS))
     note("The publisher's imported function called ysm.sync and both observers evaluated their @sync script with 41.")
 
-    send(PUBLISHER, "authored-radio")
-    await_state("both observers evaluate the authored radio's string assignment", lambda:
-                all(state(role).get("parityRadio") == "cobalt" for role in VIEWERS))
-    note("The published model's authored radio option set the scoped string to cobalt on both observers.")
+    send(PUBLISHER, "authored-radio cobalt off")
+    await_state("live authored radio form and scoped string reach both observers with persistence OFF", lambda: all(
+        state(role).get("persistActions") == "false" and state(role).get("publisherForm") == "1.0"
+        and state(role).get("parityRadio") == "cobalt" for role in VIEWERS))
+    note("With persistence OFF both observers received the authored radio form and evaluated its cobalt assignment.")
+    server("op enable-persistence")
+    send("ViewerB", "model-menu enable-persistence")
+    await_state("the management entry is available for the persistence toggle", lambda:
+                state("ViewerB").get("adminEntry") == "true")
+    send("ViewerB", "admin-open enable-persistence")
+    send("ViewerB", "admin-cap persistence")
+    send("ViewerB", "limits-persist")
+    send("ViewerB", "limits-save persistence")
+    await_state("operator enables animation persistence for the recovery test", lambda: all(
+        state(role).get("persistActions") == "true" for role in action_roles))
+    send("ViewerB", "limits-back persistence")
+    send("ViewerB", "admin-close persistence")
+    send("ViewerB", "menu-close persistence")
+    server("deop enable-persistence")
+    send(PUBLISHER, "authored-radio ochre on")
+    await_state("the ON radio edit changes both observers to ochre", lambda: all(
+        state(role).get("parityRadio") == "ochre" for role in VIEWERS))
+    send(PUBLISHER, "authored-radio cobalt on")
+    await_state("the ON radio edit changes both observers to cobalt", lambda: all(
+        state(role).get("parityRadio") == "cobalt" for role in VIEWERS))
 
     if not args.action_source:
         send(PUBLISHER, "motion-camera hold")
@@ -1912,8 +1990,8 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
              and get(role, "managerDefaultMode") == mode and get(role, "limitsDefaultMode") == mode
              and get(role, "limitsInputs") == f"{cap},4,4,2,16" and get(role, "limitsSaveActive") == "false")
 
-    wait("generation 14 peers start in Local", lambda: all(
-        get(role, "protocolGeneration") == "14" and get(role, "policyDefaultMaidMode") == "VANILLA"
+    wait("generation 15 peers start in Local", lambda: all(
+        get(role, "protocolGeneration") == "15" and get(role, "policyDefaultMaidMode") == "VANILLA"
         and mode_is(role, "LOCAL") for role in roles))
     settings("LOCAL", 8)
     wait("the retained local source is indexed", lambda: get(PUBLISHER, "localSource") == "true")
@@ -1930,7 +2008,7 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
     require(get(PUBLISHER, "rows") == "0", "The denied request exposed management rows")
     action("menu-close ordinary", PUBLISHER)
     settings("LOCAL", 8)
-    note("Generation 14 defaults to Local. An ordinary client saw no operator entry and its wire edit was denied.")
+    note("Generation 15 defaults to Local. An ordinary client saw no operator entry and its wire edit was denied.")
 
     action("op")
     action("op-viewer-a")
@@ -2065,6 +2143,7 @@ def make_maid_models(instance, sound):
         make_model(instance, name=name, size=32, seed=seed, with_action=True, alternate_texture=True)
         folder = instance / "config/openysm_showcase/custom" / name
         support = "seat_group" if name == "maid-a" else "hips"
+        foot_base_y = 0 if name == "maid-a" else 2
         for filename in ("main.json", "arm.json"):
             path = folder / filename
             geometry = json.loads(path.read_text())
@@ -2075,8 +2154,8 @@ def make_maid_models(instance, sound):
             bone["cubes"][0]["origin"] = [-4, 10, -4]
             if cubes == 2:
                 bone["cubes"].append({"origin": [4, 13, -2], "size": [6, 4, 4], "uv": [0, 0]})
-            bones.append({"name": "foot_probe", "pivot": [0, 0, 0],
-                          "cubes": [{"origin": [-1, 0, -1], "size": [2, 1, 2], "uv": [0, 0]}]})
+            bones.append({"name": "foot_probe", "pivot": [0, foot_base_y, 0],
+                          "cubes": [{"origin": [-1, foot_base_y, -1], "size": [2, 1, 2], "uv": [0, 0]}]})
             bones.append({"name": support, "pivot": [0, 12, 0],
                           "cubes": [{"origin": [-2, 10, -2], "size": [4, 4, 4], "uv": [0, 0]}]})
             if name == "maid-a":
@@ -2114,7 +2193,10 @@ def make_maid_models(instance, sound):
                             "bones": {"replay_probe": {"rotation": {"0.0": [0, 0, low],
                                                                    "0.5": [0, 0, high], "1.0": [0, 0, low]}}}}
                    for motion, low, high in (("idle", 12, 36), ("walk", 48, 72), ("run", 75, 89), ("sit", 92, 109))}
-        motions["sit"]["bones"]["foot_probe"] = {"position": [0, 6, 0]}
+        motions["sit"]["bones"]["foot_probe"] = {"position": [0, 6 if name == "maid-a" else -6, 0]}
+        if name == "maid-a":
+            # Lift the rotating test cube clear of the contact probe through the full loop.
+            motions["sit"]["bones"]["replay_probe"]["position"] = [0, 8, 0]
         motions["sit"]["bones"][support] = {"position": [0, 2, 0]}
         probes = {"health_probe": "q.health", "roaming_probe": "v.roaming.fixture_state",
                   "number_probe": "v.fixture_number", "string_probe": "v.fixture_radio == 'cobalt' ? 1 : (v.fixture_radio == 'ochre' ? 2 : 0)"}
@@ -2213,9 +2295,9 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     def stays_original(role, index):
         return get(role, f"draw{index}") == original[role][index] and not get(role, f"model{index}")
 
-    wait("generation 14 negotiates initial Vanilla maids and Local players", lambda: all(
+    wait("generation 15 negotiates initial Vanilla maids and Local players", lambda: all(
         get(role, "policy") == "true" and get(role, "operator") == "false"
-        and get(role, "protocolGeneration") == "14" and get(role, "defaultMaidMode") == "VANILLA"
+        and get(role, "protocolGeneration") == "15" and get(role, "defaultMaidMode") == "VANILLA"
         and get(role, "defaultMode") == "LOCAL" and get(role, "persistActions") == "false" for role in (owner, observer)))
     config = work / "server/config/openysm_showcase-server.toml"
     initial_config = tomllib.loads(config.read_text())["showcase"]
@@ -2281,6 +2363,15 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     wait("one Local card press immediately applies the selected model in the picker", lambda:
          get(owner, "model0").endswith("maid-a.ysm") and get(owner, "texture0") == "surface"
          and get(owner, "screen") == "MaidModelScreen")
+    close_maid(0, "local-hover")
+    server("maid-sit hovering-fixture")
+    wait("the raised authored foot is lowered to the floor while seated", lambda:
+         get(owner, "draw0").endswith("maid-a.ysm:surface") and get(owner, "sitting0") == "true"
+         and abs(float(get(owner, "footLift0") or "nan") - 6) < 0.05
+         and abs(float(get(owner, "footWorldY0") or "nan")) < 0.025)
+    note("The floor solver lowered the seated SeatLocator fixture's elevated foot to floor height.")
+    server("maid-stand hovering-fixture")
+    open_maid(0, "local-gait")
     card("maid-b", "local-gait")
     wait("the second Local card press directly restores the gait fixture", lambda:
          get(owner, "model0").endswith("maid-b") and get(owner, "texture0") == "surface")
@@ -2290,7 +2381,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     require(tuple(get(observer, f"draw{i}") for i in (0, 1)) == original[observer]
             and model_work(owner) == model_work(observer) == (0, 0, 0, 0, 0),
             "Local card selection leaked a model or prepared a transfer")
-    note("Generation 14 started in Vanilla for maids and Local for players. A Vanilla card retained the private look while both clients drew the native body. Switching to Local revealed it and further card presses changed it directly with zero packing or transfer.")
+    note("Generation 15 started in Vanilla for maids and Local for players. A Vanilla card retained the private look while both clients drew the native body. Switching to Local revealed it and further card presses changed it directly with zero packing or transfer.")
 
     def sample_roll(role, description, low, high, *, sitting=False, moving=False, covered=None):
         observation = []
@@ -2335,12 +2426,11 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
 
     idle_y = sample_roll(owner, "idle", 0.16, 0.72, covered="footWorldY0")
     server("maid-sit")
-    sit_y = sample_roll(owner, "seated", 1.57, 1.94, sitting=True, covered="hipWorldY0")
-    require(all(abs(y - 0.01) < 0.04 for y, _ in idle_y)
-            and all(abs(y - 0.01) < 0.04 and abs(lift - 6.0) < 0.05 for y, lift in sit_y)
-            and -0.44 < float(get(owner, "footWorldY0")) < -0.28,
-            f"Expected standing feet and seated hips to contact the floor: standing={idle_y}, seated={sit_y}")
-    note(f"Standing foot contacts {idle_y}. Seated pelvis contacts {sit_y}; feet are {get(owner, 'footWorldY0')} blocks below the hip anchor.")
+    sit_y = sample_roll(owner, "seated on the floor", 1.57, 1.94, sitting=True, covered="footWorldY0")
+    require(all(abs(y - 0.135) < 0.04 for y, _ in idle_y)
+            and all(abs(y) < 0.04 and abs(lift + 6.0) < 0.05 for y, lift in sit_y),
+            f"Expected standing to preserve authored offset and seated feet to meet the floor: standing={idle_y}, seated={sit_y}")
+    note(f"Standing retains the authored offset {idle_y}. The floor solver raised the seated hips fixture's low foot to floor height {sit_y}.")
     server("maid-stand")
     sample_roll(owner, "standing again", 0.16, 0.72)
 
@@ -2594,8 +2684,8 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     server("maid-save")
     signals, watch = reboot()
     maid_default("VANILLA")
-    wait("fresh generation 14 maid clients are ordinary again", lambda: all(
-         get(role, "policy") == "true" and get(role, "protocolGeneration") == "14" and get(role, "operator") == "false"
+    wait("fresh generation 15 maid clients are ordinary again", lambda: all(
+         get(role, "policy") == "true" and get(role, "protocolGeneration") == "15" and get(role, "operator") == "false"
          for role in peers))
     server("maid-stage")
     wait("both restarted clients reach the saved platform", lambda: all(get(role, "onStage") == "true" for role in peers))
@@ -2619,11 +2709,11 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     wait("fresh frames preserve the approved body and texture after pressing the current Public card", lambda: all(
          get(role, "draw0") == first_draw and int(get(role, "draws0")) > int(repeat_before[role]["draws0"]) for role in peers))
     require(all(model_work(role) == repeat_work[role] and get(role, "requests") == repeat_before[role]["requests"]
-                and get(role, "appearancePackets0") == repeat_before[role]["appearancePackets0"]
-                and live_appearance(state(role)) == live_appearance(repeat_before[role]) for role in peers),
-            "Clicking the unchanged Public card after reboot sent a request or changed the approved appearance")
+                and live_appearance(state(role)) == live_appearance(repeat_before[role]) for role in peers)
+            and get(observer, "appearancePackets0") == repeat_before[observer]["appearancePackets0"],
+            "Clicking the unchanged Public card after reboot mutated or broadcast the approved appearance")
     saved_texture("accent")
-    note("After dedicated and client JVM restart, clicking the same Public maid-a card opened no consent and sent no LookProtocol request. Both peers kept the same maid UUID, revision, texture, digest, and blob with zero additional packing or transfer.")
+    note("After dedicated and client JVM restart, clicking the same Public maid-a card opened no consent and sent no mutation request. Both peers kept the same maid UUID, revision, texture, digest, and blob with zero additional packing or transfer.")
 
     open_maid(1, "untouched-reboot")
     wait("untouched maid still shows selected Vanilla after restart", lambda: get(owner, "selectedMode") == "VANILLA")
@@ -2711,25 +2801,33 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
          and get(observer, "playRevision0") == get(observer, "revision0")
          and int(get(observer, "statePackets0") or 0) > before and get(observer, "action1") == "")
     sample_roll(observer, "Public wheel action", 2.08, 2.46)
-    sync_before = {role: state(role) for role in (owner, observer)}
-    require(all(report.get("draw0") == first_draw and abs(float(report.get("syncPitch0", "nan"))) < 0.02
-                for report in sync_before.values()), "Maid sync response appeared before the gear checkbox")
-
     open_wheel("off-gear")
     client(owner, "wheel gear off-settings")
-    config_count = get(owner, "configRequests")
+    config_count = int(get(owner, "configRequests"))
     client(owner, "settings-radio ochre")
     client(owner, "escape off-gear")
     client(owner, "sneak off off-gear")
-    wait("off preserves the owner's authored string locally", lambda: abs(abs(float(get(owner, "string_probe0") or "nan")) - 2) < 0.05)
-    sample_roll(observer, "remote config disabled", 2.08, 2.46)
-    require(abs(float(get(observer, "string_probe0") or "nan")) < 0.05, "Off leaked the authored string to the observer")
-    require(get(owner, "configRequests") == config_count and not get(observer, "form0"),
-            "Disabled animation persistence leaked authored config on wire")
+    wait("persistence OFF relays the authored form and both peers render the applied radio", lambda:
+         int(get(owner, "configRequests")) > config_count and bool(get(observer, "form0"))
+         and all(get(role, "persistActions") == "false" and get(role, "draw0") == first_draw
+                 and abs(abs(float(get(role, "string_probe0") or "nan")) - 2) < 0.05 for role in peers)
+         and "fixture_radio=ochre" in get(observer, "values0")
+         and "fixture_radio" not in get(observer, "values1"))
     server("maid-save off-config")
     motion_path = blob.with_name("motion.json")
-    require(not motion_path.exists() or not any(key in motion_path.read_text() for key in ("maid_fixture_pose", "fixture_radio")),
-            "Disabled config was saved")
+    require(not motion_path.exists() or "fixture_radio" not in motion_path.read_text(),
+            "The server saved the live radio value with persistence OFF")
+    signals, watch = reboot()
+    server("maid-stage off-config")
+    server("maid-recover " + " ".join(maid_uuids))
+    server("maid-refocus off-config")
+    wait("dedicated reboot OFF restores the same bodies without the authored radio value", lambda: all(
+         get(role, "persistActions") == "false" and get(role, "uuid0") == maid_uuids[0]
+         and get(role, "draw0") == first_draw and get(role, "draw1") == second_draw
+         and "fixture_radio" not in get(role, "values0")
+         and abs(float(get(role, "string_probe0") or "nan")) < 0.05 for role in peers))
+    note("With persistence OFF the real radio form reached the observer, whose world bone rendered ochre. A dedicated and client JVM reboot kept the appearance and reset the radio to its authored default.")
+    config_count = int(get(owner, "configRequests"))
     server("op-viewer-a enable-persistence")
     wait("OP receives management rights again", lambda: get(observer, "operator") == "true")
     client(observer, "admin-home enable-persistence")
@@ -2741,6 +2839,15 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     client(observer, "world enable-persistence")
     server("deop-viewer-a enable-persistence")
     wait("OP demotion before playback tests", lambda: get(observer, "operator") == "false")
+    client(owner, "roulette-layout MODERN after-off-reboot")
+    open_wheel("action-after-off-reboot")
+    client(owner, "wheel action after-off-reboot")
+    wait("the looping action starts on the fresh JVMs", lambda: all(get(role, "action0") == "extra2" for role in peers))
+    sample_roll(observer, "looping action before enabling its authored pose", 2.08, 2.46)
+    sync_before = {role: state(role) for role in (owner, observer)}
+    require(all(report.get("draw0") == first_draw and abs(float(report.get("syncPitch0", "nan"))) < 0.02
+                for report in sync_before.values()), "Maid sync response appeared before the gear checkbox")
+
     open_wheel("gear")
     client(owner, "wheel gear settings")
     client(owner, "settings-edit pose")
@@ -2762,7 +2869,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
             for probe, expected in (("roaming", 17), ("number", 23), ("string", 1)))
     wait("typed roaming, plain numeric timeline and string config reach actual rendered probes", lambda:
          all(typed_pose(role) for role in peers))
-    note(f"Wire v14 decoded roaming and plain numeric writes as numbers and the authored radio as a string. "
+    note(f"Wire v15 decoded roaming and plain numeric writes as numbers and the authored radio as a string. "
          f"Observer {observer} rendered 17, 23 and cobalt for maid {maid_uuids[0]} and received {get(observer, 'values0')}.")
 
     def sync_drawn(role):
@@ -2887,12 +2994,13 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     for mount in ("touhou_little_maid:chair", "touhou_little_maid:broom", "minecraft:minecart"):
         server(f"maid-mount {mount}")
         mount_id = (signals / "maid-mount-id").read_text()
+        hip_y = 0.0725 if mount.endswith(":chair") else 0.01
         wait(f"real {mount} rider renders the seated pose at the mount attachment", lambda: all(
             get(role, "vehicle0") == mount_id and get(role, "passenger0") == "true"
             and get(role, "clip0").endswith(" -> sit") and get(role, "draw0") == first_draw
             and abs(float(get(role, "footLift0") or "nan") - 6.0) < 0.06
-            and abs(float(get(role, "hipWorldY0") or "nan") - 0.01) < 0.045
-            and -0.44 < float(get(role, "footWorldY0") or "nan") < -0.28 for role in peers))
+            and abs(float(get(role, "hipWorldY0") or "nan") - hip_y) < 0.025
+            and abs(float(get(role, "footWorldY0") or "nan") - (hip_y - 0.375)) < 0.025 for role in peers))
         note(f"{mount}: placed the seated hips at the native attachment; observer hip={get(observer, 'hipWorldY0')} and feet={get(observer, 'footWorldY0')} blocks relative to attachment.")
         server(f"maid-dismount {mount}")
         wait(f"dismount from {mount}", lambda: all(get(role, "passenger0") == "false" for role in peers))
@@ -2948,6 +3056,51 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     wait("maid keeps the shared body after the player withdraws", lambda: get(owner, "selfMode") == "LOCAL"
          and confirmed_body.is_file() and get(observer, "draw1") == second_draw)
     note("Applying the owner's exact approved player LOOK to a maid used the same blob with zero packing, offers, upload bytes, or warm observer downloads. A nonowner was denied.")
+    server("maid-refocus cold-replacement")
+    server("op-viewer-a cold-picker")
+    wait("the observer can edit the nearby maid as OP", lambda: get(observer, "edit1") == "true")
+    wait("observer draws the current maid body before replacement", lambda: get(observer, "draw1") == second_draw)
+    previous = state(observer)
+    client(observer, f"cutover-arm {maid_uuids[1]} {second_draw}")
+    client(owner, "upload-barrier maid-cutover")
+    open_maid(1, "cold-replacement")
+    card("maid-cutover", "cold-replacement")
+    client(owner, "confirm cold-replacement")
+    close_maid(1, "cold-replacement")
+    wait("server acknowledges the maid selection before offering its new body", lambda: bool(get(owner, "heldUploadIntent")))
+    wait("observer renders the old maid repeatedly while the upload is withheld", lambda:
+         int(get(observer, "draws1")) >= int(previous["draws1"]) + 20 and get(observer, "draw1") == second_draw)
+    require(get(observer, "sha1") == shared_hash and get(observer, "cutoverWrongFrames") == "0"
+            and get(observer, "heldPullRevision") == "" and get(owner, "draw1") == second_draw,
+            "Preparing the maid's new upload replaced its existing body")
+    note("The maid kept the old approved appearance on both sides while the replacement upload was withheld.")
+    client(owner, "upload-release cold-replacement")
+    wait("the new maid revision reaches the observer and its cold body request is withheld", lambda:
+         get(observer, "wireModel1").endswith("maid-cutover") and get(observer, "sha1") != shared_hash
+         and get(observer, "heldPullRevision") == get(observer, "revision1"))
+    assert_pending_frames(wait, state, observer, previous["down"])
+    client(observer, "cutover-picker 1 cold")
+    wait("the current picker label names the applied maid while its replacement body is cold", lambda:
+         "maid-cutover" in get(observer, "pickerName") and get(observer, "pickerPreview") == ""
+         and int(get(observer, "queries1") or 0) > int(previous["queries1"]))
+    require(get(observer, "down") == previous["down"], "The picker loaded a body during the cold-label assertion")
+    client(observer, "world cold-picker")
+    second_draw = f"showcase:{get(observer, 'sha1')}:surface"
+    client(observer, f"cutover-release {second_draw}")
+    wait("the observer submits at least 20 frames of the new maid body", lambda:
+         int(get(observer, "cutoverNewFrames") or 0) >= 20)
+    after = state(observer)
+    require(after["uuid1"] == maid_uuids[1] and after["instance1"] == previous["instance1"]
+            and after["cutoverWrongFrames"] == "0" and int(after["down"]) > int(previous["down"]),
+            f"Maid replacement submitted a native or wrong body or reverted after cutover: {after}")
+    note(f"Maid replacement kept {after['cutoverWaitingFrames']} observed old-body frames while the pull was held, "
+         f"then submitted {after['cutoverNewFrames']} new-body frames on the same tracked entity with zero mismatches.")
+    client(observer, "cutover-picker 1 loaded")
+    wait("the current picker retains the applied name and binds the loaded replacement model", lambda:
+         "maid-cutover" in get(observer, "pickerName") and get(observer, "pickerPreview") == second_draw.rsplit(":", 1)[0])
+    client(observer, "world loaded-picker")
+    server("deop-viewer-a cold-picker")
+    note("The maid picker showed the confirmed replacement name while the requested body was cold and bound that exact model once loaded.")
     server("maid-refocus final-vanilla")
 
     for index in (0, 1):

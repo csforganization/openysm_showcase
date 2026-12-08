@@ -9,25 +9,66 @@ import java.lang.ref.WeakReference;
 import java.util.List;
 import java.util.Locale;
 
-/** Aligns a posed model's seat contact with the renderer's native rider or floor origin. */
+/** Measures floor and rider support on the model's current animation pose. */
 final class MaidSeatSupport {
     private static final int ANIMATION_STRIDE = 12;
 
-    private WeakReference<GeoModel> geometry = new WeakReference<>(null);
+    private WeakReference<GeoModel> riderGeometry = new WeakReference<>(null);
     private final Matrix4f transform = new Matrix4f();
+    private Matrix4f[] floorTransforms = new Matrix4f[0];
+    private boolean[] floorVisible = new boolean[0];
     private Contact first;
     private Contact second;
 
-    float verticalOffset(AnimatedGeoModel model) {
+    float floorHeight(AnimatedGeoModel model) {
         GeoModel mesh = model.getGeoModel();
-        if (geometry.get() != mesh) {
-            geometry = new WeakReference<>(mesh);
+        var bones = mesh.bakedBones();
+        var poseBones = mesh.topLevelBones();
+        var pose = model.getMatrixData();
+        if (floorTransforms.length != bones.size()) {
+            floorTransforms = new Matrix4f[bones.size()];
+            floorVisible = new boolean[bones.size()];
+        }
+        float minimum = Float.POSITIVE_INFINITY;
+        for (int step = 0; step < bones.size(); step++) {
+            int index = mesh.boneAtEvaluationStep(step);
+            var bone = bones.get(index);
+            int parent = bone.parentIdx;
+            int offset = index * ANIMATION_STRIDE;
+            // Match mesh submission: zero scale hides this bone and slot 10 hides its descendants.
+            boolean visible = hasScale(pose, offset)
+                    && (parent < 0 || floorVisible[parent] && pose[parent * ANIMATION_STRIDE + 10] == 0.0f);
+            floorVisible[index] = visible;
+            if (!visible) continue;
+
+            Matrix4f matrix = floorTransforms[index];
+            if (matrix == null) floorTransforms[index] = matrix = new Matrix4f();
+            if (parent < 0) matrix.identity();
+            else matrix.set(floorTransforms[parent]);
+            RenderUtils.prepMatrixForBone(poseBones.get(index), matrix, pose, offset);
+            for (var cube : bone.cubes) {
+                for (var quad : cube.quads) {
+                    float[] positions = quad.positions;
+                    for (int i = 0; i < positions.length; i += 3) {
+                        float y = matrix.m01() * positions[i] + matrix.m11() * positions[i + 1]
+                                + matrix.m21() * positions[i + 2] + matrix.m31();
+                        if (Float.isFinite(y) && y < minimum) minimum = y;
+                    }
+                }
+            }
+        }
+        return Float.isFinite(minimum) ? minimum : 0.0f;
+    }
+
+    float riderHeight(AnimatedGeoModel model) {
+        GeoModel mesh = model.getGeoModel();
+        if (riderGeometry.get() != mesh) {
+            riderGeometry = new WeakReference<>(mesh);
             resolveContacts(mesh.bakedBones());
         }
-        if (first == null) return 0.0f;
+        if (first == null) return Float.NaN;
         float height = height(model, first);
-        if (second != null) height = (height + height(model, second)) * 0.5f;
-        return Float.isFinite(height) ? -height : 0.0f;
+        return second == null ? height : (height + height(model, second)) * 0.5f;
     }
 
     private void resolveContacts(List<GeoModel.BakedBone> bones) {
@@ -121,13 +162,17 @@ final class MaidSeatSupport {
             int index = point.chain[step];
             int offset = index * ANIMATION_STRIDE;
             // Locators are intentionally geometry-free. Only use inferred support if its bones are drawn.
-            if (!point.locator && (pose[offset + 6] == 0 || pose[offset + 7] == 0 || pose[offset + 8] == 0
+            if (!point.locator && (!hasScale(pose, offset)
                     || step < point.chain.length - 1 && pose[offset + 10] != 0)) return Float.NaN;
             RenderUtils.prepMatrixForBone(bones.get(index), transform, pose, offset);
         }
         // For upper legs, use the underside of the cross-section at the hip joint after rotation.
         return transform.m01() * point.x + transform.m11() * point.y + transform.m31()
                 + Math.min(transform.m21() * point.minZ, transform.m21() * point.maxZ);
+    }
+
+    private static boolean hasScale(float[] pose, int offset) {
+        return pose[offset + 6] != 0.0f && pose[offset + 7] != 0.0f && pose[offset + 8] != 0.0f;
     }
 
     private record Bounds(float centerX, float bottomY, float minZ, float maxZ) {}

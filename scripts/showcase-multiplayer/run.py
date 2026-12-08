@@ -28,7 +28,7 @@ GAMETEST = "4.0.23+4a7fa0819e"
 MINIMUM_FABRIC = ("0.19.3", "0.154.0+26.2", "4.0.21+4a7fa0819e")
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.26+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.27+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -147,7 +147,8 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=()):
     if mode == "maid":
         metadata["entrypoints"]["client"][-1] = "org.openysm.showcase.publication.test.MaidFixtureClient"
         mixins["client"].extend(("MaidShowcaseDrawMixin", "MaidNativeDrawMixin", "MaidPacketObservationMixin",
-                                 "MaidKeyboardInvoker", "MaidPickingInvoker", "PackObservationMixin", "AudioObservationMixin"))
+                                 "MaidKeyboardInvoker", "MaidPickingInvoker", "MaidPickerObservationMixin",
+                                 "PackObservationMixin", "AudioObservationMixin"))
     if mode in ("actions", "experience", "restart-policy"):
         mixins["client"].append("ModelMenuTooltipAccessor")
     if mode == "actions":
@@ -411,12 +412,11 @@ def export_evidence(work, destination):
     if destination.is_relative_to(work):
         raise RuntimeError("Evidence directory must be outside the isolated instance")
     destination.mkdir(parents=True, exist_ok=False)
-    for source in (work / "scenario.txt", work / "gametest.xml", work / "gametest-restarted.xml", work / "gametest-motion-restarted.xml",
+    for source in (work / "scenario.txt", *sorted(work.glob("gametest*.xml")),
                    work / "signals/server-io-stats", work / "signals/inspection-custom.png",
                    work / "signals/inspection-renderer-version.png", work / "signals/inspection-transfer-limits.png",
                    work / "signals-restarted/inspection-offline.png",
-                   *sorted((work / "signals").glob("maid-*.png")),
-                   *sorted((work / "signals-restarted").glob("maid-*.png")),
+                   *sorted(work.glob("signals*/maid-*.png")),
                    *sorted((work / "signals").glob("key-bindings-*"))):
         if source.is_file():
             shutil.copyfile(source, destination / source.name)
@@ -519,6 +519,7 @@ def run(args, work):
         elif args.maid_mod:
             from scenario import make_maid_models
             make_maid_models(client_dirs["Publisher"], sound)
+            make_model(client_dirs["Publisher"], name="maid-cutover", size=32, seed=1210)
             legacy = client_dirs["Publisher"] / "config/openysm_showcase"
             custom = legacy / "custom"
             folder = custom / "maid-a"
@@ -534,6 +535,7 @@ def run(args, work):
             (legacy / "legacy-model-note.txt").write_bytes(b"fixture user file\n")
         elif args.experience:
             make_model(client_dirs["Publisher"], with_action=True, size=1152, alternate_texture=True)
+            make_model(client_dirs["Publisher"], name="replacement-fixture", size=32, seed=1208)
             make_model(client_dirs["ViewerA"], name="private-fixture", size=32, alternate_texture=True)
             make_model(serv_dir, name="directory-fixture", size=32, alternate_texture=True)
         elif args.local_model:
@@ -668,15 +670,19 @@ def run(args, work):
                 (signals / name).unlink(missing_ok=True)
             watch.insert(index, (role, boot_client(role, suffix)))
             wait_for(f"{role} reconnect", (signals / f"joined-{role}").is_file, watch, args.timeout)
+
+        reboots = 0
+
         def reboot(while_stopped=None, joining=tuple(role for role in roles if role != "Publisher")):
-            nonlocal signals, server_process, watch
+            nonlocal signals, server_process, watch, reboots
             finish_server(server_process, signals)
             for _, process in watch[1:]:
                 terminate(process)
             # Keep the dedicated world, config and mod artifacts. Replace only the run signals and JVMs.
             if while_stopped is not None:
                 while_stopped()
-            suffix = "-restarted" if signals.name == "signals" else "-motion-restarted"
+            reboots += 1
+            suffix = "-restarted" if reboots == 1 else f"-restarted-{reboots}"
             signals = work / ("signals" + suffix)
             server_process = boot_server(signals, port, suffix, initial_roles=joining)
             watch = [("Server", server_process)]

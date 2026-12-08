@@ -22,6 +22,10 @@ abstract class MaidPacketObservationMixin {
         if (packet instanceof ServerboundCustomPayloadPacket custom
                 && custom.payload() instanceof LookProtocol.ToServer look
                 && !(look.message() instanceof LookProtocol.Hello)) {
+            if (look.message() instanceof LookProtocol.MaidQuery query) {
+                MaidFixtureClient.observeQuery(query.maid());
+                return;
+            }
             MaidFixtureClient.observeRequest();
             if (look.message() instanceof LookProtocol.UploadPart part) MaidFixtureClient.observeUploadHeader(part);
             if (look.message() instanceof LookProtocol.MaidForm

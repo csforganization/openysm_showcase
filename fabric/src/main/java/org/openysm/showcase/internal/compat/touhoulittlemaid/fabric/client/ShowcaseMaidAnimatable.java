@@ -53,10 +53,8 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
             look = next;
             initTransientWithTexture(next.model(), next.assembly(), next.texture());
         } else {
-            if (!look.texture().equals(next.texture())) {
-                look = next;
-                setCurrentTexture(next.texture());
-            }
+            if (!look.texture().equals(next.texture())) setCurrentTexture(next.texture());
+            look = next;
             refreshModel();
         }
         return isModelReady() && getModelAssembly() == next.assembly()
@@ -65,7 +63,7 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
 
     void animate(LivingEntityRenderState state, TsumugiMaidRenderAccess access) {
         RenderSystem.assertOnRenderThread();
-        playback.bind(ShowcaseMaidClient.playback(entity));
+        playback.bind(ShowcaseMaidClient.renderedPlayback(entity, look));
         begging = access.begging(state);
         sitting = access.sitting(state);
         fishing = access.fishing(state);
@@ -126,7 +124,7 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
     public float maidHorizontalSpeed() { return gait.speed(); }
 
     public boolean playingMaidAction() {
-        var state = ShowcaseMaidClient.playback(entity);
+        var state = ShowcaseMaidClient.renderedPlayback(entity, look);
         long clock = entity.level().getLevelData().getGameTime();
         return state.playing(clock) || state.held(clock);
     }

@@ -2,6 +2,7 @@ package org.openysm.showcase.publication.test;
 
 import org.openysm.showcase.publication.LookProtocol;
 import java.util.UUID;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.player.Player;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -25,6 +26,7 @@ public final class WireTap {
     static final AtomicInteger PAGES = new AtomicInteger();
     static volatile LookProtocol.Policy policy;
     static volatile LookProtocol.Appearance ownAppearance;
+    static volatile LookProtocol.FormAction playerForm;
     static volatile LookProtocol.ManagerPage manager;
     static volatile LookProtocol.Inspection inspection;
     static volatile LookProtocol.PullFailed failure;
@@ -47,6 +49,84 @@ public final class WireTap {
         expectedWorldTexture = texture;
     }
 
+    private static String uploadBarrierLabel = "";
+    private static LookProtocol.Offer heldOffer;
+
+    static synchronized void armUploadBarrier(String label) {
+        uploadBarrierLabel = label;
+        heldOffer = null;
+    }
+
+    public static synchronized boolean holdUploadOffer(LookProtocol.Offer offer) {
+        if (!offer.label().equals(uploadBarrierLabel)) return false;
+        heldOffer = offer;
+        return true;
+    }
+
+    static void releaseUploadOffer() {
+        LookProtocol.Offer offer;
+        synchronized (WireTap.class) {
+            if (heldOffer == null) throw new IllegalStateException("No withheld model upload offer");
+            offer = heldOffer;
+            uploadBarrierLabel = "";
+            heldOffer = null;
+        }
+        ClientPlayNetworking.send(new LookProtocol.ToServer(offer));
+    }
+
+    private static UUID cutoverTarget;
+    private static String oldBody = "";
+    private static String newBody = "";
+    private static LookProtocol.Pull heldPull;
+    private static boolean released;
+    private static int waitingFrames;
+    private static int newFrames;
+    private static int wrongFrames;
+
+    static synchronized void armCutover(UUID target, String body) {
+        cutoverTarget = target;
+        oldBody = body;
+        newBody = "";
+        heldPull = null;
+        released = false;
+        waitingFrames = 0;
+        newFrames = 0;
+        wrongFrames = 0;
+    }
+
+    public static synchronized boolean holdCutoverPull(LookProtocol.Pull pull) {
+        if (released || !pull.target().equals(cutoverTarget) || pull.inspectionId() != 0) return false;
+        heldPull = pull;
+        return true;
+    }
+
+    static void releaseCutover(String body) {
+        LookProtocol.Pull pull;
+        synchronized (WireTap.class) {
+            if (heldPull == null || released) throw new IllegalStateException("No withheld appearance pull");
+            pull = heldPull;
+            newBody = body;
+            released = true;
+        }
+        ClientPlayNetworking.send(new LookProtocol.ToServer(pull));
+    }
+
+    static synchronized void observeCutover(UUID target, String body) {
+        if (!target.equals(cutoverTarget)) return;
+        if (!newBody.isEmpty() && body.equals(newBody)) newFrames++;
+        else if (body.equals(oldBody) && newFrames == 0) {
+            if (heldPull != null && !released) waitingFrames++;
+        } else wrongFrames++;
+    }
+
+    static synchronized void appendCutover(StringBuilder state) {
+        state.append("heldUploadIntent=").append(heldOffer == null ? "" : heldOffer.intent()).append('\n');
+        state.append("heldPullRevision=").append(heldPull == null ? "" : heldPull.revision()).append('\n')
+                .append("cutoverWaitingFrames=").append(waitingFrames).append('\n')
+                .append("cutoverNewFrames=").append(newFrames).append('\n')
+                .append("cutoverWrongFrames=").append(wrongFrames).append('\n');
+    }
+
     record WorldObservation(Player entity, Player viewer, int instance, long submissions, String model, String texture,
                             String firstModel, int mismatches, boolean dying, boolean textureMatches,
                             String action, String firstAction) {}
@@ -57,6 +137,7 @@ public final class WireTap {
 
     public static void observeWorldBody(Player player, String model, String texture, String action, boolean textureMatches) {
         if (!isPublisher(player.getUUID())) return;
+        observeCutover(player.getUUID(), textureMatches ? model + ":" + texture : model + ":invalid");
         Player viewer = Minecraft.getInstance().player;
         WorldObservation last = world;
         boolean replaced = last == null || last.entity() != player || last.viewer() != viewer;
@@ -179,6 +260,9 @@ public final class WireTap {
                 if (isPublisher(gone.player())) trace("receive gone at revision %d".formatted(gone.revision()));
             }
             case LookProtocol.Inspection result -> inspection = result;
+            case LookProtocol.FormAction form -> {
+                if (isPublisher(form.owner())) playerForm = form;
+            }
             case LookProtocol.UploadResult result -> upload = result;
             default -> { }
         }

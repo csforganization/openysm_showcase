@@ -64,6 +64,11 @@ public final class MaidFixtureClient implements ClientModInitializer {
     private static final int TARGET_OUTLINE = 0xFFFFCC55;
     private static final Map<UUID, Draw> DRAWS = new HashMap<>();
     private static final AtomicLong REQUESTS = new AtomicLong();
+    private static final Map<UUID, Long> QUERIES = new ConcurrentHashMap<>();
+
+    public static void observeQuery(UUID maid) {
+        QUERIES.merge(maid, 1L, Long::sum);
+    }
     private static volatile String maidUploadHeader = "";
     private static volatile String playerUploadHeader = "";
     private static volatile String lookPullHeader = "";
@@ -96,6 +101,19 @@ public final class MaidFixtureClient implements ClientModInitializer {
     private static final Map<UUID, Integer> NATIVE_FRAMES = new HashMap<>();
     private static final AtomicLong CONFIG_REQUESTS = new AtomicLong();
     public static void observeConfigRequest() { CONFIG_REQUESTS.incrementAndGet(); }
+    private static MaidModelScreen observedPicker;
+    private static String pickerName = "";
+    private static String pickerPreview = "";
+
+    public static void observePickerName(MaidModelScreen picker, String name) {
+        observedPicker = picker;
+        pickerName = name;
+    }
+
+    public static void observePickerPreview(MaidModelScreen picker, String model) {
+        if (observedPicker == picker) pickerPreview = model;
+    }
+
     private final EntityMaid[] maids = new EntityMaid[2];
     private static final net.minecraft.sounds.SoundEvent VOICE = net.minecraft.sounds.SoundEvent.createVariableRangeEvent(
             net.minecraft.resources.Identifier.parse("minecraft:entity.villager.ambient"));
@@ -159,6 +177,7 @@ public final class MaidFixtureClient implements ClientModInitializer {
     public static void observe(EntityMaid maid, String body, int cubes, String texture, float roll, float syncPitch, boolean sitting, float walkSpeed,
                                float footWorldY, float footLift, float hipWorldY, String clip) {
         if (Minecraft.getInstance().gui.screen() != null) return;
+        WireTap.observeCutover(maid.getUUID(), body);
         DRAWS.compute(maid.getUUID(), (id, previous) ->
                 new Draw(body, previous == null ? 1 : previous.count() + 1, cubes, texture, roll, syncPitch, sitting, walkSpeed, footWorldY, footLift, hipWorldY, clip));
     }
@@ -208,6 +227,10 @@ public final class MaidFixtureClient implements ClientModInitializer {
             }
         }
         if (screen instanceof MaidModelScreen) {
+            if (screen == observedPicker) {
+                state.append("pickerName=").append(pickerName).append('\n');
+                state.append("pickerPreview=").append(pickerPreview).append('\n');
+            }
             state.append("canClearLocal=").append(widget(screen, buttonKey(PREFIX + "clear_local")) != null).append('\n');
             state.append("textureButton=").append(widget(screen, buttonKey(TEXTURE)) != null).append('\n');
         } else if (screen instanceof ModernPlayerTextureScreen textures) {
@@ -237,6 +260,7 @@ public final class MaidFixtureClient implements ClientModInitializer {
         state.append("up=").append(WireTap.UP_BYTES.get()).append('\n');
         state.append("pulls=").append(WireTap.PULLS.get()).append('\n');
         state.append("down=").append(WireTap.DOWN_BYTES.get()).append('\n');
+        WireTap.appendCutover(state);
         var upload = WireTap.upload;
         if (upload != null) state.append("result=").append(upload.intent()).append(':').append(upload.ok())
                 .append(':').append(upload.status()).append('\n');
@@ -245,6 +269,7 @@ public final class MaidFixtureClient implements ClientModInitializer {
             var uuid = identities[i];
             if (uuid == null) continue;
             state.append("uuid").append(i).append('=').append(uuid).append('\n');
+            state.append("queries").append(i).append('=').append(QUERIES.getOrDefault(uuid, 0L)).append('\n');
             var outline = OUTLINES.get(uuid);
             if (outline != null) {
                 state.append("outline").append(i).append('=').append(outline.color() == TARGET_OUTLINE).append('\n');
@@ -363,6 +388,15 @@ public final class MaidFixtureClient implements ClientModInitializer {
     private boolean apply(Minecraft client, String[] action) {
         Screen screen = client.gui.screen();
         switch (action[0]) {
+            case "upload-barrier" -> WireTap.armUploadBarrier(action[1]);
+            case "upload-release" -> WireTap.releaseUploadOffer();
+            case "cutover-arm" -> WireTap.armCutover(UUID.fromString(action[1]), action[2]);
+            case "cutover-release" -> WireTap.releaseCutover(action[1]);
+            case "cutover-picker" -> {
+                var maid = maids[Integer.parseInt(action[1])];
+                if (maid == null || !ShowcaseMaidClient.canEdit(maid)) return false;
+                client.gui.setScreen(new MaidModelScreen(maid));
+            }
             case "open" -> {
                 var maid = maids[Integer.parseInt(action[1])];
                 if (maid == null) return false;

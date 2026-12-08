@@ -98,6 +98,7 @@ public final class MaidModelScreen extends PlayerModelScreen {
                 .bounds(gridLeft + leftWidth + 4, maintenanceY, gridRight - gridLeft - leftWidth - 4, maintenanceHeight).build());
         publicModeTooltip = null;
         forgetTooltip = null;
+        if (activeTarget()) target.refreshLook();
         updatePickerControls();
     }
 
@@ -243,6 +244,7 @@ public final class MaidModelScreen extends PlayerModelScreen {
     @Override
     public void tick() {
         super.tick();
+        if (activeTarget()) target.refreshMissingLook();
         selectWhenReady();
         updatePickerControls();
         updateFavorite();
@@ -268,7 +270,8 @@ public final class MaidModelScreen extends PlayerModelScreen {
         centered(g, text("target", target == null ? "?" : target.name()), center, guiTop + 8, previewWidth - 8);
         String current = currentModel();
         var living = activeTarget() ? target.living() : null;
-        Component label = current.isEmpty() ? text(living == null ? "look_unavailable" : "original")
+        boolean awaitingLook = activeTarget() && target.awaitingLook();
+        Component label = current.isEmpty() ? text(awaitingLook ? "loading" : living == null ? "look_unavailable" : "original")
                 : Component.literal(ClientModelCatalog.displayPath(current));
         int modelTextY = pageY - 12;
         int previewTop = guiTop + 64;
@@ -283,10 +286,12 @@ public final class MaidModelScreen extends PlayerModelScreen {
                     partialTick, currentPreview, false, true);
         } else {
             currentPreview.resetModel();
-            if (living != null && current.isEmpty()) {
+            if (living != null && current.isEmpty() && !awaitingLook) {
                 InventoryScreen.extractEntityInInventoryFollowsMouse(g, guiLeft + 2, previewTop,
                         guiLeft + previewWidth - 2, modelTextY, previewScale,
                         0.0625f, mouseX, mouseY, living);
+            } else if (!current.isEmpty() || awaitingLook) {
+                centered(g, text("loading_applied"), center, (previewTop + modelTextY) / 2, previewWidth - 8);
             }
         }
         renderFeedback(g, feedback(chooseHint()), mouseX, mouseY, guiLeft + previewWidth + 8,

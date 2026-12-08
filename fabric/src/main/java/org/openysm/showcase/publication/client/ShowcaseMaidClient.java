@@ -22,6 +22,7 @@ import java.lang.ref.WeakReference;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.WeakHashMap;
@@ -89,6 +90,7 @@ public final class ShowcaseMaidClient {
         private @Nullable RenderLook preview;
         private @Nullable Mode previewMode;
         private @Nullable WeakReference<Screen> previewScreen;
+        private long nextLookQuery;
 
         private Target(ShowcaseMaidClient session, TamableAnimal maid) {
             this.session = session;
@@ -166,15 +168,27 @@ public final class ShowcaseMaidClient {
 
         public boolean hasSavedLook() { return sharedAvailable() && knownSavedLook; }
 
+        public void refreshLook() {
+            if (!canShare() || session.connection.tickNow() < nextLookQuery) return;
+            nextLookQuery = session.connection.tickNow() + VIEW_GRACE;
+            session.connection.send(new MaidQuery(uuid));
+        }
+
+        public boolean awaitingLook() { return sharedAvailable() && confirmed == null; }
+
+        public void refreshMissingLook() {
+            if (awaitingLook() || living() == null) refreshLook();
+        }
+
         public @Nullable RenderLook currentLook() {
             var maid = living();
             Mode mode = mode();
             RenderLook resolved = canEdit(maid) ? session.resolvePreview(uuid, confirmed, maid != null) : null;
-            // Preserve the snapshot token while the exact look remains usable by this editor.
+            // Keep a stable token for texture edits against the current revision.
             if (mode != previewMode || !Objects.equals(preview, resolved)) preview = resolved;
             previewMode = mode;
             Screen screen = session.client.gui.screen();
-            if (preview == null || screen == null) previewScreen = null;
+            if (screen == null) previewScreen = null;
             else if (previewScreen == null || previewScreen.get() != screen) previewScreen = new WeakReference<>(screen);
             return preview;
         }
@@ -253,8 +267,23 @@ public final class ShowcaseMaidClient {
         if (session == null || !MaidIntegration.isMaid(maid) || session.client.player == null
                 || session.client.level != maid.level() || maid.isRemoved()
                 || session.client.level.getEntity(maid.getId()) != maid) return null;
-        Ref ref = session.ref(maid);
-        return session.resolveWorld(maid, ref == null ? null : ref.look, false);
+        return session.visibleLook(maid, session.ref(maid), false);
+    }
+
+    public static void submitted(TamableAnimal maid, RenderLook rendered) {
+        var session = ShowcaseClient.maids();
+        var ref = session == null ? null : session.ref(maid);
+        if (ref != null && hasBody(ref.look) && ref.look.revision() == rendered.revision()) {
+            ref.shown = ref.look;
+            ref.shownPlayback = ref.playback;
+        }
+    }
+
+    public static Playback renderedPlayback(TamableAnimal maid, RenderLook rendered) {
+        var session = ShowcaseClient.maids();
+        var ref = session == null ? null : session.ref(maid);
+        return ref != null && ref.shown != null && ref.shown.revision() == rendered.revision()
+                && ref.look.revision() != rendered.revision() ? ref.shownPlayback : playback(maid);
     }
 
     public static Playback playback(TamableAnimal maid) {
@@ -263,10 +292,11 @@ public final class ShowcaseMaidClient {
     }
 
     public static boolean suppressVoice(TamableAnimal maid) {
-        Playback action = playback(maid);
-        if (!action.playing(maid.level().getLevelData().getGameTime())) return false;
         RenderLook look = peekLook(maid);
-        return look != null && look.assembly().getAnimationBundle().getMainAnimations().containsKey(action.action());
+        if (look == null) return false;
+        Playback action = renderedPlayback(maid, look);
+        return action.playing(maid.level().getLevelData().getGameTime())
+                && look.assembly().getAnimationBundle().getMainAnimations().containsKey(action.action());
     }
 
     private boolean editable(TamableAnimal maid) {
@@ -531,8 +561,9 @@ public final class ShowcaseMaidClient {
         for (Target target : targets.keySet()) {
             if (!target.active() || !target.uuid.equals(look.maid())) continue;
             MaidAppearance previous = target.confirmed;
+            // An ordered owner query can report that the publication has been removed while untracked.
             if (previous == null || previous.revision() <= look.revision() && !conflicts(previous, look)
-                    || look.revision() == 0 && old == null && maid != null) target.accept(look);
+                    || look.revision() == 0 && old == null) target.accept(look);
         }
         if (mode(look.maid(), look) != Mode.LOCAL) clearLocalAction(look.maid());
         if (look.entityId() < 0 || look.revision() == 0) return;
@@ -544,9 +575,16 @@ public final class ShowcaseMaidClient {
             return;
         }
         if (old == null && looks.size() >= MAX_REFERENCES) return;
-        if (old != null && old.entity != maid) detach(old.entity);
-        detach(maid);
-        looks.put(look.maid(), new Ref(look, maid, connection.tickNow()));
+        var next = new Ref(look, maid, connection.tickNow());
+        if (old != null && maid != null && old.entity == maid && hasBody(old.look) && hasBody(look)) {
+            next.shown = old.shown;
+            next.shownPlayback = old.shownPlayback;
+            next.seen = old.seen;
+        } else {
+            if (old != null) detach(old.entity);
+            detach(maid);
+        }
+        looks.put(look.maid(), next);
     }
 
     private static boolean conflicts(MaidAppearance previous, MaidAppearance next) {
@@ -593,7 +631,11 @@ public final class ShowcaseMaidClient {
 
     void detachHash(String hash) {
         looks.values().forEach(ref -> {
-            if (hash.equals(ref.look.sha256())) detach(ref.entity);
+            if (ref.shown != null && hash.equals(ref.shown.sha256())) {
+                ref.shown = null;
+                ref.shownPlayback = Playback.EMPTY;
+                detach(ref.entity);
+            }
         });
     }
 
@@ -643,7 +685,14 @@ public final class ShowcaseMaidClient {
             ref.entity = maid;
             ref.seen = connection.tickNow();
         }
-        return resolveWorld(maid, ref == null ? null : ref.look, true);
+        return visibleLook(maid, ref, true);
+    }
+
+    private @Nullable RenderLook visibleLook(TamableAnimal maid, @Nullable Ref ref, boolean requestDirectory) {
+        var ready = resolveWorld(maid, ref == null ? null : ref.look, requestDirectory);
+        if (ready != null || ref == null || ref.shown == null || !hasBody(ref.look)
+                || ref.shown.revision() == ref.look.revision()) return ready;
+        return resolve(maid.getUUID(), ref.shown, false);
     }
 
     private @Nullable RenderLook resolveWorld(TamableAnimal maid, @Nullable MaidAppearance look, boolean requestDirectory) {
@@ -652,7 +701,7 @@ public final class ShowcaseMaidClient {
     }
 
     private @Nullable RenderLook resolvePreview(UUID id, @Nullable MaidAppearance look, boolean tracked) {
-        RenderLook resolved = resolve(id, look, tracked);
+        RenderLook resolved = resolve(id, look, tracked || mode(id, look) == Mode.LOCAL);
         if (resolved != null || tracked || mode(id, look) != Mode.PUBLIC || !hasBody(look) || look.sha256().isEmpty()) {
             return resolved;
         }
@@ -846,7 +895,7 @@ public final class ShowcaseMaidClient {
     public static void sendForm(ShowcaseMaidAnimatable animatable, FormInput form) {
         var session = ShowcaseClient.maids();
         var ref = session == null ? null : session.outgoing(animatable);
-        if (ref != null && ShowcaseClient.animationStateEnabled()) {
+        if (ref != null) {
             session.connection.send(new MaidForm(ref.look.maid(), ref.look.revision(), form));
         }
     }
@@ -871,7 +920,7 @@ public final class ShowcaseMaidClient {
         MaidAppearance look = ref == null ? null : ref.look;
         switch (mode(id, look)) {
             case PUBLIC -> {
-                if (hasBody(look) && (!configuration || ShowcaseClient.animationStateEnabled())) {
+                if (hasBody(look)) {
                     connection.send(new MaidValues(id, look.revision(), Map.copyOf(values), configuration));
                 }
             }
@@ -951,23 +1000,41 @@ public final class ShowcaseMaidClient {
     boolean canStart(ShowcaseClientTransfers.Wanted wanted) {
         if (!valid(wanted) || client.player == null) return false;
         Ref ref = looks.get(wanted.owner());
-        return recentlySeen(ref) && !ref.entity.isInvisibleTo(client.player);
+        return !ref.entity.isInvisibleTo(client.player) && (recentlySeen(ref) || hasOpenPreview(ref));
     }
 
     private boolean recentlySeen(Ref ref) {
         return ref.seen >= ref.received + 2 && connection.tickNow() - ref.seen <= VIEW_GRACE;
     }
 
-    void want(Map<String, ShowcaseClientTransfers.Wanted> wanted) {
+    private boolean hasOpenPreview(Ref ref) {
+        var screen = client.gui.screen();
+        if (screen == null) return false;
+        for (Target target : targets.keySet()) {
+            if (target.previewScreen != null && target.previewScreen.get() == screen && target.active()
+                    && target.uuid.equals(ref.look.maid()) && target.canLocalEdit()
+                    && target.confirmed != null && target.confirmed.revision() == ref.look.revision()) return true;
+        }
+        return false;
+    }
+
+    void want(Map<String, ShowcaseClientTransfers.Wanted> wanted, Set<String> displayingReplacement) {
         var player = client.player;
         if (!receiving() || player == null) return;
         for (Ref ref : looks.values()) {
             MaidAppearance look = ref.look;
             TamableAnimal maid = ref.entity;
-            if (!hasBody(look) || look.sha256().isEmpty() || maid == null || maid != tracked(look)
-                    || maid.isInvisibleTo(player)) continue;
-            boolean visible = recentlySeen(ref);
+            if (!hasBody(look) || maid == null || maid != tracked(look) || maid.isInvisibleTo(player)) continue;
             double distance = player.distanceToSqr(maid);
+            MaidAppearance shown = ref.shown;
+            if (shown != null && shown.revision() != look.revision() && !shown.sha256().isEmpty()
+                    && distance <= WARM_RANGE_SQUARED && transfers.assembly(shown.sha256(), shown.packedBytes(), shown.unpackedBytes()) != null) {
+                if (!look.sha256().equals(shown.sha256())) displayingReplacement.add(shown.sha256());
+                wanted.putIfAbsent(shown.sha256(), new ShowcaseClientTransfers.Wanted(shown.maid(), shown.revision(),
+                        shown.sha256(), shown.packedBytes(), shown.unpackedBytes(), distance, false, 0, true));
+            }
+            if (look.sha256().isEmpty()) continue;
+            boolean visible = recentlySeen(ref) || hasOpenPreview(ref);
             // An offscreen maid can keep its exact loaded body nearby without starting a pull.
             if (!visible && (ref.seen < 0 || distance > WARM_RANGE_SQUARED
                     || transfers.assembly(look.sha256(), look.packedBytes(), look.unpackedBytes()) == null)) continue;
@@ -1002,6 +1069,8 @@ public final class ShowcaseMaidClient {
         MaidAppearance look;
         final long received;
         Playback playback;
+        @Nullable MaidAppearance shown;
+        Playback shownPlayback = Playback.EMPTY;
         TamableAnimal entity;
         long seen = -1;
 

@@ -420,7 +420,8 @@ final class ShowcaseClientTransfers {
         return loaded != null && assembly(appearance) != null ? loaded.tick : -1;
     }
 
-    void updatePulls(Connection connection, Map<String, Wanted> wanted, Map<UUID, Wanted> consumers, boolean start) {
+    void updatePulls(Connection connection, Map<String, Wanted> wanted, Map<UUID, Wanted> consumers,
+                     Set<String> displayingReplacement, boolean start) {
         long now = connection.tickNow();
         for (var iterator = assemblies.entrySet().iterator(); iterator.hasNext();) {
             var entry = iterator.next();
@@ -460,18 +461,21 @@ final class ShowcaseClientTransfers {
                 .filter(candidate -> !assemblies.containsKey(candidate.hash()) && !cooldowns.containsKey(candidate.hash()))
                 .filter(candidate -> pulls.stream().noneMatch(pull -> pull.target.hash().equals(candidate.hash())))
                 .sorted(Comparator.comparingDouble(Wanted::distance)).limit(room).toList();
+        // One overlap slot lets a completely full cache finish a replacement before releasing the old body.
+        int capacity = MAX_ASSEMBLIES + (displayingReplacement.isEmpty() ? 0 : 1);
         for (Wanted next : candidates) {
-            if (assemblies.size() + pulls.size() >= MAX_ASSEMBLIES && !evictFarther(connection, wanted, next)) break;
+            if (assemblies.size() + pulls.size() >= capacity && !evictFarther(connection, wanted, displayingReplacement, next)) break;
             PullTransfer pull = new PullTransfer(connection, next);
             pulls.add(pull);
             pull.job = job(pullWorkers, () -> probe(pull));
         }
     }
 
-    private boolean evictFarther(Connection connection, Map<String, Wanted> wanted, Wanted next) {
+    private boolean evictFarther(Connection connection, Map<String, Wanted> wanted, Set<String> displayingReplacement, Wanted next) {
         String victim = null;
         Wanted victimDemand = null;
         for (var entry : assemblies.entrySet()) {
+            if (displayingReplacement.contains(entry.getKey())) continue;
             if (entry.getValue().idleSince >= 0) {
                 victim = entry.getKey();
                 break;

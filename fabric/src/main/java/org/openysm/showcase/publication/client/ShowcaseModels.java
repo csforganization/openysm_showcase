@@ -32,6 +32,7 @@ import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.player.Player;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.Map;
 import java.util.UUID;
@@ -77,25 +78,20 @@ public final class ShowcaseModels {
         });
     }
 
-    static void applyOwnRuntime(LookProtocol.Appearance look, ModelAssembly assembly) {
+    static void bindOwn(LookProtocol.Appearance look, @Nullable String source, @Nullable ModelAssembly packed) {
         var player = Minecraft.getInstance().player;
         if (player == null) return;
-        PlayerCapability.get(player).ifPresent(cap -> {
-            String id = "showcase:" + look.sha256();
-            if (!cap.hasTransientModel() || cap.getModelAssembly() != assembly || !id.equals(cap.getModelId())) {
-                cap.awaitAsyncResult();
-                cap.initTransientWithTexture(id, assembly, look.texture());
-            } else if (!look.texture().isEmpty() && !look.texture().equals(cap.currentTextureName)) {
-                cap.setCurrentTexture(look.texture());
+        if (look.kind() == LookProtocol.Kind.CUSTOM) {
+            var assembly = source == null ? packed : ClientModelManager.getLocalPlayerModelContext(source).orElse(null);
+            if (assembly != null) PlayerCapability.get(player).ifPresent(cap -> bind(cap, look, assembly,
+                    source == null ? "showcase:" + look.sha256() : source, source == null));
+        } else {
+            var assembly = directoryAssembly(look.model());
+            if (assembly != null) PlayerCapability.get(player).ifPresent(cap -> bind(cap, look, assembly, look.model(), false));
+            else if (!replacement(look) || applied(player) == null && look.kind() == LookProtocol.Kind.DEFAULT) {
+                applyLocal(look.model(), look.texture(), false);
             }
-            cap.setForceDisabled(false);
-        });
-    }
-
-    public static void applyOwnState(LookProtocol.Appearance look) {
-        var player = Minecraft.getInstance().player;
-        if (player == null || !player.getUUID().equals(look.player()) || !isOwnReady(look)) return;
-        PlayerCapability.get(player).ifPresent(cap -> applyState(cap, look.revision(), playback(look)));
+        }
     }
 
     private static boolean isOwnReady(LookProtocol.Appearance look) {
@@ -143,6 +139,7 @@ public final class ShowcaseModels {
     static void clearOwnRuntime(Player player) {
         if (player == null) return;
         PlayerCapability.get(player).ifPresent(cap -> {
+            APPLIED.remove(cap);
             if (BOUND_STATE.remove(cap) != null) {
                 cap.awaitAsyncResult();
                 cap.setShowcaseValues(Map.of());
@@ -164,12 +161,49 @@ public final class ShowcaseModels {
     public static void clearRemote(Player player) {
         if (player == null || player == Minecraft.getInstance().player) return;
         PlayerCapabilityClientStore.existing(player).ifPresent(cap -> {
-            APPLIED.remove(cap);
+            boolean replaced = APPLIED.remove(cap) != null;
             BOUND_STATE.remove(cap);
             cap.awaitAsyncResult();
             cap.setShowcaseValues(Map.of());
-            if (cap.hasTransientModel()) cap.resetModel();
+            if (replaced || cap.hasTransientModel()) cap.resetModel();
         });
+    }
+
+    static boolean replacement(LookProtocol.Appearance look) {
+        return look.mode() == LookProtocol.Mode.PUBLIC && (look.kind() == LookProtocol.Kind.CUSTOM
+                || look.kind() == LookProtocol.Kind.DIRECTORY);
+    }
+
+    static @Nullable LookProtocol.Appearance applied(@Nullable Player player) {
+        if (player == null || player.isRemoved()) return null;
+        var cap = PlayerCapabilityClientStore.existing(player).orElse(null);
+        return cap == null || !cap.isModelReady() ? null : APPLIED.get(cap);
+    }
+
+    private static @Nullable ModelAssembly directoryAssembly(String model) {
+        if (!ClientModelCatalog.isDirectoryKey(model)) return null;
+        ClientModelManager.requestDirectoryModel(model);
+        return ClientModelManager.getModelContext(model).orElse(null);
+    }
+
+    private static boolean bind(PlayerCapability cap, LookProtocol.Appearance look, ModelAssembly assembly,
+                                String model, boolean transientBody) {
+        var previous = APPLIED.get(cap);
+        boolean modelChanged = cap.getModelAssembly() != assembly || !cap.isModelReady()
+                || !model.equals(cap.getModelId()) || cap.hasTransientModel() != transientBody;
+        if (modelChanged || look != previous) cap.awaitAsyncResult();
+        if (modelChanged) {
+            cap.clearModelSwitch();
+            if (transientBody) cap.initTransientWithTexture(model, assembly, look.texture());
+            else cap.initModelWithTexture(model, look.texture());
+        } else if (look != previous && !look.texture().isEmpty() && !look.texture().equals(cap.currentTextureName)) {
+            cap.setCurrentTexture(look.texture());
+        }
+        cap.setForceDisabled(false);
+        if (!cap.isModelReady() || cap.getModelAssembly() != assembly) return false;
+        applyState(cap, look.revision(), playback(look));
+        APPLIED.put(cap, look);
+        return true;
     }
 
     /** Called only at a real world submit seam, after the normal player visibility check. */
@@ -181,45 +215,25 @@ public final class ShowcaseModels {
             return true;
         }
         if (look.kind() == LookProtocol.Kind.VANILLA || look.kind() == LookProtocol.Kind.FORCED_VANILLA) return false;
-        if (look.kind() != LookProtocol.Kind.CUSTOM && !ClientModelCatalog.isDirectoryKey(look.model())) return false;
-        if (look.kind() == LookProtocol.Kind.CUSTOM) ShowcaseClient.observe(player);
-        ModelAssembly assembly = look.kind() == LookProtocol.Kind.CUSTOM ? ShowcaseClient.remoteAssembly(player) : null;
-        boolean ready = look.kind() == LookProtocol.Kind.CUSTOM ? assembly != null
-                : BundledModels.contains(look.model()) ? ClientModelManager.getModelContext(look.model()).isPresent()
-                : !ClientModelManager.requestDirectoryModel(look.model());
-        var policy = ShowcaseClient.policy();
-        String model = ready ? look.model() : policy == null || !ClientModelCatalog.isDirectoryKey(policy.defaultModel())
-                ? "default" : policy.defaultModel();
-        String texture = ready ? look.texture() : policy == null ? "default" : policy.defaultTexture();
-        if (!ready && look.kind() == LookProtocol.Kind.CUSTOM) ClientModelManager.requestDirectoryModel(model);
+        boolean custom = look.kind() == LookProtocol.Kind.CUSTOM;
+        ShowcaseClient.observe(player);
+        var assembly = custom ? ShowcaseClient.remoteAssembly(player) : directoryAssembly(look.model());
         PlayerCapability cap = PlayerCapability.get(player).orElse(null);
         if (cap == null) return false;
-        LookProtocol.Appearance previous = APPLIED.get(cap);
-        boolean modelChanged = assembly != null
-                ? cap.getModelAssembly() != assembly || !cap.hasTransientModel()
-                : !model.equals(cap.getModelId()) || cap.hasTransientModel() || !cap.isModelInitialized();
-        // The world renderer may have already started an animation of the previous model or state.
-        if (modelChanged || (ready ? look != previous : previous != null)) cap.awaitAsyncResult();
-        if (modelChanged) {
+        if (assembly != null && bind(cap, look, assembly, custom ? "showcase:" + look.sha256() : look.model(), custom)) return true;
+        if (replacement(look) && applied(player) != null) return true;
+        var policy = ShowcaseClient.policy();
+        String model = policy == null ? "default" : policy.defaultModel();
+        String texture = policy == null ? "" : policy.defaultTexture();
+        var fallback = directoryAssembly(model);
+        if (fallback == null) return false;
+        if (!cap.isModelReady() || !model.equals(cap.getModelId()) || cap.hasTransientModel()) {
+            cap.awaitAsyncResult();
             cap.clearModelSwitch();
-            if (assembly != null) cap.initTransientWithTexture("showcase:" + look.sha256(), assembly, texture);
-            else cap.initModelWithTexture(model, texture);
-        } else if (look != previous && ready) {
-            cap.setCurrentTexture(texture);
+            cap.initModelWithTexture(model, texture);
         }
         cap.setForceDisabled(false);
-        boolean actualReady = ready && cap.isModelReady() && (assembly == null
-                ? !cap.hasTransientModel() && model.equals(cap.getModelId()) : cap.getModelAssembly() == assembly);
-        if (actualReady) {
-            applyState(cap, look.revision(), playback(look));
-            APPLIED.put(cap, look);
-        } else if (previous != null) {
-            cap.setShowcaseValues(Map.of());
-            cap.clearModelSwitch();
-            BOUND_STATE.remove(cap);
-            APPLIED.remove(cap);
-        }
-        return true;
+        return cap.isModelReady();
     }
 
     static void applyModelEvent(Player player, LookProtocol.Appearance look, float[] arguments) {
@@ -354,7 +368,7 @@ public final class ShowcaseModels {
         }
     }
 
-    /** Evaluates the chosen form once on the editor and relays its live effects when enabled. */
+    /** Evaluates once on the editor and relays the live form and its bounded state values. */
     public static boolean applyConfiguration(AnimatableEntity<?> model, IValue value, String buttonId, int formIndex,
                                              AbstractConfig expectedForm, float input) {
         boolean enabled = ShowcaseClient.animationStateEnabled();
@@ -366,14 +380,15 @@ public final class ShowcaseModels {
                     || findForm(assembly, buttonId, formIndex) != expectedForm) return true;
             String source = formSource(expectedForm, input);
             if (source == null) return true;
-            if (enabled && ShowcaseMaidClient.shouldSendCosmetics(maid) && !GeckoLibCache.isRoamingVariableAssignment(source)) {
+            boolean publiclyShared = ShowcaseMaidClient.shouldSendCosmetics(maid);
+            if (publiclyShared && !GeckoLibCache.isRoamingVariableAssignment(source)) {
                 try {
                     ShowcaseMaidClient.sendForm(maid, new LookProtocol.FormInput(buttonId, formIndex, input));
                 } catch (IllegalArgumentException ignored) {
                     return true;
                 }
             }
-            Consumer<Map<String, Object>> publish = enabled ? changed -> client.execute(() -> {
+            Consumer<Map<String, Object>> publish = publiclyShared || enabled ? changed -> client.execute(() -> {
                 if (matchesMaidLook(maid, look)) ShowcaseMaidClient.sendValues(maid, changed, true);
             }) : null;
             maid.executeExpression(evaluator -> matchesMaidLook(maid, look) && ShowcaseMaidClient.canEditCosmetics(maid)
@@ -383,15 +398,16 @@ public final class ShowcaseModels {
         if (!(model instanceof CustomPlayerEntity player) || model.getEntity() != client.player || !ShowcaseClient.isLocalOverride()) return false;
         var assembly = player.getModelAssembly();
         var look = ShowcaseClient.mode() == LookProtocol.Mode.PUBLIC ? ShowcaseClient.appearance(client.player.getUUID()) : null;
+        if (look != null && !isOwnReady(look)) return true;
         String source = findForm(assembly, buttonId, formIndex) == expectedForm ? formSource(expectedForm, input) : null;
-        if (enabled && look != null && source != null && !GeckoLibCache.isRoamingVariableAssignment(source)) {
+        if (look != null && source != null && !GeckoLibCache.isRoamingVariableAssignment(source)) {
             try {
                 ShowcaseClient.sendFormAction(new LookProtocol.FormInput(buttonId, formIndex, input));
             } catch (IllegalArgumentException ignored) {
                 // The editor still evaluates the local form.
             }
         }
-        Consumer<Map<String, Object>> publish = enabled && source != null
+        Consumer<Map<String, Object>> publish = (look != null || enabled) && source != null
                 ? playerWrites(player, assembly, look == null ? -1 : look.revision(), true) : null;
         model.executeExpression(evaluator -> player.getModelAssembly() == assembly
                 && (look == null || isCurrentEvent(player, look))

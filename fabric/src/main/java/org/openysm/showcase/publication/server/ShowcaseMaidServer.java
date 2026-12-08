@@ -23,7 +23,8 @@ import org.openysm.showcase.publication.LookProtocol.MaidGone;
 import org.openysm.showcase.publication.LookProtocol.MaidSelect;
 import org.openysm.showcase.publication.LookProtocol.MaidState;
 import org.openysm.showcase.publication.LookProtocol.MaidTexture;
-import org.openysm.showcase.publication.LookProtocol.MaidUploadReady;
+import org.openysm.showcase.publication.LookProtocol.MaidQuery;
+import org.openysm.showcase.publication.LookProtocol.UploadReady;
 import org.openysm.showcase.publication.LookProtocol.MaidValues;
 import org.openysm.showcase.publication.LookProtocol.Mode;
 import org.openysm.showcase.publication.LookProtocol.Offer;
@@ -107,10 +108,23 @@ final class ShowcaseMaidServer {
                     return;
                 }
                 editor.pending = new PendingUpload(intent, maid, previous);
-                if (!send(peer, new MaidUploadReady(requestId))) editor.pending = null;
+                if (!send(peer, new UploadReady(intent))) editor.pending = null;
             }
             case CANCEL -> { }
         }
+    }
+
+    void query(Peer peer, MaidQuery request) {
+        if (!peer.maidModels || !connected(peer)) return;
+        var maid = loadedMaid(peer, request.maid());
+        if (maid == null || !mayEdit(peer, maid)) return;
+        MaidAppearance look = appearance(maid, files.saved.maidSnapshot(request.maid()));
+        if (!PlayerLookup.tracking(maid).contains(peer.player())) {
+            // An editor receipt does not grant a world reference or permission to pull.
+            look = new MaidAppearance(look.maid(), -1, look.revision(), look.model(), look.texture(),
+                    look.sha256(), look.packedBytes(), look.unpackedBytes(), look.mode(), look.playback());
+        }
+        send(peer, look);
     }
 
     void texture(Peer peer, MaidTexture request) {
@@ -461,7 +475,6 @@ final class ShowcaseMaidServer {
     }
 
     void values(Peer peer, MaidValues request) {
-        if (request.configuration() && !motion.enabled()) return;
         MaidPlayback state = editablePlayback(peer, request.maid(), request.revision());
         if (state != null && state.values(request.values())) {
             motion.captureValues(state.scope, request.values());
@@ -470,7 +483,6 @@ final class ShowcaseMaidServer {
     }
 
     void form(Peer peer, MaidForm request) {
-        if (!motion.enabled()) return;
         MaidPlayback state = editablePlayback(peer, request.maid(), request.revision());
         if (state != null && request.form() != null) {
             // Like the player form path, the author already applies inputs locally.

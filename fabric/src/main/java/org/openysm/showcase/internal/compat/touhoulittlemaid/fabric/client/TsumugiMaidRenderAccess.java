@@ -3,6 +3,7 @@ package org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.TamableAnimal;
 import org.jetbrains.annotations.Nullable;
@@ -74,9 +75,19 @@ final class TsumugiMaidRenderAccess {
     }
 
     boolean needsSeatContact(TamableAnimal maid, LivingEntityRenderState state) {
-        // The renderer is already positioned at the floor or native rider attachment.
         return (sitting(state) || maid.isPassenger()) && !carriedByPlayer(state) && !state.isUpsideDown
                 && state.deathTime == 0.0f && !maid.isDeadOrDying() && !state.hasPose(Pose.SLEEPING);
+    }
+
+    double riderSeatLift(TamableAnimal maid, Entity vehicle) {
+        // Vanilla positions the rider by subtracting its own vehicle attachment from the mount's.
+        double lift = maid.getVehicleAttachmentPoint(vehicle).y;
+        if (vehicle.getClass().getName().equals(PACKAGE + "entity.item.EntityChair")) {
+            // Tsumugi converts mounted_height to (pixels - 3)/16 and adds 2/16 for its rider anchor.
+            // The configured seat plane is therefore one pixel above the native anchor at any height.
+            return lift + 1.0 / 16.0;
+        }
+        return lift;
     }
 
     boolean begging(LivingEntityRenderState state) {
