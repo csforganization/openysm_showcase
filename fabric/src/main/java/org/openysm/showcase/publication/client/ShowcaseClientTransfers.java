@@ -51,14 +51,20 @@ final class ShowcaseClientTransfers {
         long tickNow();
         String scope();
         Limits limits();
-        void uploadStatus(String status);
-        void uploadSubmitted(String hash);
+        void uploadStatus(long intent, String status);
+        void uploadSubmitted(long intent, String hash);
         void pullStatus(Wanted wanted, String status);
     }
 
     record Wanted(UUID owner, long revision, String hash, int packed, int unpacked, double distance,
-                  boolean canStart, long inspectionId) {}
-    private record UploadOrder(Connection connection, long intent, String model, String label, String texture, boolean acknowledged) {}
+                  boolean canStart, long inspectionId, boolean maid) {
+        Wanted(UUID owner, long revision, String hash, int packed, int unpacked, double distance,
+               boolean canStart, long inspectionId) {
+            this(owner, revision, hash, packed, unpacked, distance, canStart, inspectionId, false);
+        }
+    }
+    private record UploadOrder(Connection connection, long intent, String model, String label, String texture,
+                               String expectedSourceHash, boolean acknowledged) {}
     private static final class Loaded {
         final Wanted wanted;
         final ModelAssembly assembly;
@@ -151,15 +157,19 @@ final class ShowcaseClientTransfers {
     }
 
     void upload(Connection connection, long intent, String model, String label, String texture) {
+        upload(connection, intent, model, label, texture, null);
+    }
+
+    void upload(Connection connection, long intent, String model, String label, String texture, String expectedSourceHash) {
         cancelUpload();
-        order = new UploadOrder(connection, intent, model, label, texture, false);
-        connection.uploadStatus("packing");
+        order = new UploadOrder(connection, intent, model, label, texture, expectedSourceHash, false);
+        connection.uploadStatus(intent, "packing");
         tickUpload(connection);
     }
 
     void acknowledge(Connection connection, long intent) {
         if (order != null && order.connection() == connection && order.intent() == intent) {
-            order = new UploadOrder(connection, intent, order.model(), order.label(), order.texture(), true);
+            order = new UploadOrder(connection, intent, order.model(), order.label(), order.texture(), order.expectedSourceHash(), true);
         }
         if (upload == null || upload.connection != connection || upload.intent != intent || upload.cancelled) return;
         upload.acknowledged = true;
@@ -168,7 +178,7 @@ final class ShowcaseClientTransfers {
 
     void uploadTexture(long intent, String texture) {
         if (order != null && order.intent() == intent) {
-            order = new UploadOrder(order.connection(), intent, order.model(), order.label(), texture, order.acknowledged());
+            order = new UploadOrder(order.connection(), intent, order.model(), order.label(), texture, order.expectedSourceHash(), order.acknowledged());
         }
         if (upload != null && upload.intent == intent && !upload.cancelled) upload.texture = texture;
     }
@@ -183,10 +193,28 @@ final class ShowcaseClientTransfers {
         if (upload != null) upload.cancelled = true;
     }
 
+    boolean uploadBusy() {
+        return order != null || upload != null && !upload.cancelled;
+    }
+
+    boolean maidUploadBusy() {
+        return order != null && order.intent() < 0 || upload != null && !upload.cancelled && upload.intent < 0;
+    }
+
+    void cancelUpload(Connection connection, long intent) {
+        if (order != null && order.connection() == connection && order.intent() == intent) order = null;
+        if (upload != null && upload.connection == connection && upload.intent == intent) upload.cancelled = true;
+    }
+
+    void cancelPlayerUpload() {
+        if (order != null && order.intent() >= 0) order = null;
+        if (upload != null && upload.intent >= 0) upload.cancelled = true;
+    }
+
     void uploadResult(Connection connection, UploadResult result) {
         if (upload == null || upload.connection != connection || result.intent() != upload.intent || upload.cancelled) return;
         if (result.ok() && (!upload.offered || upload.packed == null || upload.sent != upload.packed.descriptor().packedBytes())) return;
-        connection.uploadStatus(result.status());
+        connection.uploadStatus(result.intent(), result.status());
         upload.cancelled = true;
     }
 
@@ -250,8 +278,8 @@ final class ShowcaseClientTransfers {
         }
         transfer.touched = connection.tickNow();
         if (transfer.sent == transfer.packed.descriptor().packedBytes()) {
-            connection.uploadSubmitted(transfer.packed.descriptor().sha256());
-            connection.uploadStatus("validating");
+            connection.uploadSubmitted(transfer.intent, transfer.packed.descriptor().sha256());
+            connection.uploadStatus(transfer.intent, "validating");
             // No further reads are valid after the final window was sent.
             scheduleUploadCleanup(transfer);
         }
@@ -285,17 +313,18 @@ final class ShowcaseClientTransfers {
         }
         transfer.offered = true;
         transfer.touched = transfer.connection.tickNow();
-        transfer.connection.uploadStatus("uploading");
+        transfer.connection.uploadStatus(transfer.intent, "uploading");
     }
 
     private static void stopUpload(UploadTransfer transfer, String status) {
         transfer.cancelled = true;
-        transfer.connection.uploadStatus(status);
+        transfer.connection.uploadStatus(transfer.intent, status);
     }
 
     private static Packed pack(UploadTransfer transfer) throws IOException {
         if (transfer.cancelled) return null;
-        var source = ShowcaseModels.localSource(transfer.model);
+        var source = transfer.expectedSourceHash == null ? ShowcaseModels.localSource(transfer.model)
+                : org.openysm.showcase.client.ClientModelManager.readLocalShowcaseSource(transfer.model, transfer.expectedSourceHash);
         if (source == null) throw new IOException("Local source is unavailable");
         if (transfer.cancelled) return null;
         Path file = Files.createTempFile("openysm-showcase-", ".pack");
@@ -348,6 +377,7 @@ final class ShowcaseClientTransfers {
         private final long intent;
         private final String model;
         private final String label;
+        private final String expectedSourceHash;
         private final Limits limits;
         private volatile boolean cancelled;
         private boolean acknowledged;
@@ -365,6 +395,7 @@ final class ShowcaseClientTransfers {
             intent = order.intent();
             model = order.model();
             label = order.label();
+            expectedSourceHash = order.expectedSourceHash();
             texture = order.texture();
             acknowledged = order.acknowledged();
             this.limits = limits;
@@ -373,9 +404,13 @@ final class ShowcaseClientTransfers {
     }
 
     ModelAssembly assembly(Appearance appearance) {
-        Loaded loaded = assemblies.get(appearance.sha256());
-        return loaded != null && loaded.wanted.packed() == appearance.packedBytes()
-                && loaded.wanted.unpacked() == appearance.unpackedBytes() ? loaded.assembly : null;
+        return assembly(appearance.sha256(), appearance.packedBytes(), appearance.unpackedBytes());
+    }
+
+    ModelAssembly assembly(String hash, int packed, int unpacked) {
+        Loaded loaded = assemblies.get(hash);
+        return loaded != null && loaded.wanted.packed() == packed
+                && loaded.wanted.unpacked() == unpacked ? loaded.assembly : null;
     }
 
     long assemblyLoadedAt(Appearance appearance) {
@@ -652,7 +687,7 @@ final class ShowcaseClientTransfers {
                     return;
                 }
                 pull.id = ++pullId;
-                pull.requested = connection.send(new Pull(pull.id, pull.target.owner(), pull.target.revision(), pull.target.inspectionId()));
+                pull.requested = connection.send(new Pull(pull.id, pull.target.owner(), pull.target.revision(), pull.target.inspectionId(), pull.target.maid()));
                 if (!pull.requested) cancel(pull, false);
                 else pull.stage = PullStage.RECEIVE;
             }

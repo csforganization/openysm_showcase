@@ -17,7 +17,7 @@ import java.util.UUID;
 
 /** Versioned independently of Showcase’s directory transport and runtime package. */
 public final class LookProtocol {
-    public static final int VERSION = 9;
+    public static final int VERSION = 10;
     public static final int CHUNK_BYTES = 24 * 1024;
     public static final int PULL_WINDOW = 8;
     public static final int BYTES_PER_MB = 1 << 20;
@@ -61,16 +61,21 @@ public final class LookProtocol {
     }
 
     public sealed interface Request permits Hello, Select, Offer, UploadPart, Pull, PullAck, CancelPull,
-            Cosmetics, Manager, ChangeLimits, Revoke, RunModelEvent, RunFormAction, Inspect, Restore {}
-    public record Hello(boolean localOnly) implements Request {}
+            Cosmetics, Manager, ChangeLimits, Revoke, RunModelEvent, RunFormAction, Inspect, Restore, MaidSelect {}
+    public record Hello(boolean localOnly, boolean maidModels) implements Request {}
     public record Select(long intent, Mode mode, String directory, String texture) implements Request {}
+    public enum MaidAction { DIRECTORY, UPLOAD, RESET, CANCEL }
+    /** Positive edit IDs use the corresponding negative intent for the shared upload lane. */
+    public record MaidSelect(long requestId, int entityId, UUID maid, MaidAction action,
+                             String model, String texture) implements Request {}
     /** Requests the caller's previously accepted appearance, identified by its confirmed digest. */
     public record Restore(long intent, String model, String hash) implements Request {}
     public record Offer(long intent, String label, String sha256, int packedBytes, int unpackedBytes,
                         String texture) implements Request {}
     public record UploadPart(long intent, int offset, byte[] bytes) implements Request {}
-    public record Pull(long id, UUID target, long revision, long inspectionId) implements Request {
-        public Pull(long id, UUID target, long revision) { this(id, target, revision, 0); }
+    public record Pull(long id, UUID target, long revision, long inspectionId, boolean maid) implements Request {
+        public Pull(long id, UUID target, long revision) { this(id, target, revision, 0, false); }
+        public Pull(long id, UUID target, long revision, long inspectionId) { this(id, target, revision, inspectionId, false); }
     }
     public record PullAck(long id, int offset) implements Request {}
     public record CancelPull(long id) implements Request {}
@@ -96,13 +101,19 @@ public final class LookProtocol {
     public record Inspect(long requestId, UUID target, long revision) implements Request {}
 
     public sealed interface Reply permits Policy, Appearance, Gone, UploadPermit, UploadResult, PullPart,
-            PullFailed, ManagerPage, AppearanceState, ModelEvent, FormAction, Inspection {}
+            PullFailed, ManagerPage, AppearanceState, ModelEvent, FormAction, Inspection,
+            MaidAppearance, MaidGone, MaidUploadReady {}
     public record Policy(UUID serverScope, Limits limits, String defaultModel, String defaultTexture,
-                         boolean operator, Mode defaultMode) implements Reply {}
+                         boolean operator, Mode defaultMode, boolean maidModels) implements Reply {}
     public record Appearance(UUID player, long revision, long intent, Mode mode, Kind kind,
                              String model, String texture, String sha256, int packedBytes, int unpackedBytes,
                              String action, long actionStart, long actionEnd, Map<String, Float> values) implements Reply {}
     public record Gone(UUID player, long revision) implements Reply {}
+    /** Empty model reverts to the native body. An empty digest references the server catalog. */
+    public record MaidAppearance(UUID maid, int entityId, long revision, String model, String texture,
+                                 String sha256, int packedBytes, int unpackedBytes) implements Reply {}
+    public record MaidGone(UUID maid, long revision) implements Reply {}
+    public record MaidUploadReady(long requestId) implements Reply {}
     public record UploadPermit(long intent, int offset, int window) implements Reply {}
     public record UploadResult(long intent, boolean ok, String status) implements Reply {}
     public record PullPart(long id, int offset, byte[] bytes) implements Reply {}
@@ -133,7 +144,7 @@ public final class LookProtocol {
 
     private static void writeRequest(FriendlyByteBuf b, Request request) {
         switch (request) {
-            case Hello m -> { b.writeByte(0); b.writeBoolean(m.localOnly); }
+            case Hello m -> { b.writeByte(0); b.writeBoolean(m.localOnly); b.writeBoolean(m.maidModels); }
             case Select m -> {
                 b.writeByte(1); b.writeVarLong(m.intent); b.writeEnum(m.mode); text(b, m.directory); text(b, m.texture);
             }
@@ -143,7 +154,8 @@ public final class LookProtocol {
             }
             case UploadPart m -> { b.writeByte(3); part(b, m.intent, m.offset, m.bytes); }
             case Pull m -> {
-                b.writeByte(4); b.writeVarLong(m.id); b.writeUUID(m.target); b.writeVarLong(m.revision); b.writeVarLong(m.inspectionId);
+                b.writeByte(4); b.writeVarLong(m.id); b.writeUUID(m.target); b.writeVarLong(m.revision);
+                b.writeVarLong(m.inspectionId); b.writeBoolean(m.maid);
             }
             case PullAck m -> { b.writeByte(5); b.writeVarLong(m.id); b.writeVarInt(m.offset); }
             case CancelPull m -> { b.writeByte(6); b.writeVarLong(m.id); }
@@ -176,16 +188,20 @@ public final class LookProtocol {
                 b.writeBoolean(!m.hash.isEmpty());
                 if (!m.hash.isEmpty()) hash(b, m.hash);
             }
+            case MaidSelect m -> {
+                b.writeByte(15); b.writeVarLong(m.requestId); b.writeVarInt(m.entityId); b.writeUUID(m.maid);
+                b.writeEnum(m.action); text(b, m.model); text(b, m.texture);
+            }
         }
     }
 
     private static Request readRequest(FriendlyByteBuf b) {
         Request result = switch (b.readUnsignedByte()) {
-            case 0 -> new Hello(b.readBoolean());
+            case 0 -> new Hello(b.readBoolean(), b.readBoolean());
             case 1 -> new Select(b.readVarLong(), b.readEnum(Mode.class), text(b), text(b));
             case 2 -> new Offer(b.readVarLong(), text(b), hash(b), b.readVarInt(), b.readVarInt(), text(b));
             case 3 -> new UploadPart(b.readVarLong(), b.readVarInt(), b.readByteArray(CHUNK_BYTES));
-            case 4 -> new Pull(b.readVarLong(), b.readUUID(), b.readVarLong(), b.readVarLong());
+            case 4 -> new Pull(b.readVarLong(), b.readUUID(), b.readVarLong(), b.readVarLong(), b.readBoolean());
             case 5 -> new PullAck(b.readVarLong(), b.readVarInt());
             case 6 -> new CancelPull(b.readVarLong());
             case 7 -> readCosmetics(b);
@@ -197,6 +213,7 @@ public final class LookProtocol {
             case 12 -> new RunFormAction(b.readVarLong(), b.readVarLong(), form(b));
             case 13 -> readInspect(b);
             case 14 -> new Restore(b.readVarLong(), text(b), b.readBoolean() ? hash(b) : "");
+            case 15 -> new MaidSelect(b.readVarLong(), b.readVarInt(), b.readUUID(), b.readEnum(MaidAction.class), text(b), text(b));
             default -> throw new IllegalArgumentException("Unknown showcase request");
         };
         exact(b);
@@ -208,6 +225,7 @@ public final class LookProtocol {
             case Policy m -> {
                 b.writeByte(0); b.writeUUID(m.serverScope); limits(b, m.limits);
                 text(b, m.defaultModel); text(b, m.defaultTexture); b.writeBoolean(m.operator); b.writeEnum(m.defaultMode);
+                b.writeBoolean(m.maidModels);
             }
             case Appearance m -> { b.writeByte(1); writeAppearance(b, m); }
             case Gone m -> { b.writeByte(2); b.writeUUID(m.player); b.writeVarLong(m.revision); }
@@ -243,12 +261,22 @@ public final class LookProtocol {
                 b.writeByte(11); b.writeVarLong(m.requestId); text(b, m.status); b.writeBoolean(m.look != null);
                 if (m.look != null) writeAppearance(b, m.look);
             }
+            case MaidAppearance m -> {
+                b.writeByte(12); b.writeUUID(m.maid); b.writeVarInt(m.entityId); b.writeVarLong(m.revision);
+                text(b, m.model); text(b, m.texture);
+                b.writeBoolean(!m.sha256.isEmpty());
+                if (!m.sha256.isEmpty()) {
+                    hash(b, m.sha256); b.writeVarInt(m.packedBytes); b.writeVarInt(m.unpackedBytes);
+                }
+            }
+            case MaidGone m -> { b.writeByte(13); b.writeUUID(m.maid); b.writeVarLong(m.revision); }
+            case MaidUploadReady m -> { b.writeByte(14); b.writeVarLong(m.requestId); }
         }
     }
 
     private static Reply readReply(FriendlyByteBuf b) {
         Reply result = switch (b.readUnsignedByte()) {
-            case 0 -> new Policy(b.readUUID(), limits(b), text(b), text(b), b.readBoolean(), b.readEnum(Mode.class));
+            case 0 -> new Policy(b.readUUID(), limits(b), text(b), text(b), b.readBoolean(), b.readEnum(Mode.class), b.readBoolean());
             case 1 -> readAppearance(b);
             case 2 -> new Gone(b.readUUID(), b.readVarLong());
             case 3 -> new UploadPermit(b.readVarLong(), b.readVarInt(), b.readVarInt());
@@ -260,10 +288,23 @@ public final class LookProtocol {
             case 9 -> new ModelEvent(b.readUUID(), b.readVarLong(), arguments(b));
             case 10 -> new FormAction(b.readUUID(), b.readVarLong(), form(b));
             case 11 -> readInspection(b);
+            case 12 -> readMaidAppearance(b);
+            case 13 -> new MaidGone(b.readUUID(), b.readVarLong());
+            case 14 -> new MaidUploadReady(b.readVarLong());
             default -> throw new IllegalArgumentException("Unknown showcase reply");
         };
         exact(b);
         return result;
+    }
+
+    private static MaidAppearance readMaidAppearance(FriendlyByteBuf b) {
+        UUID maid = b.readUUID();
+        int entityId = b.readVarInt();
+        long revision = b.readVarLong();
+        String model = text(b);
+        String texture = text(b);
+        return b.readBoolean() ? new MaidAppearance(maid, entityId, revision, model, texture, hash(b), b.readVarInt(), b.readVarInt())
+                : new MaidAppearance(maid, entityId, revision, model, texture, "", 0, 0);
     }
 
     private static Cosmetics readCosmetics(FriendlyByteBuf b) {

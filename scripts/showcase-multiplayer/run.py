@@ -28,7 +28,7 @@ GAMETEST = "4.0.23+4a7fa0819e"
 MINIMUM_FABRIC = ("0.19.3", "0.154.0+26.2", "4.0.21+4a7fa0819e")
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.20+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.21+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -113,7 +113,7 @@ def classpath(paths):
     return os.pathsep.join(str(path) for path in paths)
 
 
-def build_fixture(javac, work, client, mod, api, gametest, mode):
+def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=()):
     api_jars = []
     with zipfile.ZipFile(api) as archive:
         for entry in archive.namelist():
@@ -125,13 +125,15 @@ def build_fixture(javac, work, client, mod, api, gametest, mode):
     classes = work / f"fixture-classes-{mode}"
     source = SOURCES / "oldPeer" if mode == "old-peer" else SOURCES
     files = sorted((source / "java").rglob("*.java"))
+    if mode != "maid":
+        files = [file for file in files if not file.name.startswith("Maid")]
     if mode == "old-peer":
         files.append(next((SOURCES / "java").rglob("Signals.java")))
     elif mode == "smoke":
         names = {"ShowcaseGameTest.java", "FixtureClient.java", "Signals.java", "GameTestServerMixin.java"}
         files = [file for file in files if file.name in names]
     result = subprocess.run([javac, "-proc:none", "--release", "25", "-encoding", "UTF-8",
-                             "-classpath", classpath([*client, mod, gametest, *api_jars]),
+                             "-classpath", classpath([*client, mod, gametest, *api_jars, *maid_mods]),
                              "-d", str(classes), *(str(path) for path in files)], cwd=work)
     if result.returncode:
         raise RuntimeError(f"Fixture javac exited with code {result.returncode}")
@@ -142,6 +144,9 @@ def build_fixture(javac, work, client, mod, api, gametest, mode):
     if mode == "smoke":
         del mixins["client"]
         metadata["entrypoints"]["client"].pop()
+    if mode == "maid":
+        metadata["entrypoints"]["client"][-1] = "org.openysm.showcase.publication.test.MaidFixtureClient"
+        mixins["client"].extend(("MaidShowcaseDrawMixin", "MaidNativeDrawMixin"))
     if mode in ("actions", "experience", "restart-policy"):
         mixins["client"].append("ModelMenuTooltipAccessor")
     if mode == "actions":
@@ -264,6 +269,27 @@ def copy_historical_jar(source, work):
     return old
 
 
+def copy_maid_mods(source, dependency, work):
+    source = source.resolve(strict=True)
+    if dependency is None:
+        candidates = sorted(source.parent.glob("ForgeConfigAPIPort*-Fabric.jar"))
+        if len(candidates) != 1:
+            raise RuntimeError("Supply --maid-config-api PATH for Tsumugi's required Forge Config API Port JAR")
+        dependency = candidates[0]
+    mods = []
+    for path, mod_id in ((source, "touhou_little_maid"), (dependency, "forgeconfigapiport")):
+        path = path.resolve(strict=True)
+        with zipfile.ZipFile(path) as archive:
+            metadata = json.loads(archive.read("fabric.mod.json"))
+        if metadata.get("id") != mod_id or (path == source and metadata.get("version") != "1.0.24+mc26.2"):
+            raise RuntimeError(f"Unexpected mod ID or version in {path}")
+        target = work / path.name
+        shutil.copyfile(path, target)
+        print(f"{mod_id} {metadata['version']} SHA-256: {hashlib.sha256(target.read_bytes()).hexdigest()}", flush=True)
+        mods.append(target)
+    return mods
+
+
 def run_coinstall(args, work, java_options, env, server, server_main, api, mod):
     old = copy_historical_jar(args.coinstall, work)
     instance = work / "coinstall"
@@ -311,6 +337,10 @@ def main():
                       help="Verify the upload cap across restart, restoration and management of a saved offline player.")
     mode.add_argument("--migrate-policy", action="store_true",
                       help="Seed a legacy upload policy and verify cap migration, restart and the saved-player roster.")
+    mode.add_argument("--maid-mod", type=Path, metavar="PATH",
+                      help="Verify real per-maid appearance with the Tsumugi 1.0.24+mc26.2 JAR.")
+    parser.add_argument("--maid-config-api", type=Path, metavar="PATH",
+                        help="Tsumugi's Forge Config API Port JAR (defaults to the sole matching sibling JAR).")
     parser.add_argument("--action-source", type=Path, help="Use an exported MXC of the generated action fixture with --actions.")
     parser.add_argument("--player-cache", action="store_true", help="Verify per-player disk cache replacement in the main scenario.")
     parser.add_argument("--picker-refresh", action="store_true", help="Exercise rescanning the model picker with --experience.")
@@ -326,6 +356,8 @@ def main():
     args = parser.parse_args()
     if args.appearance_handshake == "older-server" and not args.server_mod:
         parser.error("--appearance-handshake older-server requires --server-mod with an older protocol")
+    if args.maid_config_api and not args.maid_mod:
+        parser.error("--maid-config-api requires --maid-mod")
     if args.action_source and (not args.actions or args.action_source.suffix.lower() != ".mxc"):
         parser.error("--action-source requires --actions and an MXC file")
     if args.picker_refresh and not args.experience:
@@ -382,6 +414,8 @@ def export_evidence(work, destination):
                    work / "signals/server-io-stats", work / "signals/inspection-custom.png",
                    work / "signals/inspection-renderer-version.png", work / "signals/inspection-transfer-limits.png",
                    work / "signals-restarted/inspection-offline.png",
+                   *sorted((work / "signals").glob("maid-*.png")),
+                   *sorted((work / "signals-restarted").glob("maid-*.png")),
                    *sorted((work / "signals").glob("key-bindings-*"))):
         if source.is_file():
             shutil.copyfile(source, destination / source.name)
@@ -406,7 +440,8 @@ def run(args, work):
     fabric_versions = MINIMUM_FABRIC if args.minimum_fabric else (LOADER, API, GAMETEST)
     print(f"Fabric Loader {fabric_versions[0]}, Fabric API {fabric_versions[1]}, GameTest {fabric_versions[2]}.", flush=True)
     client, server, api, gametest, natives, assets, asset_index, main_class = launch_inputs(args.gradle_home.resolve(), work, fabric_versions)
-    mode = ("smoke" if args.bind_smoke else "actions" if args.actions else "experience" if args.experience
+    maid_mods = copy_maid_mods(args.maid_mod, args.maid_config_api, work) if args.maid_mod else []
+    mode = ("maid" if args.maid_mod else "smoke" if args.bind_smoke else "actions" if args.actions else "experience" if args.experience
             else "model-motion" if args.model_motion else "restart-policy" if restart_policy or args.default_mode else "current")
     env = sanitized_env()
     processors = 2 if args.stress_rounds else 4
@@ -421,7 +456,7 @@ def run(args, work):
     if args.coinstall:
         run_coinstall(args, work, java_options, env, server, main_class["server"], api, mod)
         return
-    fixture = build_fixture(javac, work, client, mod, api, gametest, mode)
+    fixture = build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods)
     old_fixture = old_mod = None
     if args.old_peer:
         old_mod = copy_historical_jar(args.old_peer, work)
@@ -431,7 +466,7 @@ def run(args, work):
             raise RuntimeError("--old-peer requires the historical showcase .2 JAR")
         old_fixture = build_fixture(javac, work, client, old_mod, api, gametest, "old-peer")
     serv_dir = work / "server"
-    setup_instance(serv_dir, [server_mod, api, gametest, fixture])
+    setup_instance(serv_dir, [server_mod, api, gametest, fixture, *maid_mods])
     if args.migrate_policy:
         # The dedicated GameTest uses the default world directory. Give the world override a distinct cap.
         for directory, packed in (("config", 1_048_576), ("world/serverconfig", 786_432)):
@@ -440,18 +475,18 @@ def run(args, work):
             config.write_text(f"[showcase]\nAllowUploads = false\nMaxPackedBytes = {packed}\n"
                               "MaxUnpackedBytes = 1572864\nUploadsGlobal = 3\nUploadWindow = 2\n"
                               "PullsPerClient = 1\nPullsGlobal = 5\n", encoding="utf-8")
-    roles = (*ROLES, *STRESS_PUBLISHERS[1:]) if args.stress_rounds else ROLES
+    roles = ROLES[:2] if args.maid_mod else (*ROLES, *STRESS_PUBLISHERS[1:]) if args.stress_rounds else ROLES
     client_dirs = {role: work / role for role in roles}
     max_fps = 20 if args.stress_rounds else 30
     for role, directory in client_dirs.items():
         if role == "ViewerA" and args.old_peer:
             setup_instance(directory, [old_mod, api, old_fixture])
         else:
-            setup_instance(directory, [mod, api, fixture])
+            setup_instance(directory, [mod, api, fixture, *maid_mods])
         (directory / "options.txt").write_text("renderDistance:3\nsimulationDistance:5\n"
                                                f"pauseOnLostFocus:false\nenableVsync:false\nmaxFps:{max_fps}\n"
                                                "soundCategory_master:0.0\n"
-                                               + ("guiScale:1\n" if args.experience or restart_policy or args.default_mode or args.actions and role == "ViewerA" else ""))
+                                               + ("guiScale:1\n" if args.maid_mod or args.experience or restart_policy or args.default_mode or args.actions and role == "ViewerA" else ""))
         if args.bind_smoke and role == "ViewerB":
             with (directory / "options.txt").open("a", encoding="utf-8") as settings:
                 settings.write("version:4903\nonboardAccessibility:false\n")  # Minecraft 26.2 saved profile.
@@ -480,6 +515,9 @@ def run(args, work):
                 custom = instance / "config/openysm_showcase/custom"
                 custom.mkdir(parents=True)
                 shutil.copyfile(source, custom / action_id)
+        elif args.maid_mod:
+            make_model(client_dirs["Publisher"], name="maid-a", size=32, alternate_texture=True)
+            make_model(client_dirs["Publisher"], name="maid-b", size=32, seed=1208, alternate_texture=True)
         elif args.experience:
             make_model(client_dirs["Publisher"], with_action=True, size=1152, alternate_texture=True)
             make_model(client_dirs["ViewerA"], name="private-fixture", size=32, alternate_texture=True)
@@ -555,6 +593,7 @@ def run(args, work):
             return start(stack, [*java_for(serv_dir, signals, port), "-Xms256m", "-Xmx2g",
                                  f"-Dshowcase.test.initialRoles={','.join(initial_roles)}",
                                  f"-Dshowcase.test.uploadPolicy={str(restart_policy).lower()}",
+                                 *(["-Dfabric-api.gametest.filter=openysm-showcase-test:*"] if args.maid_mod else []),
                                  "-Dfabric-api.gametest", "-Dfabric-api.gametest.disableControl=true",
                                  f"-Dfabric-api.gametest.report-file={work / f'gametest{suffix}.xml'}",
                                  "-cp", classpath(server), main_class["server"], "nogui"],
@@ -614,6 +653,23 @@ def run(args, work):
                 (signals / name).unlink(missing_ok=True)
             watch.insert(index, (role, boot_client(role, suffix)))
             wait_for(f"{role} reconnect", (signals / f"joined-{role}").is_file, watch, args.timeout)
+        def reboot(while_stopped=None, joining=tuple(role for role in roles if role != "Publisher")):
+            nonlocal signals, server_process, watch
+            finish_server(server_process, signals)
+            for _, process in watch[1:]:
+                terminate(process)
+            # Keep the dedicated world, config and mod artifacts. Replace only the run signals and JVMs.
+            if while_stopped is not None:
+                while_stopped()
+            signals = work / "signals-restarted"
+            server_process = boot_server(signals, port, "-restarted", initial_roles=joining)
+            watch = [("Server", server_process)]
+            wait_for("restarted loopback listener", (signals / "server-ready").is_file, watch, args.timeout)
+            for role in joining:
+                watch.append((role, boot_client(role, "-restarted")))
+            join_clients(signals, watch, joining)
+            return signals, watch
+
         join_clients(signals, watch)
         if args.bind_smoke:
             for role in roles:
@@ -652,28 +708,13 @@ def run(args, work):
             run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, action_id, available_port)
         elif args.experience:
             run_experience(args, work, signals, watch, restart, marker, wait_for)
+        elif args.maid_mod:
+            from scenario import run_maid
+            run_maid(args, work, signals, watch, lambda: reboot(joining=roles), marker, wait_for)
         elif args.local_model or args.staged_upload:
             run_local_model(args, work, signals, watch, marker, wait_for)
         elif restart_policy or args.default_mode:
             from scenario import run_default_mode, run_restart_policy
-
-            def reboot(while_stopped=None):
-                nonlocal signals, server_process, watch
-                finish_server(server_process, signals)
-                for _, process in watch[1:]:
-                    terminate(process)
-                # Keep the dedicated world, config and mod artifacts. Replace only the run signals and JVMs.
-                if while_stopped is not None:
-                    while_stopped()
-                signals = work / "signals-restarted"
-                observers = tuple(role for role in roles if role != "Publisher")
-                server_process = boot_server(signals, port, "-restarted", initial_roles=observers)
-                watch = [("Server", server_process)]
-                wait_for("restarted loopback listener", (signals / "server-ready").is_file, watch, args.timeout)
-                for role in observers:
-                    watch.append((role, boot_client(role, "-restarted")))
-                join_clients(signals, watch, observers)
-                return signals, watch
 
             def rejoin_publisher():
                 watch.append(("Publisher", boot_client("Publisher", "-restarted")))

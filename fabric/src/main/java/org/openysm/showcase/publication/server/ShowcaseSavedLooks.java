@@ -19,14 +19,15 @@ import java.util.regex.Pattern;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
-/** Server-thread index of the last confirmed public look of each player in this world. */
+/** Server-thread index of confirmed player and maid appearances in this world. */
 final class ShowcaseSavedLooks {
-    private static final int MAX_PLAYERS = 1024;
+    private static final int MAX_RECORDS = 1024;
     private static final int MAX_RECORD_BYTES = 4096;
     private static final Pattern KEY = Pattern.compile("[a-f0-9]{64}");
     private static final Gson GSON = new Gson();
     final Path directory;
     private final Map<UUID, Snapshot> entries = new HashMap<>();
+    private final Map<UUID, Snapshot> maids = new HashMap<>();
     // Keep old client revisions from matching a newly opened server session.
     private long revision = ThreadLocalRandom.current().nextLong(1L << 52);
     private boolean complete = true;
@@ -53,35 +54,44 @@ final class ShowcaseSavedLooks {
         if (!Files.isDirectory(directory, NOFOLLOW_LINKS)) throw new IOException("Invalid saved appearance directory");
         try (var paths = Files.newDirectoryStream(directory, "*.json")) {
             for (Path file : paths) {
-                if (entries.size() >= MAX_PLAYERS) {
+                if (entries.size() + maids.size() >= MAX_RECORDS) {
                     complete = false;
                     break;
                 }
-                UUID player;
+                UUID target;
+                String name = file.getFileName().toString();
+                boolean maid = name.startsWith("maid-");
                 try {
-                    String name = file.getFileName().toString();
-                    player = UUID.fromString(name.substring(0, name.length() - 5));
-                    if (!file.equals(recordPath(player))) continue;
+                    target = UUID.fromString(name.substring(maid ? 5 : 0, name.length() - 5));
+                    if (!file.equals(recordPath(target, maid))) continue;
                 } catch (IllegalArgumentException ignored) {
                     continue;
                 }
                 Entry entry = read(file);
-                if (entry != null) entries.put(player, new Snapshot(nextRevision(), entry));
+                if (entry != null) (maid ? maids : entries).put(target, new Snapshot(nextRevision(), entry));
                 else complete = false;
             }
         }
     }
 
     Path packagePath(UUID blob) { return directory.resolve(blob + ".look"); }
-    boolean references(UUID blob) { return entries.values().stream().anyMatch(saved -> blob.equals(saved.entry().blob())); }
-    private Path recordPath(UUID player) { return directory.resolve(player + ".json"); }
+    boolean references(UUID blob) {
+        return entries.values().stream().anyMatch(saved -> blob.equals(saved.entry().blob()))
+                || maids.values().stream().anyMatch(saved -> blob.equals(saved.entry().blob()));
+    }
+    private Path recordPath(UUID target, boolean maid) { return directory.resolve((maid ? "maid-" : "") + target + ".json"); }
     long nextRevision() { return ++revision; }
     Snapshot snapshot(UUID player) { return entries.get(player); }
     Map<UUID, Snapshot> snapshots() { return Map.copyOf(entries); }
+    Snapshot maidSnapshot(UUID maid) { return maids.get(maid); }
+    Map<UUID, Snapshot> maidSnapshots() { return Map.copyOf(maids); }
 
     /** A saved descriptor is only a lookup hint; the body must still be verified before reuse. */
     Entry findBody(LookPackage.Descriptor wanted) {
         for (Snapshot saved : entries.values()) {
+            if (wanted.equals(saved.entry().body())) return saved.entry();
+        }
+        for (Snapshot saved : maids.values()) {
             if (wanted.equals(saved.entry().body())) return saved.entry();
         }
         return null;
@@ -105,20 +115,25 @@ final class ShowcaseSavedLooks {
         }
     }
 
-    boolean put(UUID player, Entry entry) {
-        if (entry.equals(get(player))) return true;
-        if (!entry.valid() || entries.size() >= MAX_PLAYERS && !entries.containsKey(player)) return false;
+    boolean put(UUID player, Entry entry) { return put(player, entry, false); }
+    boolean putMaid(UUID maid, Entry entry) { return put(maid, entry, true); }
+
+    private boolean put(UUID target, Entry entry, boolean maid) {
+        var index = maid ? maids : entries;
+        var previous = index.get(target);
+        if (previous != null && entry.equals(previous.entry())) return true;
+        if (!entry.valid() || entries.size() + maids.size() >= MAX_RECORDS && previous == null) return false;
         Path temp = null;
         try {
             byte[] bytes = GSON.toJson(entry).getBytes(StandardCharsets.UTF_8);
             if (bytes.length > MAX_RECORD_BYTES) return false;
             temp = Files.createTempFile(directory, "record-", ".tmp");
             Files.write(temp, bytes);
-            Files.move(temp, recordPath(player), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            entries.put(player, new Snapshot(nextRevision(), entry));
+            Files.move(temp, recordPath(target, maid), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            index.put(target, new Snapshot(nextRevision(), entry));
             return true;
         } catch (IOException failure) {
-            OpenYsmShowcase.LOGGER.warn("[Showcase] Could not persist a player's appearance", failure);
+            OpenYsmShowcase.LOGGER.warn("[Showcase] Could not persist a saved appearance", failure);
             return false;
         } finally {
             if (temp != null) {
@@ -131,13 +146,16 @@ final class ShowcaseSavedLooks {
         }
     }
 
-    boolean remove(UUID player) {
+    boolean remove(UUID player) { return remove(player, false); }
+    boolean removeMaid(UUID maid) { return remove(maid, true); }
+
+    private boolean remove(UUID target, boolean maid) {
         try {
-            Files.deleteIfExists(recordPath(player));
-            entries.remove(player);
+            Files.deleteIfExists(recordPath(target, maid));
+            (maid ? maids : entries).remove(target);
             return true;
         } catch (IOException failure) {
-            OpenYsmShowcase.LOGGER.warn("[Showcase] Could not retire a player's saved appearance", failure);
+            OpenYsmShowcase.LOGGER.warn("[Showcase] Could not retire a saved appearance", failure);
             return false;
         }
     }

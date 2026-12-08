@@ -1,6 +1,13 @@
 package org.openysm.showcase.publication.server;
 
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.commands.SharedSuggestionProvider;
+import net.minecraft.commands.arguments.UuidArgument;
+import net.minecraft.network.chat.Component;
 import org.openysm.showcase.OpenYsmShowcase;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.MaidIntegration;
 import org.openysm.showcase.capability.AuthModelsCapability;
 import org.openysm.showcase.capability.ModelInfoCapability;
 import org.openysm.showcase.config.ServerConfig;
@@ -49,6 +56,7 @@ public final class ShowcaseServer {
     private final MinecraftServer server;
     private final ShowcaseFiles files;
     private final ShowcaseTransfers transfers;
+    private final ShowcaseMaidServer maids;
     private final Map<UUID, Peer> peers = new HashMap<>();
     private final LinkedHashSet<Peer> pendingSelects = new LinkedHashSet<>();
     private final Map<Peer, ActiveInspection> inspections = new LinkedHashMap<>();
@@ -61,6 +69,7 @@ public final class ShowcaseServer {
         this.server = server;
         this.files = files;
         this.transfers = new ShowcaseTransfers(new TransferHost(), files);
+        this.maids = new ShowcaseMaidServer(files, transfers, this::peer);
     }
 
     public static void register() {
@@ -93,15 +102,42 @@ public final class ShowcaseServer {
             }
         });
         EntityTrackingEvents.STOP_TRACKING.register((entity, viewer) -> {
-            if (entity instanceof ServerPlayer target) {
-                ShowcaseServer state = SERVERS.get(viewer.level().getServer());
-                if (state != null) state.stopTracking(target, viewer);
+            ShowcaseServer state = SERVERS.get(viewer.level().getServer());
+            if (state == null) return;
+            if (entity instanceof ServerPlayer target) state.stopTracking(target, viewer);
+            else if (MaidIntegration.isMaid(entity)) {
+                Peer watcher = state.pairingPeer(viewer);
+                if (watcher != null) state.maids.stopTracking(entity, watcher);
             }
         });
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             ShowcaseServer state = SERVERS.get(server);
             if (state != null) state.tick();
         });
+    }
+
+    /** Allows an operator to retire a saved look even after the maid has been permanently removed. */
+    public static void addMaidCommands(LiteralArgumentBuilder<CommandSourceStack> root) {
+        if (!MaidIntegration.supported()) return;
+        root.then(Commands.literal("maid").requires(source -> Commands.LEVEL_ADMINS.check(source.permissions()))
+                .then(Commands.literal("restore")
+                .then(Commands.argument("maid", UuidArgument.uuid()).suggests((context, builder) -> {
+                    ShowcaseServer state = SERVERS.get(context.getSource().getServer());
+                    if (state == null) return builder.buildFuture();
+                    return SharedSuggestionProvider.suggest(state.files.saved.maidSnapshots().keySet().stream()
+                            .map(UUID::toString), builder);
+                }).executes(context -> {
+                    var source = context.getSource();
+                    ShowcaseServer state = SERVERS.get(source.getServer());
+                    String result = state == null ? "unavailable" : state.maids.restore(source.getServer(), UuidArgument.getUuid(context, "maid"));
+                    Component feedback = Component.translatable("gui.openysm_showcase.showcase.status." + result);
+                    if (!result.equals("maid_restored")) {
+                        source.sendFailure(feedback);
+                        return 0;
+                    }
+                    source.sendSuccess(() -> feedback, true);
+                    return 1;
+                }))));
     }
 
     /** Called by the existing server model commands after they mutate forced model state. */
@@ -141,7 +177,10 @@ public final class ShowcaseServer {
             return;
         }
         ShowcaseServer state = SERVERS.get(server);
-        if (state != null) state.peers.values().forEach(state::reconcileDirectory);
+        if (state != null) {
+            state.peers.values().forEach(state::reconcileDirectory);
+            state.maids.catalogChanged(server);
+        }
     }
 
     private void reconcileDirectory(Peer peer) {
@@ -167,13 +206,17 @@ public final class ShowcaseServer {
                 || server.getPlayerList().getPlayer(player.getUUID()) != player) return;
         Peer peer = peers.get(player.getUUID());
         if (request instanceof Hello hello) {
-            hello(player, peer, hello.localOnly());
+            hello(player, peer, hello);
             return;
         }
         if (peer == null || peer.connection != player.connection || peer.player() != player) return;
         long now = System.nanoTime();
         switch (request) {
             case Select select -> select(peer, select, now);
+            case MaidSelect select -> {
+                if (select.action() == MaidAction.CANCEL || peer.directoryRate.take(now)) maids.select(peer, select);
+                else if (select.requestId() > 0) send(peer, new UploadResult(-select.requestId(), false, "rate_limited"));
+            }
             case Restore restore -> restore(peer, restore, now);
             case Offer offer -> {
                 if (peer.offerRate.take(now)) {
@@ -196,7 +239,7 @@ public final class ShowcaseServer {
         }
     }
 
-    private void hello(ServerPlayer player, Peer previous, boolean localOnly) {
+    private void hello(ServerPlayer player, Peer previous, Hello hello) {
         if (previous != null && previous.connection == player.connection) {
             if (previous.helloRate.take(System.nanoTime())) sendPolicy(previous);
             return;
@@ -204,7 +247,8 @@ public final class ShowcaseServer {
         if (previous != null) disconnect(previous.connection);
         refreshSettings();
         Peer peer = new Peer(player, files.saved.nextRevision());
-        peer.mode = localOnly ? Mode.LOCAL : defaultMode;
+        peer.maidModels = hello.maidModels() && MaidIntegration.supported();
+        peer.mode = hello.localOnly() ? Mode.LOCAL : defaultMode;
         peer.kind = peer.mode == Mode.PUBLIC ? Kind.DEFAULT : Kind.VANILLA;
         peer.helloRate.take(System.nanoTime());
         applyLegacyOverride(peer);
@@ -215,6 +259,7 @@ public final class ShowcaseServer {
         for (Peer target : peers.values()) {
             if (target != peer && tracks(peer, target)) send(peer, appearance(target));
         }
+        maids.initial(peer);
     }
 
     private void select(Peer peer, Select select, long now) {
@@ -358,7 +403,7 @@ public final class ShowcaseServer {
         boolean wasForced = peer.kind == Kind.FORCED_DIRECTORY || peer.kind == Kind.FORCED_VANILLA;
         boolean isForced = hasLegacyOverride(peer);
         if (!wasForced && !isForced) return;
-        boolean hadOffer = peer.upload != null || peer.offerAllowed || peer.content != null;
+        boolean hadOffer = peer.upload != null && peer.upload.offer.intent() > 0 || peer.offerAllowed || peer.content != null;
         clearPublication(peer);
         peer.kind = peer.mode == Mode.PUBLIC ? Kind.DEFAULT : Kind.VANILLA;
         peer.model = peer.texture = "";
@@ -390,10 +435,15 @@ public final class ShowcaseServer {
     }
 
     private @Nullable String directoryTexture(Peer peer, String model, String texture, boolean allowDefault) {
+        if (ServerModelManager.getAuthModels().contains(model)
+                && !AuthModelsCapability.get(peer.player()).map(auth -> auth.containsModel(model)).orElse(false)) return null;
+        return directoryTexture(model, texture, allowDefault);
+    }
+
+    static @Nullable String directoryTexture(String model, String texture, boolean allowDefault) {
         if (!safeText(model, false) || !safeText(texture, allowDefault)) return null;
         var record = ServerModelManager.getServerModelInfo().get(model);
-        if (record == null || ServerModelManager.getAuthModels().contains(model)
-                && !AuthModelsCapability.get(peer.player()).map(auth -> auth.containsModel(model)).orElse(false)) return null;
+        if (record == null) return null;
         var textures = record.getModelInfo().getTextures();
         if (allowDefault && texture.isEmpty() && !textures.isEmpty()) {
             String preferred = record.getLoadedModelData().getModelProperties().getDefaultTexture();
@@ -439,7 +489,7 @@ public final class ShowcaseServer {
         peer.offerAllowed = false;
         peer.restoring = false;
         peer.saved = null;
-        transfers.stopUpload(peer, null);
+        if (peer.upload != null && peer.upload.offer.intent() > 0) transfers.stopUpload(peer, null);
         if (peer.content != null) {
             transfers.cancelTarget(peer.id, "stale");
             transfers.release(peer.content);
@@ -530,12 +580,19 @@ public final class ShowcaseServer {
 
     /** Called only while vanilla builds the bundle for an actual entity tracking pair. */
     public static @Nullable Packet<? super ClientGamePacketListener> pairingAppearance(Entity entity, ServerPlayer viewer) {
-        if (!(entity instanceof ServerPlayer target) || target == viewer || target.level() != viewer.level()) return null;
+        if (entity == viewer || entity.level() != viewer.level()) return null;
         ShowcaseServer state = SERVERS.get(viewer.level().getServer());
         if (state == null || !state.available() || !canSend(viewer)) return null;
-        Peer owner = state.pairingPeer(target);
-        if (owner == null || state.pairingPeer(viewer) == null) return null;
-        return ServerPlayNetworking.createClientboundPacket(new ToClient(state.appearance(owner, owner.intent, target)));
+        Peer watcher = state.pairingPeer(viewer);
+        if (watcher == null) return null;
+        Reply appearance;
+        if (entity instanceof ServerPlayer target) {
+            Peer owner = state.pairingPeer(target);
+            appearance = owner == null ? null : state.appearance(owner, owner.intent, target);
+        } else if (watcher.maidModels && MaidIntegration.isMaid(entity)) {
+            appearance = state.maids.pairing(entity, watcher);
+        } else return null;
+        return appearance == null ? null : ServerPlayNetworking.createClientboundPacket(new ToClient(appearance));
     }
 
     private Peer pairingPeer(ServerPlayer player) {
@@ -563,6 +620,8 @@ public final class ShowcaseServer {
             peers.remove(peer.id);
             broadcastTracking(peer, new Gone(peer.id, peer.revision));
             clearPublication(peer);
+            maids.disconnect(peer);
+            transfers.stopUpload(peer, null);
             transfers.cancelViewer(peer, null);
         }
     }
@@ -586,7 +645,9 @@ public final class ShowcaseServer {
         }
         files.drainCompletions();
         refreshInspections();
-        transfers.tick(System.nanoTime());
+        long now = System.nanoTime();
+        maids.tick(now);
+        transfers.tick(now);
     }
 
     private void refreshPolicy() {
@@ -766,14 +827,14 @@ public final class ShowcaseServer {
         return null;
     }
 
-    private static boolean operator(Peer peer) {
+    static boolean operator(Peer peer) {
         ServerPlayer player = peer.player();
         return player.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
                 || player.level().getServer().getPlayerList().getOps().get(player.nameAndId()) != null;
     }
 
     private void sendPolicy(Peer peer) {
-        send(peer, new Policy(files.scope, limits, defaults.model, defaults.texture, operator(peer), defaultMode));
+        send(peer, new Policy(files.scope, limits, defaults.model, defaults.texture, operator(peer), defaultMode, peer.maidModels));
     }
 
     private Appearance appearance(Peer peer) {
@@ -833,6 +894,21 @@ public final class ShowcaseServer {
         @Override public long now() { return System.nanoTime(); }
         @Override public int bandwidthMbps() { return ServerConfig.BANDWIDTH_LIMIT.get(); }
         @Override public boolean canChoose(Peer peer) { return ShowcaseServer.this.canChoose(peer); }
+        @Override public boolean currentUpload(Peer peer, long intent) {
+            return intent < 0 ? maids.validUpload(peer, intent) : ShowcaseTransfers.Host.super.currentUpload(peer, intent);
+        }
+        @Override public boolean canUpload(Peer peer, long intent) {
+            return intent < 0 ? maids.validUpload(peer, intent) : canChoose(peer);
+        }
+        @Override public boolean offerAllowed(Peer peer, long intent) {
+            return intent < 0 ? maids.offerAllowed(peer, intent) : peer.offerAllowed;
+        }
+        @Override public void offerAllowed(Peer peer, long intent, boolean allowed) {
+            if (intent < 0) maids.setOfferAllowed(peer, intent, allowed);
+            else peer.offerAllowed = allowed;
+        }
+        @Override public String maidPullBlockReason(Peer actor, Pull pull) { return maids.pullBlockReason(actor, pull); }
+        @Override public ShowcaseSavedLooks.Entry maidEntry(Peer actor, Pull pull) { return maids.entry(actor, pull); }
         @Override public boolean send(Peer peer, Reply reply) { return ShowcaseServer.send(peer, reply); }
         @Override public Peer peer(UUID id) { return ShowcaseServer.this.peer(id); }
         @Override public boolean connected(Peer peer) { return ShowcaseServer.this.connected(peer); }
@@ -856,7 +932,8 @@ public final class ShowcaseServer {
         }
 
         @Override public void publish(Peer peer, Offer offer, ShowcaseTransfers.Content content) {
-            ShowcaseServer.this.publish(peer, offer, content);
+            if (offer.intent() < 0) maids.publish(peer, offer, content);
+            else ShowcaseServer.this.publish(peer, offer, content);
         }
     }
 
@@ -923,6 +1000,7 @@ public final class ShowcaseServer {
         long actionStart;
         long actionEnd;
         boolean offerAllowed;
+        boolean maidModels;
         boolean restoring;
         String selectFailure;
         ShowcaseSavedLooks.Snapshot saved;

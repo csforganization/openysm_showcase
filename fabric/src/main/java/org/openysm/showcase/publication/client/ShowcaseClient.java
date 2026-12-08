@@ -1,6 +1,7 @@
 package org.openysm.showcase.publication.client;
 
 import org.openysm.showcase.OpenYsmShowcase;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.MaidIntegration;
 import org.openysm.showcase.client.ClientModelCatalog;
 import org.openysm.showcase.client.ClientModelManager;
 import org.openysm.showcase.client.ClientOnlyMode;
@@ -24,6 +25,7 @@ import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.Connection;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.entity.player.Player;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.HashMap;
 import java.util.Iterator;
@@ -92,6 +94,10 @@ public final class ShowcaseClient {
     public static boolean negotiatedChannel() {
         Minecraft client = Minecraft.getInstance();
         return !client.isLocalServer() && client.getConnection() != null && ClientPlayNetworking.canSend(ToServer.TYPE);
+    }
+
+    static @Nullable ShowcaseMaidClient maids() {
+        return current != null && current.live() ? current.maids : null;
     }
 
     public static Mode mode() { return current == null ? Mode.LOCAL : current.mode; }
@@ -363,6 +369,7 @@ public final class ShowcaseClient {
         private final boolean remote;
         private final String address;
         private final UUID self;
+        private final @Nullable ShowcaseMaidClient maids;
         private final Map<UUID, Ref> references = new HashMap<>();
         private final Map<String, ShowcaseClientTransfers.Wanted> wanted = new HashMap<>();
         private final Map<UUID, ShowcaseClientTransfers.Wanted> cacheConsumers = new HashMap<>();
@@ -414,6 +421,7 @@ public final class ShowcaseClient {
             remote = !client.isLocalServer();
             address = configuredAddress(client);
             self = listener.getLocalGameProfile().id();
+            maids = MaidIntegration.supported() ? new ShowcaseMaidClient(TRANSFERS, this, client, () -> policy, address, self) : null;
             level = client.level;
             boundPlayer = client.player;
         }
@@ -431,6 +439,7 @@ public final class ShowcaseClient {
         @Override public Limits limits() { return policy.limits(); }
         @Override public boolean valid(ShowcaseClientTransfers.Wanted wanted) {
             if (!live() || level == null || level != client.level) return false;
+            if (wanted.maid()) return maids != null && maids.valid(wanted);
             if (wanted.inspectionId() != 0) {
                 return inspection != null && inspection.id == wanted.inspectionId() && policy.operator()
                         && inspection.target.equals(wanted.owner()) && matches(wanted, inspection.look());
@@ -440,6 +449,7 @@ public final class ShowcaseClient {
             return ref != null && ref.entity != null && !ref.entity.isRemoved() && matches(wanted, ref.appearance);
         }
         @Override public boolean canStart(ShowcaseClientTransfers.Wanted wanted) {
+            if (wanted.maid()) return maids != null && maids.canStart(wanted);
             if (!valid(wanted)) return false;
             if (wanted.inspectionId() != 0 || wanted.owner().equals(self)) return true;
             return canRequest(references.get(wanted.owner()));
@@ -455,13 +465,19 @@ public final class ShowcaseClient {
                     && wanted.packed() == look.packedBytes() && wanted.unpacked() == look.unpackedBytes();
         }
         @Override public void detachHash(String hash) {
+            if (maids != null) maids.detachHash(hash);
             if (own != null && own.sha256().equals(hash) && !selfUsesSource) clearOwnRuntime();
             references.forEach((owner, ref) -> {
                 if (ref.bound && ref.appearance.sha256().equals(hash)) detach(ref);
             });
         }
-        @Override public void uploadStatus(String value) { status = value; }
-        @Override public void uploadSubmitted(String hash) { submittedPackageHash = hash; }
+        @Override public void uploadStatus(long intent, String value) {
+            if (intent < 0 && maids != null) maids.uploadStatus(intent, value);
+            else if (intent == this.intent) status = value;
+        }
+        @Override public void uploadSubmitted(long intent, String hash) {
+            if (intent == this.intent) submittedPackageHash = hash;
+        }
         @Override public void pullStatus(ShowcaseClientTransfers.Wanted wanted, String value) {
             if (wanted.inspectionId() != 0) {
                 if (inspection != null && inspection.id == wanted.inspectionId()) inspection.transferStatus(value);
@@ -491,7 +507,7 @@ public final class ShowcaseClient {
         }
 
         private void hello() {
-            if (!remote || policy != null || clock < nextHello || !send(new Hello(ClientOnlyMode.isForced()))) return;
+            if (!remote || policy != null || clock < nextHello || !send(new Hello(ClientOnlyMode.isForced(), maids != null))) return;
             helloAttempts++;
             if (helloAttempts == HELLO_FAST_ATTEMPTS + 1) {
                 OpenYsmShowcase.LOGGER.warn("[Showcase] No policy received on appearance_v{} yet. Retrying at a lower rate.", VERSION);
@@ -629,7 +645,7 @@ public final class ShowcaseClient {
             if (pendingSelect == null || clock < nextSelect) return;
             if (selectAttempts >= SELECT_ATTEMPTS) {
                 pendingSelect = null;
-                TRANSFERS.cancelUpload();
+                TRANSFERS.cancelPlayerUpload();
                 status = "select_timeout";
                 return;
             }
@@ -678,7 +694,7 @@ public final class ShowcaseClient {
             previewTexture = "";
             pendingTexture = null;
             pendingValues.clear();
-            TRANSFERS.cancelUpload();
+            TRANSFERS.cancelPlayerUpload();
         }
 
         private boolean forced() { return own != null && isForced(own.kind()); }
@@ -725,6 +741,10 @@ public final class ShowcaseClient {
                 status = "uploads_disabled";
                 return true;
             }
+            if (trusted && TRANSFERS.maidUploadBusy()) {
+                status = "busy";
+                return true;
+            }
             if (trusted && confirmFirstPublicUpload) {
                 confirmPublicUpload(model, texture);
                 return true;
@@ -763,8 +783,8 @@ public final class ShowcaseClient {
             ShowcaseModels.applyLocal(model, texture, false);
             requestSelection("", "");
             String label = ClientModelManager.localShowcaseLabel(model);
-            if (label != null) TRANSFERS.upload(this, intent, model, label, texture);
-            else status = "pack_failed";
+            if (label == null) status = "pack_failed";
+            else TRANSFERS.upload(this, intent, model, label, texture);
         }
 
         private boolean texture(String model, String texture) {
@@ -841,9 +861,13 @@ public final class ShowcaseClient {
                         refreshWanted(false);
                     }
                 }
+                case MaidAppearance look -> { if (maids != null) maids.receive(look); }
+                case MaidGone gone -> { if (maids != null) maids.gone(gone.maid(), gone.revision()); }
+                case MaidUploadReady ready -> { if (maids != null) maids.ready(ready.requestId()); }
                 case UploadPermit permit -> TRANSFERS.permit(this, permit);
                 case UploadResult result -> {
-                    if (result.intent() == intent && !result.ok() && result.status().equals("revoked")) {
+                    if (result.intent() < 0 && maids != null) maids.result(result);
+                    else if (result.intent() == intent && !result.ok() && result.status().equals("revoked")) {
                         savePreference(null);
                         clearPreview();
                         status = result.status();
@@ -1078,6 +1102,7 @@ public final class ShowcaseClient {
 
         private void syncLevel() {
             if (level == client.level) return;
+            if (maids != null) maids.clear();
             references.values().forEach(Session::detach);
             references.clear();
             level = client.level;
@@ -1089,6 +1114,7 @@ public final class ShowcaseClient {
         }
 
         private void clearRemote() {
+            if (maids != null) maids.clear();
             clearOwnRuntime();
             references.values().forEach(Session::detach);
             references.clear();
@@ -1138,6 +1164,7 @@ public final class ShowcaseClient {
             hello();
             syncLevel();
             rebindLocalPlayer();
+            if (maids != null) maids.tick(level);
             if (policy == null || level == null) return;
             if (automaticMode && ClientOnlyMode.isForced()) {
                 automaticMode = false;
@@ -1166,6 +1193,7 @@ public final class ShowcaseClient {
             wanted.clear();
             cacheConsumers.clear();
             if (policy != null && level != null) {
+                if (maids != null) maids.want(wanted);
                 Appearance visibleSelf = ShowcaseClient.appearance(self);
                 if (visibleSelf != null && !selfUsesSource) want(visibleSelf, -2, true, 0);
                 var selected = inspection;

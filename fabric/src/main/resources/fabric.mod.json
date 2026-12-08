@@ -24,7 +24,8 @@
   },
   "mixins": [
     "openysm_showcase.mixins.json",
-    "openysm_showcase_fabric.mixins.json"
+    "openysm_showcase_fabric.mixins.json",
+    {"config": "openysm_showcase_maid.mixins.json", "environment": "client"}
   ],
   "depends": {
     "fabricloader": ">=0.19.3",

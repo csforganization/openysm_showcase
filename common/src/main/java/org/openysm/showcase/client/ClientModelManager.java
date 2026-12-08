@@ -500,7 +500,17 @@ public class ClientModelManager {
         var retained = retainedPublication;
         var source = retained != null && retained.id.equals(id) && retainsPublication(retained)
                 ? retained.source : localShowcaseSource(id);
-        if (source == null) return null;
+        return source == null ? null : readShowcaseSource(source);
+    }
+
+    /** Read the exact current picker source, independent of the player's retained publication. */
+    public static RawYsmModel readLocalShowcaseSource(String id, String expectedHash) throws java.io.IOException {
+        var source = localShowcaseSource(id);
+        if (source == null || !expectedHash.equals(source.modelInfo().getModelHash())) return null;
+        return readShowcaseSource(source);
+    }
+
+    private static RawYsmModel readShowcaseSource(LazyModelSource source) throws java.io.IOException {
         try {
             if (Files.size(source.cacheFile()) > 64L * 1024 * 1024) throw new java.io.IOException("Model source exceeds limit");
             CachePayload payload = YsmCrypt.readInPlace(Files.readAllBytes(source.cacheFile()), source.key());

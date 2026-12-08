@@ -45,6 +45,12 @@ final class ShowcaseTransfers {
         long now();
         int bandwidthMbps();
         boolean canChoose(Peer peer);
+        default boolean currentUpload(Peer peer, long intent) { return intent == peer.intent && peer.mode == Mode.PUBLIC; }
+        default boolean canUpload(Peer peer, long intent) { return canChoose(peer); }
+        default boolean offerAllowed(Peer peer, long intent) { return peer.offerAllowed; }
+        default void offerAllowed(Peer peer, long intent, boolean allowed) { peer.offerAllowed = allowed; }
+        default String maidPullBlockReason(Peer actor, Pull pull) { return "denied"; }
+        default ShowcaseSavedLooks.Entry maidEntry(Peer actor, Pull pull) { return null; }
         boolean send(Peer peer, Reply reply);
         Peer peer(UUID id);
         boolean connected(Peer peer);
@@ -94,9 +100,13 @@ final class ShowcaseTransfers {
     void offer(Peer peer, Offer offer, long now) {
         Limits limits = server.limits();
         String reason = null;
-        if (offer.intent() != peer.intent || peer.mode != Mode.PUBLIC) reason = "stale";
-        else if (!server.canChoose(peer)) reason = "switch_denied";
-        else if (!peer.offerAllowed) reason = "stale";
+        if (!server.currentUpload(peer, offer.intent())) reason = "stale";
+        else if (!server.canUpload(peer, offer.intent())) reason = "switch_denied";
+        else if (peer.upload != null) {
+            // Replaying the same offer must not terminate the active upload on the client.
+            if (peer.upload.offer.intent() == offer.intent()) return;
+            reason = "busy";
+        } else if (!server.offerAllowed(peer, offer.intent())) reason = "stale";
         else if (!limits.uploads()) reason = "uploads_disabled";
         else if (offer.packedBytes() <= 8 || offer.unpackedBytes() <= 0) reason = "invalid_offer";
         else if (offer.packedBytes() > limits.packedLimit()) reason = "size_limit";
@@ -123,7 +133,7 @@ final class ShowcaseTransfers {
         // second reservation for a body already saved by another account before a restart.
         var pending = new Upload(peer, offer, null, null, 0, now);
         pending.working = true;
-        peer.offerAllowed = false;
+        server.offerAllowed(peer, offer.intent(), false);
         peer.upload = pending;
         uploads.add(pending);
         restoreSaved(saved, restored -> {
@@ -132,7 +142,7 @@ final class ShowcaseTransfers {
                 retireUpload(pending);
                 return;
             }
-            if (!server.connected(peer) || peer.intent != offer.intent()) {
+            if (!server.connected(peer) || !server.currentUpload(peer, offer.intent())) {
                 stopUpload(peer, null);
                 return;
             }
@@ -149,7 +159,6 @@ final class ShowcaseTransfers {
             }
             peer.upload = null;
             retireUpload(pending);
-            peer.offerAllowed = true;
             admitUpload(peer, offer, restored.content(), resumed);
         });
     }
@@ -167,7 +176,7 @@ final class ShowcaseTransfers {
         bufferedUploadBytes += memoryBytes;
         peakBufferedUploadBytes = Math.max(peakBufferedUploadBytes, bufferedUploadBytes);
         if (reuse != null) reuse.references++;
-        peer.offerAllowed = false;
+        server.offerAllowed(peer, offer.intent(), false);
         peer.upload = upload;
         uploads.add(upload);
         permit(upload);
@@ -252,7 +261,7 @@ final class ShowcaseTransfers {
             dispose(upload);
             return;
         }
-        if (!server.connected(peer) || peer.intent != upload.offer.intent()) {
+        if (!server.connected(peer) || !server.currentUpload(peer, upload.offer.intent())) {
             stopUpload(peer, null);
             return;
         }
@@ -303,7 +312,7 @@ final class ShowcaseTransfers {
         Upload upload = peer.upload;
         if (upload == null) return;
         Limits limits = server.limits();
-        if (!server.canChoose(peer)) stopUpload(peer, "switch_denied");
+        if (!server.canUpload(peer, upload.offer.intent())) stopUpload(peer, "switch_denied");
         else if (!limits.uploads()) stopUpload(peer, "uploads_disabled");
         else if (upload.offer.packedBytes() > limits.packedLimit()) stopUpload(peer, "size_limit");
     }
@@ -336,8 +345,12 @@ final class ShowcaseTransfers {
             return;
         }
         viewer.lastPull = request.id();
-        if (request.inspectionId() != 0) {
-            pullInspection(viewer, request, now);
+        if (request.maid() && request.inspectionId() != 0) {
+            server.send(viewer, new PullFailed(request.id(), "denied"));
+            return;
+        }
+        if (request.maid() || request.inspectionId() != 0) {
+            pullSaved(viewer, request, now);
             return;
         }
         Peer target = server.peer(request.target());
@@ -353,9 +366,17 @@ final class ShowcaseTransfers {
         startDownload(download, target.content);
     }
 
-    private void pullInspection(Peer actor, Pull request, long now) {
-        String block = server.inspectionPullBlockReason(actor, request);
-        var saved = block == null ? server.inspectionEntry(actor, request) : null;
+    private String savedPullBlockReason(Peer actor, Pull request) {
+        return request.maid() ? server.maidPullBlockReason(actor, request) : server.inspectionPullBlockReason(actor, request);
+    }
+
+    private ShowcaseSavedLooks.Entry savedPullEntry(Peer actor, Pull request) {
+        return request.maid() ? server.maidEntry(actor, request) : server.inspectionEntry(actor, request);
+    }
+
+    private void pullSaved(Peer actor, Pull request, long now) {
+        String block = savedPullBlockReason(actor, request);
+        var saved = block == null ? savedPullEntry(actor, request) : null;
         if (block == null && (saved == null || saved.body() == null)) block = "stale";
         if (block == null && pullLimitReached(actor, saved.body())) block = "busy";
         if (block != null) {
@@ -405,9 +426,9 @@ final class ShowcaseTransfers {
 
     private String activeBlockReason(Download download, boolean checkTracking) {
         if (download.saved != null) {
-            String block = server.inspectionPullBlockReason(download.viewer, download.request);
+            String block = savedPullBlockReason(download.viewer, download.request);
             if (block != null) return block;
-            return server.inspectionEntry(download.viewer, download.request) == download.saved ? null : "stale";
+            return savedPullEntry(download.viewer, download.request) == download.saved ? null : "stale";
         }
         Peer owner = download.owner;
         if (owner.content != download.content || server.hasLegacyOverride(owner)) return "stale";
@@ -566,9 +587,21 @@ final class ShowcaseTransfers {
 
     void cancelTrackingPair(Peer viewer, UUID target) {
         for (Download download : List.copyOf(viewer.downloads.values())) {
-            if (download.request.inspectionId() == 0 && download.request.target().equals(target)) {
+            if (!download.request.maid() && download.request.inspectionId() == 0 && download.request.target().equals(target)) {
                 finish(download, "not_tracking");
             }
+        }
+    }
+
+    void cancelMaidTrackingPair(Peer viewer, UUID target) {
+        for (Download download : List.copyOf(viewer.downloads.values())) {
+            if (download.request.maid() && download.request.target().equals(target)) finish(download, "not_tracking");
+        }
+    }
+
+    void cancelMaid(UUID target, String reason) {
+        for (Download download : List.copyOf(downloads)) {
+            if (download.request.maid() && download.request.target().equals(target)) finish(download, reason);
         }
     }
 

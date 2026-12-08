@@ -80,7 +80,11 @@ public final class ShowcaseGameTest {
             }
             String action = Signals.read("server-action");
             if (!action.isEmpty() && !action.equals(lastAction)) {
-                apply(server, action.split(" "));
+                if (action.startsWith("maid-recover ")) {
+                    if (!recoverMaids(server, action.split(" "))) helper.fail("waiting for persisted maid entities");
+                } else {
+                    apply(server, action.split(" "));
+                }
                 lastAction = action;
                 Signals.write("server-applied", action);
             }
@@ -89,9 +93,80 @@ public final class ShowcaseGameTest {
         });
     }
 
+    private static boolean recoverMaids(MinecraftServer server, String[] input) {
+        var level = server.overworld();
+        var owner = server.getPlayerList().getPlayer("Publisher");
+        var ids = new java.util.ArrayList<String>();
+        for (int i = 1; i < input.length; i++) {
+            var maid = level.getEntity(java.util.UUID.fromString(input[i]));
+            if (!(maid instanceof net.minecraft.world.entity.TamableAnimal animal) || !animal.isOwnedBy(owner)) {
+                return false;
+            }
+            ids.add(Integer.toString(maid.getId()));
+        }
+        Signals.write("maid-ids", String.join(" ", ids));
+        return true;
+    }
+
     private static void apply(MinecraftServer server, String... input) {
         String action = input[0];
         switch (action) {
+            case "maid-stage" -> {
+                var level = server.overworld();
+                command(server, "forceload add 8 8");
+                level.getChunk(0, 0);
+                command(server, "fill 3 80 3 13 80 13 minecraft:glass");
+                command(server, "fill 3 81 3 13 86 13 minecraft:air");
+                var owner = server.getPlayerList().getPlayer("Publisher");
+                var observer = server.getPlayerList().getPlayer("ViewerA");
+                for (ServerPlayer player : List.of(owner, observer)) {
+                    player.setGameMode(GameType.CREATIVE);
+                    player.getAbilities().flying = true;
+                    player.onUpdateAbilities();
+                }
+                command(server, "execute in minecraft:overworld run tp Publisher 8.0 81.25 5.7 0 18");
+                command(server, "execute in minecraft:overworld run tp ViewerA 8.0 81.25 4.7 0 14");
+            }
+            case "maid-spawn" -> {
+                var level = server.overworld();
+                var owner = server.getPlayerList().getPlayer("Publisher");
+                var type = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getValue(
+                        net.minecraft.resources.Identifier.parse("touhou_little_maid:maid"));
+                var ids = new java.util.ArrayList<String>();
+                for (double x : new double[]{7.05, 8.95}) {
+                    if (type == null || !(type.create(level, EntitySpawnReason.TRIGGERED)
+                            instanceof net.minecraft.world.entity.TamableAnimal maid)) {
+                        throw new IllegalStateException("Native maid entity type is missing");
+                    }
+                    maid.setPos(x, 81, 8.5);
+                    maid.tame(owner);
+                    maid.setNoAi(true);
+                    maid.setPersistenceRequired();
+                    if (!maid.isOwnedBy(owner) || !level.addFreshEntity(maid)) {
+                        throw new IllegalStateException("Could not spawn real owned maid");
+                    }
+                    ids.add(Integer.toString(maid.getId()));
+                }
+                Signals.write("maid-ids", String.join(" ", ids));
+            }
+            case "maid-save" -> command(server, "save-all flush");
+            case "maid-diagnose" -> {
+                var level = server.overworld();
+                var report = new StringBuilder("Maid stage server diagnostics\n");
+                for (String role : ROLES) {
+                    var player = server.getPlayerList().getPlayer(role);
+                    report.append(role).append('=').append(player == null ? "offline" : player.level().dimension()
+                            + " " + player.position()).append('\n');
+                }
+                for (String id : Signals.read("maid-ids").split(" ")) {
+                    if (id.isEmpty()) continue;
+                    var maid = level.getEntity(Integer.parseInt(id));
+                    report.append("maid ").append(id).append('=').append(maid == null ? "unloaded" : maid.position()
+                            + " tracked by " + net.fabricmc.fabric.api.networking.v1.PlayerLookup.tracking(maid).stream()
+                            .map(player -> player.getGameProfile().name()).toList()).append('\n');
+                }
+                Signals.write("maid-diagnostics", report.toString());
+            }
             case "stage" -> {
                 for (int x = -1; x <= 0; x++) {
                     for (int z = -1; z <= 0; z++) server.overworld().getChunk(x, z);

@@ -1880,8 +1880,8 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
              and get(role, "managerDefaultMode") == mode and get(role, "limitsDefaultMode") == mode
              and get(role, "limitsInputs") == f"{cap},4,4,2,16" and get(role, "limitsSaveActive") == "false")
 
-    wait("generation 9 peers start in Local", lambda: all(
-        get(role, "protocolGeneration") == "9" and mode_is(role, "LOCAL") for role in roles))
+    wait("generation 10 peers start in Local", lambda: all(
+        get(role, "protocolGeneration") == "10" and mode_is(role, "LOCAL") for role in roles))
     settings("LOCAL", 8)
     wait("the retained local source is indexed", lambda: get(PUBLISHER, "localSource") == "true")
     action("seed-local-choice", PUBLISHER)
@@ -1897,7 +1897,7 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
     require(get(PUBLISHER, "rows") == "0", "The denied request exposed management rows")
     action("menu-close ordinary", PUBLISHER)
     settings("LOCAL", 8)
-    note("Generation 9 defaults to Local. An ordinary client saw no operator entry and its wire edit was denied.")
+    note("Generation 10 defaults to Local. An ordinary client saw no operator entry and its wire edit was denied.")
 
     action("op")
     action("op-viewer-a")
@@ -2025,3 +2025,182 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
     for role in roles:
         no_publication(role)
     note("The dedicated JVM reopened the same world with Vanilla and the 6 MB limit from TOML. The untoggled player followed Vanilla, the saved Local player stayed Local, and the saved Public custom model restored with zero reupload.")
+
+
+def run_maid(args, work, signals, watch, reboot, marker, wait_for):
+    owner, observer = PUBLISHER, VIEWERS[0]
+
+    def note(message):
+        with (work / "scenario.txt").open("a", encoding="utf-8") as report:
+            report.write(message + "\n")
+        print(message, flush=True)
+
+    def wait(description, predicate):
+        wait_for(description, predicate, watch, args.timeout)
+
+    def state(role):
+        report = signals / f"state-{role}"
+        return dict(line.split("=", 1) for line in report.read_text().splitlines()) if report.is_file() else {}
+
+    def get(role, key):
+        return state(role).get(key, "")
+
+    def client(role, action):
+        marker(signals, f"action-{role}", action)
+        response = signals / f"applied-{role}"
+        wait(f"{role}: {action}", lambda: response.is_file() and response.read_text() == action)
+
+    def open_maid(index, stage):
+        client(owner, f"open {index} {stage}")
+        client(owner, f"picker {index} {stage}")
+
+    def close_maid(index, stage):
+        client(owner, f"back {stage}")
+        client(owner, f"close-native {index} {stage}")
+
+    def screenshot(role, name):
+        client(role, f"screenshot {name}")
+        wait(f"screenshot {name}", (signals / f"maid-{name}.png").is_file)
+
+    def transfer(role):
+        return tuple(int(get(role, key)) for key in ("offers", "up", "pulls", "down"))
+
+    def bodies():
+        return list((work / "server").glob("**/openysm_showcase/saved-looks/*.look"))
+
+    wait("ordinary maid policy negotiation on both clients", lambda: all(
+        get(role, "policy") == "true" for role in (owner, observer)))
+    def server(action):
+        marker(signals, "server-action", action)
+        response = signals / "server-applied"
+        wait(action, lambda: response.is_file() and response.read_text() == action)
+
+    try:
+        server("maid-stage")
+        wait("both clients are on the staging platform", lambda: all(
+            get(role, "onStage") == "true" for role in (owner, observer)))
+        server("maid-spawn")
+        wait("both ordinary clients track and render the two nearby native maids", lambda: all(
+            get(role, "policy") == "true" and all(get(role, f"inRange{i}") == "true"
+            and get(role, f"draw{i}").startswith("native:") for i in (0, 1)) for role in (owner, observer)))
+    except RuntimeError:
+        server("maid-diagnose")
+        note((signals / "maid-diagnostics").read_text().strip())
+        for role in (owner, observer):
+            note(f"{role} stage state: {state(role)}")
+        raise
+    wait("the owner's two maids are editable and the ordinary observer cannot edit either", lambda: all(
+        get(owner, f"owned{i}") == get(owner, f"edit{i}") == "true"
+        and get(observer, f"owned{i}") == get(observer, f"edit{i}") == "false" for i in (0, 1)))
+    original = {role: tuple(get(role, f"draw{i}") for i in (0, 1)) for role in (owner, observer)}
+    require(get(owner, "uuid0") != get(owner, "uuid1"), "Fixture reported the same maid twice")
+    note(f"Two actual Tsumugi maids {get(owner, 'uuid0')} and {get(owner, 'uuid1')} rendered their original bodies.")
+    client(owner, "open 0 native-sound")
+    # The next action waits for the genuine server-opened container and verifies both widgets before clicking Sound.
+    if args.evidence_dir:
+        screenshot(owner, "native-panel")
+    client(owner, "sound 0 native-sound")
+    client(owner, "open 0 native-picker")
+    client(owner, "picker 0 native-picker")
+    client(owner, "back native-return")
+    client(owner, "picker 0 after-return")
+    note("The original Sound button at (52,14) opened Tsumugi's sound-pack screen. The new adjacent (42,14) icon opened the real maid picker, and Back reopened the same maid container.")
+
+    client(owner, "choose maid-b surface local")
+    if args.evidence_dir:
+        screenshot(owner, "draft-preview")
+    client(owner, "apply local")
+    close_maid(0, "local")
+    wait("only the selected maid submits the locally applied model", lambda:
+         get(owner, "draw0").endswith("maid-b:surface") and get(owner, "draw1") == original[owner][1])
+    require(tuple(get(observer, f"draw{i}") for i in (0, 1)) == original[observer]
+            and transfer(owner) == transfer(observer) == (0, 0, 0, 0), "Local apply changed an observer or sent a transfer")
+    note("Selecting the second authored model and applying locally changed only the owner's first maid, with zero offers and bytes.")
+
+    open_maid(0, "first-share")
+    client(owner, "choose maid-a accent first-share")
+    client(owner, "share veto")
+    client(owner, "cancel veto")
+    require(transfer(owner) == (0, 0, 0, 0), "Cancelling confirmation still uploaded")
+    client(owner, "share first-share")
+    client(owner, "confirm first-share")
+    close_maid(0, "first-share")
+    wait("server confirms upload and the observer submits the first shared body", lambda:
+         get(owner, "result").endswith(":true:published")
+         and get(observer, "draw0").startswith("showcase:") and get(observer, "draw0").endswith(":accent"))
+    first_draw = get(observer, "draw0")
+    digest = first_draw.split(":")[1]
+    require(len(digest) == 64 and get(observer, "draw1") == original[observer][1], "First upload changed the other maid")
+    wait("owner draws exactly the server-approved first look", lambda: get(owner, "draw0") == first_draw)
+    wait("cold observer received exactly the owner's body size", lambda: transfer(observer)[3] == transfer(owner)[1])
+    first = transfer(owner)
+    cold = transfer(observer)
+    require(first[0] == 1 and first[1] > 0 and cold[2:] == (1, first[1]), "Expected one upload and one cold observer pull")
+    note(f"After confirmation the server accepted a {first[1]}-byte authored body ({digest}). Both clients submitted it with accent; cancellation sent zero offers.")
+
+    open_maid(1, "second-share")
+    client(owner, "choose maid-a surface second-share")
+    client(owner, "share second-share")
+    client(owner, "confirm second-share")
+    close_maid(1, "second-share")
+    second_draw = f"showcase:{digest}:surface"
+    wait("both clients submit the same body with independent textures for two maids", lambda: all(
+        get(role, "draw0") == first_draw and get(role, "draw1") == second_draw for role in (owner, observer)))
+    wait("server retains one exact shared body file", lambda: len(bodies()) == 1)
+    blob, = bodies()
+    require(hashlib.sha256(blob.read_bytes()).hexdigest() == digest and transfer(observer) == cold
+            and transfer(owner)[:2] == (2, 2 * first[1]), "Expected two uploads, one stored body and one observer download")
+    note("The owner uploaded the same body twice. The server retained one file and the observer fetched it once. The two maids rendered different textures from that body.")
+    if args.evidence_dir:
+        screenshot(observer, "shared-bodies")
+
+    client(observer, "deny-reset 0")
+    wait("server denies an ordinary non-owner's in-range reset", lambda: get(observer, "result") == "-90001:false:denied")
+    require(get(observer, "draw0") == first_draw and get(observer, "draw1") == second_draw and blob.is_file(),
+            "Denied cross-owner reset changed a published maid")
+    note("The ordinary observer's well-formed reset for the first maid returned denied; both confirmed looks remained.")
+
+    open_maid(0, "private-over-shared")
+    client(owner, "choose maid-b surface private-over-shared")
+    client(owner, "apply private-over-shared")
+    close_maid(0, "private-over-shared")
+    wait("local override masks the shared body only for the owner", lambda:
+         get(owner, "draw0").endswith("maid-b:surface") and get(observer, "draw0") == first_draw)
+    maid_uuids = tuple(get(owner, f"uuid{i}") for i in (0, 1))
+    server("maid-save")
+    signals, watch = reboot()
+    wait("both rejoined clients negotiate the maid channel", lambda: all(
+        get(role, "policy") == "true" for role in (owner, observer)))
+    server("maid-stage")
+    wait("both restarted clients reach the saved platform", lambda: all(
+        get(role, "onStage") == "true" for role in (owner, observer)))
+    server("maid-recover " + " ".join(maid_uuids))
+    wait("the same two persisted maids render their private and shared looks after restart", lambda:
+         all(tuple(get(role, f"uuid{i}") for i in (0, 1)) == maid_uuids for role in (owner, observer))
+         and get(owner, "draw0").endswith("maid-b:surface") and get(observer, "draw0") == first_draw
+         and all(get(role, "draw1") == second_draw for role in (owner, observer)))
+    require(transfer(owner)[:2] == (0, 0) and blob.is_file(), "Restart reuploaded a saved body or replaced its disk file")
+    note("A fresh dedicated server and two fresh clients recovered the same maid UUIDs and their exact public and private looks with zero reupload.")
+
+    open_maid(0, "clear-private")
+    client(owner, "clear_local clear-private")
+    close_maid(0, "clear-private")
+    wait("clearing the private override reveals the unchanged shared appearance", lambda:
+         get(owner, "draw0") == get(observer, "draw0") == first_draw)
+    require(get(owner, "result") == "" and transfer(owner)[:2] == (0, 0) and blob.is_file(),
+            "Clearing the local override changed the server appearance")
+    note("The picker’s clear-local button revealed the existing shared look without an upload or server reset.")
+
+    for index in (0, 1):
+        open_maid(index, f"reset-{index}")
+        client(owner, f"restore reset-{index}")
+        close_maid(index, f"reset-{index}")
+        wait(f"maid {index} returns to its exact original native body on both clients", lambda: all(
+            get(role, f"model{index}") == "" and get(role, f"draw{index}") == original[role][index]
+            for role in (owner, observer)))
+        require(get(owner, "result").endswith(":true:maid_restored"), "Reset did not receive server confirmation")
+        if index == 0:
+            require(get(observer, "draw1") == second_draw and blob.is_file(), "Reset discarded another maid's shared body")
+    note(f"Authorized resets restored each exact native render branch and model identity on both clients: {original[observer]}.")
+    if args.evidence_dir:
+        screenshot(observer, "restored-bodies")

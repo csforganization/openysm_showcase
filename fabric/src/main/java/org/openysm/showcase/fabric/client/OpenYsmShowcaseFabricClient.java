@@ -9,15 +9,17 @@ import org.openysm.showcase.client.renderer.ModelSyncStateOverlay;
 import org.openysm.showcase.publication.client.ShowcaseClient;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
-import net.minecraft.resources.Identifier;
 import net.minecraft.client.Minecraft;
+import net.minecraft.resources.Identifier;
 import org.openysm.showcase.internal.api.client.HudOverlay;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.MaidPanel;
 
 public final class OpenYsmShowcaseFabricClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         NativeLibLoader.init();
         ShowcaseClient.register();
+        MaidPanel.register();
         HudOverlay debugOverlay = AnimationDebugOverlay.createOverlay();
         HudOverlay loadingOverlay = new ExtraPlayerOverlay();
         HudOverlay syncOverlay = new ModelSyncStateOverlay();
