@@ -9,7 +9,7 @@ import org.openysm.showcase.client.ClientOnlySelection;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.model.BundledModels;
-import org.openysm.showcase.model.ServerModelManager;
+import org.openysm.showcase.model.ModelStoragePaths;
 import org.openysm.showcase.publication.LookProtocol.*;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
@@ -24,6 +24,9 @@ import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.Connection;
 import net.minecraft.client.player.LocalPlayer;
+import org.openysm.showcase.publication.server.ShowcaseServer;
+import org.openysm.showcase.capability.PlayerCapability;
+import org.openysm.showcase.config.ServerConfig;
 import net.minecraft.world.entity.player.Player;
 import org.jetbrains.annotations.Nullable;
 
@@ -86,6 +89,7 @@ public final class ShowcaseClient {
         Session previous = current;
         current = null;
         if (previous != null) {
+            previous.flushPrivateAnimation();
             previous.clearRemote();
             TRANSFERS.reset();
         }
@@ -306,15 +310,39 @@ public final class ShowcaseClient {
         return session.previewModel;
     }
 
-    public static boolean sendAction(String name, int ticks) {
+    public static boolean animationStateEnabled() {
         Session session = current;
-        if (session == null || !session.remote) return false;
+        if (session == null) return false;
+        return session.motionPersistenceEnabled();
+    }
+
+    static @Nullable PrivateAnimationStates privateAnimationStates() {
+        return animationStateEnabled() ? current.privateAnimationStates() : null;
+    }
+
+    public static boolean sendAction(String name, int ticks) {
+        return sendAction(name, ticks, false);
+    }
+
+    public static boolean sendAction(String name, int ticks, boolean hold) {
+        Session session = current;
+        if (session == null) return false;
         if (session.mode == Mode.VANILLA || session.forced()) return true;
-        if (session.canCosmetics() && validText(name) && (name.isEmpty() ? ticks == 0 : ticks >= 0 && ticks <= MAX_ACTION_TICKS)) {
-            return session.send(new Cosmetics(session.intent, session.own.revision(), session.outgoingTexture(), true, name, ticks, Map.of()));
+        if (!validText(name) || ticks < 0 || ticks > MAX_ACTION_TICKS || name.isEmpty() && ticks != 0 || hold && ticks == 0) return false;
+        if (session.canCosmetics()) {
+            return session.send(new Cosmetics(session.intent, session.own.revision(), session.outgoingTexture(),
+                    true, name, ticks, Map.of(), hold, false));
+        }
+        if (session.mode == Mode.LOCAL && session.preparePrivatePlayer()) {
+            long now = session.level.getLevelData().getGameTime();
+            session.privatePlayback = new Playback(name, name.isEmpty() ? 0 : now,
+                    name.isEmpty() ? 0 : ticks == 0 ? -1 : now + ticks, false, session.privatePlayback.values(), hold, false);
+            ShowcaseModels.applyOwnPrivateState(session.privatePlayback);
+            session.savePrivatePlayer();
+            return true;
         }
         if (isLocalOverride()) {
-            if (validText(name)) ShowcaseModels.applyLocalAction(name, 0);
+            ShowcaseModels.applyLocalAction(name, 0);
             return true;
         }
         return false;
@@ -328,25 +356,41 @@ public final class ShowcaseClient {
 
     static void sendFormAction(FormInput form) {
         Session session = current;
-        if (session != null && session.canCosmetics()) {
+        if (session != null && animationStateEnabled() && session.canCosmetics()) {
             session.send(new RunFormAction(session.intent, session.own.revision(), form));
         }
     }
 
-    public static boolean sendValues(Map<String, Float> values) {
+    public static boolean sendValues(Map<String, ?> values) { return sendValues(values, false); }
+
+    public static boolean sendValues(Map<String, ?> values, boolean configuration) {
         Session session = current;
-        if (session == null || !session.remote) return false;
+        if (session == null) return false;
         if (session.forced()) return true;
-        if ((session.canCosmetics() || session.preview) && validValues(values)) session.queueValues(values);
+        if (validValues(values)) {
+            if (session.canCosmetics() && configuration && animationStateEnabled()) {
+                session.send(new Cosmetics(session.intent, session.own.revision(), session.outgoingTexture(),
+                        false, "", 0, Map.copyOf(values), false, true));
+            } else if ((session.canCosmetics() || session.preview) && !configuration) {
+                session.queueValues(values);
+            } else if (session.mode == Mode.LOCAL && session.preparePrivatePlayer()) {
+                var merged = new HashMap<String, Object>(session.privatePlayback.values());
+                merged.putAll(values);
+                if (merged.size() <= MAX_VALUES && !merged.equals(session.privatePlayback.values())) {
+                    session.privatePlayback = session.privatePlayback.withValues(Map.copyOf(merged));
+                    session.savePrivatePlayer();
+                }
+                return true;
+            }
+        }
         return isLocalOverride();
     }
 
     private static boolean validText(String value) { return value != null && value.length() <= 128; }
 
-    private static boolean validValues(Map<String, Float> values) {
-        if (values == null || values.size() > MAX_VALUES) return false;
-        return values.entrySet().stream().allMatch(e -> e.getKey() != null && e.getKey().length() <= 48
-                && e.getValue() != null && Float.isFinite(e.getValue()));
+    private static boolean validValues(Map<String, ?> values) {
+        return values != null && values.size() <= MAX_VALUES
+                && values.entrySet().stream().allMatch(e -> validStateValue(e.getKey(), e.getValue()));
     }
 
     private static String configuredAddress(Minecraft client) {
@@ -380,7 +424,7 @@ public final class ShowcaseClient {
         private final Map<UUID, Ref> references = new HashMap<>();
         private final Map<String, ShowcaseClientTransfers.Wanted> wanted = new HashMap<>();
         private final Map<UUID, ShowcaseClientTransfers.Wanted> cacheConsumers = new HashMap<>();
-        private final Map<String, Float> pendingValues = new HashMap<>();
+        private final Map<String, Object> pendingValues = new HashMap<>();
         private ClientLevel level;
         private Mode mode = Mode.LOCAL;
         private Policy policy;
@@ -420,6 +464,10 @@ public final class ShowcaseClient {
         private boolean userChoseAppearance;
         private boolean automaticMode;
         private boolean confirmFirstPublicUpload;
+        private @Nullable PrivateAnimationStates privateStates;
+        private @Nullable LocalPlayer privatePlayer;
+        private String privateModel = "";
+        private Playback privatePlayback = Playback.EMPTY;
 
         Session(ClientPacketListener listener, PacketSender sender, Minecraft client) {
             this.listener = listener;
@@ -841,7 +889,7 @@ public final class ShowcaseClient {
                     && (own.kind() == Kind.CUSTOM || own.kind() == Kind.DIRECTORY);
         }
 
-        private void queueValues(Map<String, Float> values) {
+        private void queueValues(Map<String, ?> values) {
             values.forEach((key, value) -> {
                 if (pendingValues.size() < MAX_VALUES || pendingValues.containsKey(key)) pendingValues.put(key, value);
             });
@@ -932,7 +980,7 @@ public final class ShowcaseClient {
             String scope = scope();
             UUID account = client.getUser().getProfileId();
             if (scope != null && account != null) {
-                preferences = new ShowcasePreferences(ServerModelManager.FOLDER.resolve("server-appearances"), scope, account, self);
+                preferences = new ShowcasePreferences(ModelStoragePaths.SERVER_APPEARANCES, scope, account, self);
                 if (userChoseAppearance) savePreference(mode == Mode.LOCAL ? localDirectoryChoice() : null);
                 else {
                     toRestore = preferences.read();
@@ -1087,16 +1135,12 @@ public final class ShowcaseClient {
         }
 
         private static Appearance merge(Appearance look, AppearanceState patch) {
-            Map<String, Float> values = look.values();
-            if (!patch.values().isEmpty()) {
-                var changed = new HashMap<>(values);
-                changed.putAll(patch.values());
-                if (changed.size() <= MAX_VALUES) values = Map.copyOf(changed);
-            }
             return new Appearance(look.player(), look.revision(), look.intent(), look.mode(), look.kind(), look.model(),
                     patch.texture(), look.sha256(), look.packedBytes(), look.unpackedBytes(),
                     patch.setAction() ? patch.action() : look.action(), patch.setAction() ? patch.actionStart() : look.actionStart(),
-                    patch.setAction() ? patch.actionEnd() : look.actionEnd(), values);
+                    patch.setAction() ? patch.actionEnd() : look.actionEnd(), patch.values(),
+                    patch.setAction() ? patch.actionHold() : look.actionHold(),
+                    patch.setAction() ? patch.actionResumed() : look.actionResumed());
         }
 
         private static boolean validPackage(Appearance look) {
@@ -1141,10 +1185,7 @@ public final class ShowcaseClient {
         private void rebindLocalPlayer() {
             if (boundPlayer == client.player) return;
             boundPlayer = client.player;
-            if (boundPlayer != null) {
-                bindOwnAppearance();
-                if (!forced() && mode == Mode.PUBLIC && own != null) ShowcaseModels.restoreOwnValues(own);
-            }
+            if (boundPlayer != null) bindOwnAppearance();
         }
 
         private void bindOwnAppearance() {
@@ -1170,11 +1211,69 @@ public final class ShowcaseClient {
             }
         }
 
+        private @Nullable PrivateAnimationStates privateAnimationStates() {
+            if (privateStates != null) return privateStates;
+            String world = scope();
+            if (!remote && client.getSingleplayerServer() != null) {
+                UUID identity = ShowcaseServer.worldScope(client.getSingleplayerServer());
+                world = identity == null ? null : "world:" + identity;
+            }
+            UUID account = client.getUser().getProfileId();
+            if (world == null || account == null) return null;
+            privateStates = new PrivateAnimationStates(world, account);
+            return privateStates;
+        }
+
+        private boolean preparePrivatePlayer() {
+            if (!animationStateEnabled() || level == null || client.player == null || mode != Mode.LOCAL || forced()) return false;
+            var capability = PlayerCapability.get(client.player).orElse(null);
+            if (capability == null || !capability.isModelReady()) return false;
+            String model = capability.getModelAssembly().getModelData().getModelHash();
+            if (model == null || model.isEmpty()) return false;
+            if (privatePlayer != client.player || !privateModel.equals(model)) {
+                if (privatePlayer != null && !privatePlayer.isAlive()) privatePlayback = privatePlayback.withoutAction();
+                savePrivatePlayer();
+                privatePlayer = client.player;
+                privateModel = model;
+                var storage = privateAnimationStates();
+                privatePlayback = storage == null ? Playback.EMPTY
+                        : storage.get(false, self, model, level.getLevelData().getGameTime());
+                ShowcaseModels.applyOwnPrivateState(privatePlayback);
+            }
+            return true;
+        }
+
+        private void savePrivatePlayer() {
+            if (motionPersistenceEnabled() && privateStates != null && !privateModel.isEmpty() && level != null) {
+                privateStates.put(false, self, privateModel, privatePlayback, level.getLevelData().getGameTime());
+            }
+        }
+
+        private boolean motionPersistenceEnabled() {
+            return remote ? policy != null && policy.limits().persistActions()
+                    : client.getSingleplayerServer() != null && ServerConfig.getShowcaseLimits().persistActions();
+        }
+
+        private void flushPrivateAnimation() {
+            if (privateStates == null || !motionPersistenceEnabled()) return;
+            savePrivatePlayer();
+            if (maids != null && level != null) maids.savePrivateMotion(privateStates, level.getLevelData().getGameTime());
+            privateStates.flush();
+        }
+
         private void tick() {
             hello();
             syncLevel();
             rebindLocalPlayer();
             if (maids != null) maids.tick(level);
+            if (animationStateEnabled() && mode == Mode.LOCAL) preparePrivatePlayer();
+            else if (privatePlayer != null) {
+                savePrivatePlayer();
+                privatePlayer = null;
+                privateModel = "";
+                privatePlayback = Playback.EMPTY;
+            }
+            if (privateStates != null && motionPersistenceEnabled()) privateStates.tick(clock);
             if (policy == null || level == null) return;
             if (automaticMode && ClientOnlyMode.isForced()) {
                 automaticMode = false;
@@ -1195,6 +1294,7 @@ public final class ShowcaseClient {
             }
             refreshWanted(true);
             if (mode == Mode.PUBLIC && own != null && own.kind() == Kind.CUSTOM && !selfUsesSource) bindOwnAppearance();
+            if (canCosmetics()) ShowcaseModels.applyOwnState(own);
             TRANSFERS.tickUpload(this);
             flushValues();
         }

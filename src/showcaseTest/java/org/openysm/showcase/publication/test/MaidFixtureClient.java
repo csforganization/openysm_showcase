@@ -73,8 +73,29 @@ public final class MaidFixtureClient implements ClientModInitializer {
     private static final Map<UUID, Long> STATE_PACKETS = new ConcurrentHashMap<>();
     private record Draw(String body, long count, int cubes, String texture, float roll, float syncPitch, boolean sitting, float walkSpeed,
                         float footWorldY, float footLift, String clip) {}
+    private static final Map<UUID, Boolean> BEGGING = new HashMap<>();
+    private static final Map<UUID, Map<String, Float>> PROBES = new HashMap<>();
+    public static void observeProbes(EntityMaid maid, Map<String, Float> probes, boolean begging) {
+        PROBES.put(maid.getUUID(), probes);
+        BEGGING.put(maid.getUUID(), begging);
+    }
+    private static final Map<UUID, Integer> NATIVE_FRAMES = new HashMap<>();
+    private static final AtomicLong CONFIG_REQUESTS = new AtomicLong();
+    public static void observeConfigRequest() { CONFIG_REQUESTS.incrementAndGet(); }
     private final EntityMaid[] maids = new EntityMaid[2];
+    private static final net.minecraft.sounds.SoundEvent VOICE = net.minecraft.sounds.SoundEvent.createVariableRangeEvent(
+            net.minecraft.resources.Identifier.parse("minecraft:entity.villager.ambient"));
+    private record VoiceProbe(com.github.tartaricacid.touhoulittlemaid.client.sound.data.MaidSoundInstance ordinary,
+                              com.github.tartaricacid.touhoulittlemaid.client.sound.data.MaidSoundInstance preview,
+                              com.github.tartaricacid.touhoulittlemaid.client.sound.data.MaidAISoundInstance ai) {
+        VoiceProbe(EntityMaid maid) {
+            this(new com.github.tartaricacid.touhoulittlemaid.client.sound.data.MaidSoundInstance(VOICE, "fixture", maid),
+                    new com.github.tartaricacid.touhoulittlemaid.client.sound.data.MaidSoundInstance(VOICE, "fixture", maid, true),
+                    new com.github.tartaricacid.touhoulittlemaid.client.sound.data.MaidAISoundInstance(maid, new byte[0]));
+        }
+    }
     private final EntityMaid[] previousMaids = new EntityMaid[2];
+    private final VoiceProbe[] voices = new VoiceProbe[2];
     private final UUID[] identities = new UUID[2];
     private final int[] instances = new int[2];
     private ClientLevel level;
@@ -117,6 +138,7 @@ public final class MaidFixtureClient implements ClientModInitializer {
     }
 
     public static void observe(EntityMaid maid, String body) {
+        if (Minecraft.getInstance().gui.screen() == null) NATIVE_FRAMES.merge(maid.getUUID(), 1, Integer::sum);
         observe(maid, body, 0, "", Float.NaN, Float.NaN, false, 0, Float.NaN, Float.NaN, "native");
     }
 
@@ -141,6 +163,7 @@ public final class MaidFixtureClient implements ClientModInitializer {
             maids[i] = entity instanceof EntityMaid maid ? maid : null;
             if (maids[i] != null && maids[i] != previousMaids[i]) {
                 previousMaids[i] = maids[i];
+                voices[i] = new VoiceProbe(maids[i]);
                 identities[i] = maids[i].getUUID();
                 instances[i]++;
             }
@@ -149,6 +172,9 @@ public final class MaidFixtureClient implements ClientModInitializer {
         boolean applied = !action.isEmpty() && !action.equals(lastAction) && apply(client, action.split(" "));
         var state = new StringBuilder();
         state.append("policy=").append(policy.maidModels()).append('\n');
+        state.append("gameTime=").append(level.getLevelData().getGameTime()).append('\n');
+        state.append("persistActions=").append(policy.limits().persistActions()).append('\n');
+        state.append("configRequests=").append(CONFIG_REQUESTS.get()).append('\n');
         state.append("operator=").append(policy.operator()).append('\n');
         state.append("protocolGeneration=").append(LookProtocol.VERSION).append('\n');
         state.append("defaultMode=").append(policy.defaultMode()).append('\n');
@@ -208,6 +234,7 @@ public final class MaidFixtureClient implements ClientModInitializer {
             }
             var appearance = APPEARANCES.get(uuid);
             if (appearance != null) {
+                state.append("wireEntityId").append(i).append('=').append(appearance.entityId()).append('\n');
                 state.append("mode").append(i).append('=').append(appearance.mode()).append('\n');
                 state.append("revision").append(i).append('=').append(appearance.revision()).append('\n');
                 state.append("wireModel").append(i).append('=').append(appearance.model()).append('\n');
@@ -224,6 +251,15 @@ public final class MaidFixtureClient implements ClientModInitializer {
                 state.append("start").append(i).append('=').append(packet.playback().start()).append('\n');
                 state.append("end").append(i).append('=').append(packet.playback().end()).append('\n');
                 state.append("locked").append(i).append('=').append(packet.playback().locked()).append('\n');
+                state.append("held").append(i).append('=').append(packet.playback().hold()).append('\n');
+                state.append("resumed").append(i).append('=').append(packet.playback().resumed()).append('\n');
+                state.append("valueCount").append(i).append('=').append(packet.playback().values().size()).append('\n');
+                var values = packet.playback().values();
+                state.append("values").append(i).append('=').append(new java.util.TreeMap<>(values)).append('\n');
+                state.append("typedValues").append(i).append('=')
+                        .append(values.get("v.roaming.fixture_state") instanceof Number).append(',')
+                        .append(values.get("v.fixture_number") instanceof Number).append(',')
+                        .append(values.get("v.fixture_radio") instanceof String).append('\n');
                 state.append("statePackets").append(i).append('=').append(STATE_PACKETS.getOrDefault(uuid, 0L)).append('\n');
             }
             var form = FORMS.get(uuid);
@@ -234,8 +270,22 @@ public final class MaidFixtureClient implements ClientModInitializer {
             }
             state.append("instance").append(i).append('=').append(instances[i]).append('\n');
             if (maid != null) {
+                var voice = voices[i];
+                state.append("voice").append(i).append('=').append(voice.ordinary().canPlaySound()).append('\n');
+                state.append("aiVoice").append(i).append('=').append(voice.ai().canPlaySound()).append('\n');
+                state.append("previewVoice").append(i).append('=').append(voice.preview().canPlaySound()).append('\n');
+                state.append("begging").append(i).append('=').append(BEGGING.getOrDefault(uuid, false)).append('\n');
+                state.append("health").append(i).append('=').append(maid.getHealth()).append('\n');
+                state.append("nativeFrames").append(i).append('=').append(NATIVE_FRAMES.getOrDefault(uuid, 0)).append('\n');
+                var sound = WireTap.maidSounds(uuid);
+                state.append("sounds").append(i).append('=').append(sound.count()).append('\n');
+                state.append("soundTick").append(i).append('=').append(sound.tick()).append('\n');
+                state.append("entityId").append(i).append('=').append(maid.getId()).append('\n');
                 state.append("maidPos").append(i).append('=').append(maid.position()).append('\n');
                 state.append("onGround").append(i).append('=').append(maid.onGround()).append('\n');
+                var vehicle = maid.getVehicle();
+                state.append("vehicle").append(i).append('=').append(vehicle == null ? "" : vehicle.getId()).append('\n');
+                state.append("rideY").append(i).append('=').append(vehicle == null ? 0 : maid.getY() - vehicle.getY()).append('\n');
                 state.append("passenger").append(i).append('=').append(maid.isPassenger()).append('\n');
                 state.append("inRange").append(i).append('=').append(client.player.distanceToSqr(maid) < 25).append('\n');
                 state.append("owned").append(i).append('=').append(maid.isOwnedBy(client.player)).append('\n');
@@ -245,6 +295,9 @@ public final class MaidFixtureClient implements ClientModInitializer {
             }
             var draw = DRAWS.get(uuid);
             if (draw != null) {
+                for (var probe : PROBES.getOrDefault(uuid, Map.of()).entrySet()) {
+                    state.append(probe.getKey()).append(i).append('=').append(probe.getValue()).append('\n');
+                }
                 state.append("draw").append(i).append('=').append(draw.body()).append('\n');
                 state.append("draws").append(i).append('=').append(draw.count()).append('\n');
                 state.append("cubes").append(i).append('=').append(draw.cubes()).append('\n');
@@ -445,6 +498,19 @@ public final class MaidFixtureClient implements ClientModInitializer {
                     default -> throw new IllegalStateException("Unknown wheel fixture action " + action[1]);
                 }
             }
+            case "settings-radio" -> {
+                check(screen instanceof ModelSettingsScreen, "Expected authored model settings");
+                var maid = maids[0];
+                var target = ShowcaseMaidClient.bind(maid);
+                check(target != null && target.animatable() != null, "Missing actual maid settings target");
+                var entity = target.animatable();
+                var button = entity.getModelAssembly().getModelData().getModelProperties().getExtraAnimationButtons().get("fixture_pose");
+                var radio = (org.openysm.showcase.client.gui.custom.configs.RadioConfig) button.getConfigForms()[1];
+                int choice = action[1].equals("cobalt") ? 1 : 0;
+                org.openysm.showcase.internal.gui.molang.MolangOption.executeForm(entity, button.getId(), 1, radio, choice,
+                        radio.getLabels().getValueAt(choice));
+                click(screen, requiredWidget(screen, DONE));
+            }
             case "settings-edit" -> {
                 check(screen instanceof ModelSettingsScreen, "Expected settings opened by the wheel gear");
                 var row = ((List<?>) field(OptionScreen.class, screen, "activeRows")).stream()
@@ -474,6 +540,47 @@ public final class MaidFixtureClient implements ClientModInitializer {
                 click(screen, button);
                 check(client.gui.screen().getClass().getSimpleName().equals("ShowcaseLimitsScreen"),
                         "Server management did not open settings");
+            }
+            case "admin-persist" -> {
+                check(screen != null && screen.getClass().getSimpleName().equals("ShowcaseLimitsScreen"), "Expected server settings");
+                var cycle = (CycleButton<?>) screen.children().stream().filter(CycleButton.class::isInstance)
+                        .filter(item -> ((CycleButton<?>) item).getMessage().getContents() instanceof TranslatableContents label
+                                && containsLabel(label, SHOWCASE + "limits.persist_actions")).findFirst().orElseThrow();
+                boolean expected = Boolean.parseBoolean(action[1]);
+                check(cycle.getValue().equals(!expected), "Unexpected initial persistence widget value");
+                click(screen, cycle);
+                check(cycle.getValue().equals(expected), "Persistence widget failed to change");
+                click(screen, requiredWidget(screen, "gui.openysm_showcase.config.save"));
+            }
+            case "player-preferences" -> {
+                ShowcaseClient.setMode(LookProtocol.Mode.LOCAL);
+                var model = ClientModelCatalog.localKey("maid-a");
+                if (!ClientModelManager.hasLocalShowcaseSource(model)) return false;
+                org.openysm.showcase.client.ClientOnlySelection.save(model, "surface");
+            }
+            case "look-away" -> client.player.setYRot(180);
+            case "overflow-values" -> {
+                var maid = maids[0];
+                if (maid == null) return false;
+                var appearance = APPEARANCES.get(maid.getUUID());
+                var current = PLAYBACK.get(maid.getUUID());
+                if (appearance == null || current == null) return false;
+                Map<String, Object> values = new java.util.LinkedHashMap<>();
+                for (int i = 0; i < LookProtocol.MAX_VALUES; i++) values.put("v.fixture_excess_" + i, (float) i);
+                ClientPlayNetworking.send(new LookProtocol.ToServer(new LookProtocol.MaidValues(maid.getUUID(),
+                        appearance.revision(), values, true)));
+                // Same TCP stream. The observer uses the lock change as a barrier for the prior request.
+                ClientPlayNetworking.send(new LookProtocol.ToServer(new LookProtocol.MaidAct(maid.getUUID(),
+                        appearance.revision(), false, "", 0, !current.playback().locked())));
+            }
+            case "hold", "stop-held" -> {
+                var maid = maids[0];
+                if (maid == null) return false;
+                var appearance = APPEARANCES.get(maid.getUUID());
+                if (appearance == null) return false;
+                var target = ShowcaseMaidClient.bind(maid);
+                check(target != null, "Expected actual editable target for hold");
+                target.play(action[0].equals("hold") ? "extra1" : "");
             }
             case "admin-default" -> {
                 check(screen != null && screen.getClass().getSimpleName().equals("ShowcaseLimitsScreen"),

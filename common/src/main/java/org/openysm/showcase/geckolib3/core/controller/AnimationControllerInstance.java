@@ -100,7 +100,8 @@ public class  AnimationControllerInstance {
             return;
         }
         clearAnimation();
-        this.pendingSeekTicks = 0;
+        this.pendingSeekTicks = -1;
+        this.pendingTerminalHold = false;
         this.lastRequestedAnimation = new Pair<>(loopType, animationName);
         Animation animation = this.animatable.getAnimation(animationName);
         if (animation == null) {
@@ -109,10 +110,22 @@ public class  AnimationControllerInstance {
         this.pendingAnimation = new Pair<>(loopType != null ? loopType : animation.loop, animation);
     }
 
-    private long pendingSeekTicks;
+    private long pendingSeekTicks = -1;
+    private boolean pendingTerminalHold;
+    private java.util.function.Consumer<java.util.Map<String, Object>> timelineSink;
 
     public void seekPendingAnimation(long elapsedTicks) {
-        if (this.pendingAnimation != null) this.pendingSeekTicks = Math.max(0, elapsedTicks);
+        seekPendingAnimation(elapsedTicks, false);
+    }
+
+    public void seekPendingAnimation(long elapsedTicks, boolean terminalHold) {
+        if (this.pendingAnimation == null) return;
+        this.pendingSeekTicks = Math.max(0, elapsedTicks);
+        this.pendingTerminalHold = terminalHold;
+    }
+
+    public void setTimelineSink(java.util.function.Consumer<java.util.Map<String, Object>> sink) {
+        this.timelineSink = sink;
     }
 
     public void process(float tick, ExpressionEvaluator<AnimationContext<?>> evaluator, boolean z) {
@@ -122,7 +135,9 @@ public class  AnimationControllerInstance {
             clearAnimation();
         }
         if (this.animationState == AnimationState.RUNNING && this.currentAnimationLoop == ILoopType.EDefaultLoopTypes.PLAY_ONCE && adjustedTick >= this.currentAnimation.animationLength) {
-            executeRemainingEvents(evaluator, z);
+            this.context.setAnimTime(this.currentAnimation.animationLength / 20.0f);
+            this.instructionExecutor.executeRemaining(evaluator, z);
+            this.soundExecutor.playSound(this.animatable, this.currentAnimation.animationLength, z);
             startEndingTransition(tick, evaluator);
             this.context.executeRenderLayers(evaluator);
             adjustedTick = adjustTick(tick);
@@ -133,17 +148,22 @@ public class  AnimationControllerInstance {
                 return;
             }
             long seek = this.pendingSeekTicks;
-            this.pendingSeekTicks = 0;
+            this.pendingSeekTicks = -1;
+            boolean terminalHold = this.pendingTerminalHold;
+            this.pendingTerminalHold = false;
             this.tickOffset = tick;
             adjustedTick = 0.0f;
-            if (seek > 0) {
+            if (seek >= 0) {
                 float length = this.currentAnimation.animationLength;
                 adjustedTick = this.currentAnimationLoop == ILoopType.EDefaultLoopTypes.LOOP && length > 0.0f
                         ? (float) (seek % (double) length) : Math.min(seek, length);
+                if (terminalHold) adjustedTick = length;
                 this.tickOffset = tick - adjustedTick;
                 this.animationState = AnimationState.RUNNING;
-                this.instructionExecutor.skipBefore(adjustedTick);
-                this.soundExecutor.playSound(this.animatable, Math.nextDown(adjustedTick), false);
+                float skipThrough = terminalHold ? Float.POSITIVE_INFINITY : adjustedTick;
+                if (terminalHold) this.isAnimationFinished = true;
+                this.instructionExecutor.skipThrough(skipThrough);
+                this.soundExecutor.skipThrough(skipThrough);
             } else if (this.transitionInterpolator.getProgress() > 0.0f) {
                 this.animationState = AnimationState.BEGINNING_TRANSITION;
             } else {
@@ -371,7 +391,7 @@ public class  AnimationControllerInstance {
                 this.activeBoneAnimationQueues.add(queue);
             }
         }
-        this.instructionExecutor = new InstructionKeyFrameExecutor(this.currentAnimation.customInstructionKeyframes);
+        this.instructionExecutor = new InstructionKeyFrameExecutor(this.currentAnimation.customInstructionKeyframes, this.timelineSink);
         this.soundExecutor = new SoundKeyFrameExecutor(this.currentAnimation.soundKeyFrames, this.context.getAudioPlayerManager());
         return true;
     }
@@ -405,6 +425,11 @@ public class  AnimationControllerInstance {
         return this.activeBoneAnimationQueues;
     }
 
+    public boolean isHoldingLastFrame() {
+        return this.animationState == AnimationState.RUNNING && this.isAnimationFinished
+                && this.currentAnimationLoop == ILoopType.EDefaultLoopTypes.HOLD_ON_LAST_FRAME;
+    }
+
     public boolean isAnimationFinished() {
         return this.isAnimationFinished;
     }
@@ -430,6 +455,9 @@ public class  AnimationControllerInstance {
     public void cancelAnimation() {
         this.lastRequestedAnimation = null;
         this.pendingAnimation = null;
+        this.pendingSeekTicks = -1;
+        this.pendingTerminalHold = false;
+        this.timelineSink = null;
         clearAnimation();
     }
 

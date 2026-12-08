@@ -65,11 +65,13 @@ abstract class MaidShowcaseDrawMixin {
             var animated = model.getCurrentModel();
             var bones = animated.getGeoModel().bakedBones();
             int cubeCount = 0;
+            var probes = new java.util.HashMap<String, Float>();
             float roll = Float.NaN;
             float syncPitch = Float.NaN;
             for (int i = 0; i < bones.size(); i++) {
                 var bone = bones.get(i);
                 cubeCount += bone.cubes.size();
+                if (bone.name.endsWith("_probe")) probes.put(bone.name, animated.getMatrixData()[i * 12 + 3]);
                 // The native submission consumes this same per-bone rotation (XYZ radians, stride 12).
                 if (bone.name.equals("replay_probe")) {
                     syncPitch = animated.getMatrixData()[i * 12];
@@ -79,8 +81,9 @@ abstract class MaidShowcaseDrawMixin {
             var controller = model.getAnimationData().getAnimationControllerByName("maid.main");
             if (controller == null) controller = model.getAnimationData().getAnimationControllerByName("player.main");
             String clip = controller == null ? "missing main controller" : controller.getCurrentAnimation();
+            MaidFixtureClient.observeProbes(nativeState.maid, probes, model.maidBegging());
             MaidFixtureClient.observe(nativeState.maid, model.getModelId() + ":" + model.getCurrentTextureName(),
-                    cubeCount, model.getTextureLocation().toString(), roll, syncPitch, nativeState.sitting, state.walkAnimationSpeed,
+                    cubeCount, model.getTextureLocation().toString(), roll, syncPitch, model.maidSitting(), state.walkAnimationSpeed,
                      showcase$footY, showcase$footLift, clip);
         }
     }

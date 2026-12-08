@@ -5,7 +5,7 @@ import com.google.gson.JsonParseException;
 import com.google.gson.reflect.TypeToken;
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.client.ClientModelCatalog;
-import org.openysm.showcase.model.ServerModelManager;
+import org.openysm.showcase.model.ModelStoragePaths;
 import org.openysm.showcase.publication.LookProtocol.Mode;
 
 import java.io.IOException;
@@ -72,7 +72,7 @@ final class MaidLocalLooks {
         }
         try {
             byte[] key = MessageDigest.getInstance("SHA-256").digest((account + "\n" + scope).getBytes(StandardCharsets.UTF_8));
-            file = ServerModelManager.FOLDER.resolve("maid-appearances").resolve(HexFormat.of().formatHex(key) + ".json");
+            file = ModelStoragePaths.MAID_APPEARANCES.resolve(HexFormat.of().formatHex(key) + ".json");
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException(impossible);
         }

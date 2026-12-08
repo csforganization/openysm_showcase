@@ -38,6 +38,7 @@ import org.openysm.showcase.publication.server.ShowcaseTransfers.Content;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -50,14 +51,16 @@ final class ShowcaseMaidServer {
 
     private final ShowcaseFiles files;
     private final ShowcaseTransfers transfers;
+    private final ShowcaseMotionStore motion;
     private final Function<UUID, Peer> peers;
     private final Map<Peer, Editor> editors = new HashMap<>();
     // Only public saved looks can acquire playback. One binding per saved maid, including across reloads.
     private final Map<UUID, MaidPlayback> playback = new HashMap<>();
 
-    ShowcaseMaidServer(ShowcaseFiles files, ShowcaseTransfers transfers, Function<UUID, Peer> peers) {
+    ShowcaseMaidServer(ShowcaseFiles files, ShowcaseTransfers transfers, ShowcaseMotionStore motion, Function<UUID, Peer> peers) {
         this.files = files;
         this.transfers = transfers;
+        this.motion = motion;
         this.peers = peers;
     }
 
@@ -179,7 +182,7 @@ final class ShowcaseMaidServer {
         }
         Snapshot current = files.saved.maidSnapshot(id);
         if (current != previous) invalidatePendingUploads(id);
-        broadcast(maid, appearance(maid, current), peer, true);
+        publishTexture(maid, current, peer);
         result(peer, intent, true, "maid_texture_changed");
     }
 
@@ -201,6 +204,19 @@ final class ShowcaseMaidServer {
         String texture = directoryTexture(model, request.texture(), true);
         if (texture == null) {
             result(peer, intent, false, "directory_denied");
+            return;
+        }
+        if (previous != null && previous.entry().effectiveMaidMode() == Mode.PUBLIC && previous.entry().body() == null
+                && ServerModelManager.resolveLegacyDirectoryId(previous.entry().model()).equals(model)) {
+            binding(maid, previous);
+            if (!files.saved.putMaidTexture(maid.getUUID(), previous, texture)) {
+                result(peer, intent, false, "appearance_save_failed");
+                return;
+            }
+            Snapshot current = files.saved.maidSnapshot(maid.getUUID());
+            if (current != previous) invalidatePendingUploads(maid.getUUID());
+            publishTexture(maid, current, peer);
+            result(peer, intent, true, "published");
             return;
         }
         save(peer, intent, maid, previous, new Entry(model, texture, null, null, null, Mode.PUBLIC), "published");
@@ -305,7 +321,9 @@ final class ShowcaseMaidServer {
     private void committed(UUID id, @Nullable Snapshot previous, @Nullable Snapshot current) {
         invalidatePendingUploads(id);
         if (previous != current) {
-            playback.remove(id);
+            MaidPlayback retired = playback.remove(id);
+            if (current == null || current.entry().model().isEmpty()) motion.clearSubject(id, true);
+            else if (previous != null) motion.clearAction(retired == null ? scope(id, previous.entry()) : retired.scope);
             transfers.cancelMaid(id, "stale");
             if (previous != null) transfers.retireSaved(previous.entry());
         }
@@ -361,6 +379,11 @@ final class ShowcaseMaidServer {
             Snapshot snapshot = saved.getValue();
             Entry entry = snapshot.entry();
             if (entry.effectiveMaidMode() != Mode.PUBLIC || entry.model().isEmpty() || entry.body() != null) continue;
+            MaidPlayback current = playback.get(saved.getKey());
+            if (current != null && (!publicBody(entry) || !Objects.equals(current.scope, scope(saved.getKey(), entry)))) {
+                motion.clearAction(current.scope);
+                current.unbind();
+            }
             for (var level : server.getAllLevels()) {
                 Entity entity = level.getEntity(saved.getKey());
                 if (!(entity instanceof TamableAnimal maid) || !liveMaid(maid)) continue;
@@ -373,21 +396,29 @@ final class ShowcaseMaidServer {
     void act(Peer peer, MaidAct request) {
         if (request.setAction() && (!ShowcaseServer.safeText(request.action(), true)
                 || request.ticks() < 0 || request.ticks() > LookProtocol.MAX_ACTION_TICKS
-                || request.action().isEmpty() && request.ticks() != 0)) return;
+                || request.action().isEmpty() && request.ticks() != 0
+                || request.hold() && request.ticks() == 0)) return;
         MaidPlayback state = editablePlayback(peer, request.maid(), request.revision());
         if (state != null && state.act(request)) {
+            if (request.setAction()) {
+                state.checkpointAction = motion.enabled() && !request.action().isEmpty();
+                motion.captureAction(state.scope, state.current(), state.clock());
+            } else motion.captureLock(state.scope, state.current().locked());
             broadcast(state.maid, state.reply(), peer, true);
         }
     }
 
     void values(Peer peer, MaidValues request) {
+        if (request.configuration() && !motion.enabled()) return;
         MaidPlayback state = editablePlayback(peer, request.maid(), request.revision());
         if (state != null && state.values(request.values())) {
+            motion.captureValues(state.scope, request.values());
             broadcast(state.maid, state.reply(), peer, true);
         }
     }
 
     void form(Peer peer, MaidForm request) {
+        if (!motion.enabled()) return;
         MaidPlayback state = editablePlayback(peer, request.maid(), request.revision());
         if (state != null && request.form() != null) {
             // Like the player form path, the author already applies inputs locally.
@@ -398,7 +429,8 @@ final class ShowcaseMaidServer {
     void event(Peer peer, MaidEvent request) {
         MaidPlayback state = editablePlayback(peer, request.maid(), request.revision());
         if (state != null && LookProtocol.validArguments(request.arguments())) {
-            broadcast(state.maid, new MaidEventApplied(request.maid(), state.revision, request.arguments()), peer, true);
+            send(peer, new MaidEventApplied(request.maid(), state.revision, request.arguments(), true));
+            broadcast(state.maid, new MaidEventApplied(request.maid(), state.revision, request.arguments(), false), peer, false);
         }
     }
 
@@ -427,12 +459,31 @@ final class ShowcaseMaidServer {
             TamableAnimal maid = state.maid;
             if (maid == null) continue;
             if (!state.stillLoaded() || maid.isRemoved()) {
+                if (state.checkpointAction) motion.checkpoint(state.scope, state.current(), state.clock());
                 state.unbind();
             } else if (!maid.isAlive()) {
-                if (state.unbind()) broadcast(maid, state.reply(), null, false);
+                died(maid);
             } else if (state.tick()) {
+                motion.captureAction(state.scope, state.current(), state.clock());
                 broadcast(maid, state.reply(), null, false);
             }
+        }
+    }
+
+    void died(TamableAnimal maid) {
+        UUID id = maid.getUUID();
+        MaidPlayback state = playback.get(id);
+        if (state == null || !state.matches(maid)) return;
+        motion.clearAction(state.scope);
+        state.unbind();
+        broadcast(maid, state.reply(), null, false);
+    }
+
+    void stopCheckpointingActions() { playback.values().forEach(state -> state.checkpointAction = false); }
+
+    void checkpoint() {
+        for (MaidPlayback state : playback.values()) {
+            if (state.maid != null && state.checkpointAction) motion.checkpoint(state.scope, state.current(), state.clock());
         }
     }
 
@@ -488,7 +539,8 @@ final class ShowcaseMaidServer {
     }
 
     private static @Nullable String directoryTexture(String model, String texture, boolean allowDefault) {
-        return ServerModelManager.getAuthModels().contains(model) ? null : ShowcaseServer.directoryTexture(model, texture, allowDefault);
+        String resolved = ServerModelManager.resolveLegacyDirectoryId(model);
+        return ServerModelManager.getAuthModels().contains(resolved) ? null : ShowcaseServer.directoryTexture(resolved, texture, allowDefault);
     }
 
     private boolean publicBody(Entry entry) {
@@ -499,16 +551,26 @@ final class ShowcaseMaidServer {
 
     private MaidPlayback binding(TamableAnimal maid, Snapshot snapshot) {
         UUID id = maid.getUUID();
+        ShowcaseMotionStore.Scope scope = scope(id, snapshot.entry());
         MaidPlayback current = playback.get(id);
-        if (current == null) {
-            current = new MaidPlayback(maid, snapshot.revision());
-            playback.put(id, current);
-        } else if (!current.matches(maid)) {
-            // The old entity's queued commands must never apply to a new incarnation of its UUID.
-            current = new MaidPlayback(maid, files.saved.nextRevision());
+        if (current == null || !current.matches(maid, scope)) {
+            if (current != null) {
+                if (!Objects.equals(current.scope, scope) || current.maid != null && current.maid.getHealth() <= 0) {
+                    motion.clearAction(current.scope);
+                } else if (current.maid != null) {
+                    motion.checkpoint(current.scope, current.current(), current.clock());
+                }
+            }
+            // Queued commands for an older body or incarnation cannot apply to this binding.
+            current = new MaidPlayback(maid, current == null ? snapshot.revision() : files.saved.nextRevision(), scope, motion);
             playback.put(id, current);
         }
         return current;
+    }
+
+    private static @Nullable ShowcaseMotionStore.Scope scope(UUID id, Entry entry) {
+        var body = ShowcaseMotionStore.body(entry);
+        return body == null ? null : new ShowcaseMotionStore.Scope(id, true, body);
     }
 
     private long liveRevision(UUID id, @Nullable Snapshot snapshot) {
@@ -525,15 +587,28 @@ final class ShowcaseMaidServer {
         Entry entry = snapshot.entry();
         if (!publicBody(entry)) {
             MaidPlayback state = playback.get(id);
-            if (state != null && state.matches(maid)) state.unbind();
+            if (state != null && state.matches(maid)) {
+                motion.clearAction(state.scope);
+                state.unbind();
+            }
             return new MaidAppearance(id, maid.getId(), liveRevision(id, snapshot), "", "", "", 0, 0,
                     entry.effectiveMaidMode(), Playback.EMPTY);
         }
         MaidPlayback state = binding(maid, snapshot);
+        return appearance(maid, entry, state.revision, state.snapshot());
+    }
+
+    private void publishTexture(TamableAnimal maid, Snapshot snapshot, Peer actor) {
+        MaidPlayback state = binding(maid, snapshot);
+        broadcast(maid, appearance(maid, snapshot.entry(), state.revision, state.current()), actor, true);
+    }
+
+    private static MaidAppearance appearance(TamableAnimal maid, Entry entry, long revision, Playback state) {
         var body = entry.body();
-        return new MaidAppearance(id, maid.getId(), state.revision, entry.model(), entry.texture(),
+        String model = body == null ? ServerModelManager.resolveLegacyDirectoryId(entry.model()) : entry.model();
+        return new MaidAppearance(maid.getUUID(), maid.getId(), revision, model, entry.texture(),
                 body == null ? "" : body.sha256(), body == null ? 0 : body.packedBytes(), body == null ? 0 : body.unpackedBytes(),
-                Mode.PUBLIC, state.snapshot());
+                Mode.PUBLIC, state);
     }
 
     /** Actor appearance receipts do not depend on client tracking. */

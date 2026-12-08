@@ -6,6 +6,9 @@ import org.openysm.showcase.geckolib3.core.molang.context.AnimationContext;
 import org.openysm.showcase.molang.runtime.ExpressionEvaluator;
 
 import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+import org.openysm.showcase.client.animation.molang.ShowcaseStateValues;
 
 public class InstructionKeyFrameExecutor {
 
@@ -13,13 +16,25 @@ public class InstructionKeyFrameExecutor {
 
     private int nextIndex = 0;
 
+    private final Consumer<Map<String, Object>> stateSink;
+
     public InstructionKeyFrameExecutor(List<EventKeyFrame<IValue[]>> list) {
-        this.list = list;
+        this(list, null);
     }
 
-    private void evalValues(ExpressionEvaluator<?> evaluator, IValue[] values) {
-        for (IValue value : values) {
-            value.evalSafe(evaluator);
+    public InstructionKeyFrameExecutor(List<EventKeyFrame<IValue[]>> list, Consumer<Map<String, Object>> stateSink) {
+        this.list = list;
+        this.stateSink = stateSink;
+    }
+
+    private void evalValues(ExpressionEvaluator<AnimationContext<?>> evaluator, IValue[] values, boolean isClientSide) {
+        if (stateSink != null && isClientSide) {
+            ShowcaseStateValues.evaluate(evaluator, () -> {
+                for (IValue value : values) value.evalSafe(evaluator);
+                return null;
+            }, stateSink);
+        } else {
+            for (IValue value : values) value.evalSafe(evaluator);
         }
     }
 
@@ -30,7 +45,7 @@ public class InstructionKeyFrameExecutor {
             if (keyFrame.getStartTick() > currentTick) {
                 break;
             }
-            evalValues(evaluator, keyFrame.getEventData());
+            evalValues(evaluator, keyFrame.getEventData(), isClientSide);
             this.nextIndex++;
         }
         evaluator.entity().setIsClientSide(false);
@@ -39,14 +54,14 @@ public class InstructionKeyFrameExecutor {
     public void executeRemaining(ExpressionEvaluator<AnimationContext<?>> evaluator, boolean isClientSide) {
         evaluator.entity().setIsClientSide(isClientSide);
         for (int i = this.nextIndex; i < this.list.size(); i++) {
-            evalValues(evaluator, this.list.get(i).getEventData());
+            evalValues(evaluator, this.list.get(i).getEventData(), isClientSide);
         }
         evaluator.entity().setIsClientSide(false);
         this.nextIndex = this.list.size();
     }
 
-    public void skipBefore(float tick) {
-        while (!reachEnd() && this.list.get(this.nextIndex).getStartTick() < tick) this.nextIndex++;
+    public void skipThrough(float tick) {
+        while (!reachEnd() && this.list.get(this.nextIndex).getStartTick() <= tick) this.nextIndex++;
     }
 
     public boolean reachEnd() {

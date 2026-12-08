@@ -11,7 +11,9 @@ import it.unimi.dsi.fastutil.ints.IntIterator;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
 
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 public class RoamingStruct implements Struct {
 
@@ -28,6 +30,8 @@ public class RoamingStruct implements Struct {
     private RoamingSyncBatch pendingBoneData;
 
     private boolean dirty = false;
+    private boolean suppressPending;
+    private BiConsumer<Integer, Float> stateSink;
 
     public RoamingStruct(int i, Int2FloatOpenHashMap int2FloatOpenHashMap) {
         this.pendingBoneData = new RoamingSyncBatch(i, 4);
@@ -44,15 +48,37 @@ public class RoamingStruct implements Struct {
     @Override
     public void putProperty(int name, Object value) {
         float f = ValueConversions.asFloat(value);
+        if (!Float.isFinite(f)) return;
+        if (this.stateSink != null) this.stateSink.accept(name, f);
         if (f == this.floatVars.put(name, f)) {
             return;
         }
         this.varNames.add(name);
-        if (this.varNames.size() > MAX_VARS) {
+        if (this.suppressPending || this.varNames.size() > MAX_VARS) {
             return;
         }
         this.pendingBoneData.changedVariables().put(name, f);
         this.dirty = true;
+    }
+
+    /** Published models may change the shared holder only in a bounded state evaluation. */
+    public void putCapturedProperty(int name, Object value) {
+        if (!suppressPending || !(value instanceof Number || value instanceof Boolean)
+                || !varNames.contains(name) && varNames.size() >= MAX_VARS) return;
+        putProperty(name, value);
+    }
+
+    public Object evaluateStateWrite(Supplier<Object> evaluate, BiConsumer<Integer, Float> sink) {
+        boolean previousSuppress = this.suppressPending;
+        var previousSink = this.stateSink;
+        this.suppressPending = true;
+        this.stateSink = sink;
+        try {
+            return evaluate.get();
+        } finally {
+            this.stateSink = previousSink;
+            this.suppressPending = previousSuppress;
+        }
     }
 
     public void restoreValues(Int2FloatMap snapshot) {

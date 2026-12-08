@@ -10,9 +10,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 /** Observe the elapsed tick offset consumed by the real client animation predicate. */
 @Mixin(CustomPlayerEntity.class)
 abstract class ActionSeekMixin {
-    @Inject(method = "takeInitialActionTicks", at = @At("RETURN"))
-    private void showcase$seekOffset(CallbackInfoReturnable<Long> result) {
+    @Inject(method = "takeIncomingAction", at = @At("RETURN"))
+    private void showcase$seekOffset(CallbackInfoReturnable<org.openysm.showcase.publication.LookProtocol.Playback> result) {
         CustomPlayerEntity target = (CustomPlayerEntity) (Object) this;
-        WireTap.actionSeek(target.getEntity().getUUID(), target.getSelectedModelId(), result.getReturnValue());
+        var action = result.getReturnValue();
+        if (action == null) return;
+        long clock = target.getEntity().level().getLevelData().getGameTime();
+        long elapsed = org.openysm.showcase.client.animation.molang.ShowcaseStateValues.selectedSeek(action, clock);
+        WireTap.actionSeek(target.getEntity().getUUID(), action.action(), Math.max(0, elapsed));
     }
 }

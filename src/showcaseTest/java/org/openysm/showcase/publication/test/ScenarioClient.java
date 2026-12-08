@@ -261,9 +261,12 @@ public final class ScenarioClient implements ClientModInitializer {
                         && publisherCapability.getModelAssembly() != null && publisherCapability.isModelReady()).append('\n')
                 .append("publisherRendered=").append(publisherCapability != null && publisherCapability.hasTransientModel()).append('\n')
                 .append("publisherSwitching=").append(publisherCapability != null && publisherCapability.isModelSwitching()).append('\n')
+                .append("publisherHoldComplete=").append(publisherCapability != null && publisherCapability.selectedHoldComplete()).append('\n')
                 .append("publisherSelectedAction=").append(publisherCapability == null ? "" : publisherCapability.getSelectedModelId()).append('\n')
                 .append("forwardConsumed=").append(forwardConsumed).append('\n')
                 .append("publisherBoundModel=").append(publisherCapability == null ? "" : publisherCapability.getModelId()).append('\n')
+                .append("publisherSavedRadio=").append(publisher == null ? "" : publisher.values().get("v.fixture_radio")).append('\n')
+                .append("persistActions=").append(limits.persistActions()).append('\n')
                 .append("operator=").append(policy.operator()).append('\n')
                 .append("serverScope=").append(policy.serverScope()).append('\n')
                 .append("maxPacked=").append(limits.packedLimit()).append('\n')
@@ -535,7 +538,7 @@ public final class ScenarioClient implements ClientModInitializer {
     }
 
     private static CycleButton<?> limitsToggle(Screen screen) {
-        return limitsCycle(screen, Boolean.class);
+        return limitsCycle(screen, LOOK_MENU + "limits.uploads");
     }
 
     private static CycleButton<?> limitsMode(Screen screen) {
@@ -550,10 +553,10 @@ public final class ScenarioClient implements ClientModInitializer {
                 .findFirst().orElseThrow(() -> new IllegalStateException("Missing player default appearance mode"));
     }
 
-    private static CycleButton<?> limitsCycle(Screen screen, Class<?> type) {
+    private static CycleButton<?> limitsCycle(Screen screen, String key) {
         var matches = screen.children().stream().filter(widget -> widget instanceof CycleButton<?> cycle
-                && type.isInstance(cycle.getValue())).toList();
-        if (matches.size() != 1) throw new IllegalStateException("Expected one settings cycle for " + type);
+                && hasCycleLabel(cycle.getMessage().getContents(), key)).toList();
+        if (matches.size() != 1) throw new IllegalStateException("Expected one settings cycle for " + key);
         return (CycleButton<?>) matches.getFirst();
     }
 
@@ -615,6 +618,8 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append(prefix).append("Action=").append(appearance.action()).append('\n')
                 .append(prefix).append("ActionStart=").append(appearance.actionStart()).append('\n')
                 .append(prefix).append("ActionEnd=").append(appearance.actionEnd()).append('\n')
+                .append(prefix).append("ActionHold=").append(appearance.actionHold()).append('\n')
+                .append(prefix).append("ActionResumed=").append(appearance.actionResumed()).append('\n')
                 .append(prefix).append("Revision=").append(appearance.revision()).append('\n')
                 .append(prefix).append("Bytes=").append(appearance.packedBytes()).append('\n')
                 .append(prefix).append("Model=").append(appearance.model()).append('\n')
@@ -628,6 +633,7 @@ public final class ScenarioClient implements ClientModInitializer {
             case "public" -> ShowcaseClient.setMode(LookProtocol.Mode.PUBLIC);
             case "vanilla" -> ShowcaseClient.setMode(LookProtocol.Mode.VANILLA);
             case "play" -> ShowcaseModels.playSelectedAction(input[1]);
+            case "play-stop" -> ShowcaseModels.playSelectedAction("");
             case "death-action" -> {
                 if (!Minecraft.getInstance().player.isDeadOrDying() || !ShowcaseClient.sendAction(input[1], 0)) {
                     throw new IllegalStateException("Expected an action request from the dying publisher");
@@ -733,6 +739,12 @@ public final class ScenarioClient implements ClientModInitializer {
             case "seed-local-choice" -> {
                 if (!ClientModelManager.hasLocalShowcaseSource(MODEL)) throw new IllegalStateException("Local fixture model is missing");
                 ClientOnlySelection.save(MODEL, TEXTURE);
+            }
+            case "limits-persist" -> {
+                var screen = Minecraft.getInstance().gui.screen();
+                var toggle = limitsCycle(screen, LOOK_MENU + "limits.persist_actions");
+                click(screen, toggle);
+                if (!Boolean.TRUE.equals(toggle.getValue())) throw new IllegalStateException("Persistence toggle did not turn on");
             }
             case "limits-save" -> click(Minecraft.getInstance().gui.screen(), LIMITS_SAVE);
             case "limits-try-invalid" -> {

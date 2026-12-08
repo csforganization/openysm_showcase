@@ -54,11 +54,11 @@ public class CtrlBinding extends ContextBinding {
         registerLivingEntityState("elytra_fly", Priority.HIGH, entity -> entity.getPose() == Pose.FALL_FLYING && entity.isFallFlying());
         registerLivingEntityState("swim_stand", Priority.NORMAL, entity -> entity.isInWater() && !entity.onGround());
         registerLivingEntityState("attacked", Priority.NORMAL, entity -> entity.hurtTime > 0);
-        registerLivingEntityState("jump", Priority.NORMAL, entity -> !entity.onGround() && !entity.isInWater());
+        registerState("jump", Priority.NORMAL, ctx -> !hasGroundGait(ctx) && !ctx.entity().isInWater());
         registerLivingEntityState("sneak", Priority.NORMAL, entity -> entity.onGround() && entity.getPose() == Pose.CROUCHING && isWalking(entity));
         registerLivingEntityState("sneaking", Priority.NORMAL, entity -> entity.onGround() && entity.getPose() == Pose.CROUCHING);
-        registerLivingEntityState("run", Priority.LOWEST, entity -> entity.onGround() && entity.isSprinting());
-        registerLivingEntityState("walk", Priority.LOWEST, entity -> entity.onGround() && isWalking(entity));
+        registerState("run", Priority.LOWEST, ctx -> hasGroundGait(ctx) && isRunning(ctx));
+        registerState("walk", Priority.LOWEST, ctx -> hasGroundGait(ctx) && isWalking(ctx));
         registerLivingEntityState("idle", Priority.LOWEST, entity -> true);
 
         var("playing_extra_animation", CtrlBinding::isPlayingExtraAnimation);
@@ -144,6 +144,21 @@ public class CtrlBinding extends ContextBinding {
         }
         positionTracker.setCachedModelId(StringPool.EMPTY);
         return false;
+    }
+
+    private static boolean hasGroundGait(IContext<LivingEntity> context) {
+        var maid = ShowcaseMaidAnimatable.forContext(context);
+        return maid != null ? maid.maidHasGroundGait() : context.entity().onGround();
+    }
+
+    private static boolean isRunning(IContext<LivingEntity> context) {
+        var maid = ShowcaseMaidAnimatable.forContext(context);
+        return maid != null ? maid.maidRunning() : context.entity().isSprinting();
+    }
+
+    private static boolean isWalking(IContext<LivingEntity> context) {
+        var maid = ShowcaseMaidAnimatable.forContext(context);
+        return maid != null ? maid.maidMoving() : isWalking(context.entity());
     }
 
     private static boolean isWalking(LivingEntity livingEntity) {

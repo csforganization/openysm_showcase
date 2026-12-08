@@ -139,14 +139,23 @@ final class ShowcaseSavedLooks {
     boolean put(UUID player, Entry entry) { return put(player, entry, false); }
     boolean putMaid(UUID maid, Entry entry) { return put(maid, entry, true); }
 
+    boolean putPlayerTexture(UUID player, Snapshot expected, String texture) {
+        return putTexture(player, expected, texture, false);
+    }
+
     boolean putMaidTexture(UUID maid, Snapshot expected, String texture) {
-        if (maids.get(maid) != expected) return false;
+        return putTexture(maid, expected, texture, true);
+    }
+
+    private boolean putTexture(UUID subject, Snapshot expected, String texture, boolean maid) {
+        var index = maid ? maids : entries;
+        if (expected == null || index.get(subject) != expected) return false;
         Entry old = expected.entry();
-        if (old.effectiveMaidMode() != LookProtocol.Mode.PUBLIC || old.model().isEmpty()) return false;
+        if (old.model().isEmpty() || maid && old.effectiveMaidMode() != LookProtocol.Mode.PUBLIC) return false;
         if (old.texture().equals(texture)) return true;
         Entry updated = new Entry(old.model(), texture, old.blob(), old.body(), old.name(), old.maidMode());
-        if (!updated.valid(true) || !writeRecord(maid, updated, true)) return false;
-        maids.put(maid, new Snapshot(expected.revision(), updated));
+        if (!updated.valid(maid) || !writeRecord(subject, updated, maid)) return false;
+        index.put(subject, new Snapshot(expected.revision(), updated));
         return true;
     }
 

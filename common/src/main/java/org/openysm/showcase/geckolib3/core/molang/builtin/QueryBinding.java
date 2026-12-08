@@ -4,6 +4,7 @@ import org.openysm.showcase.capability.PlayerCapability;
 import org.openysm.showcase.geckolib3.core.controller.AnimationControllerContext;
 import org.openysm.showcase.audio.PlaybackFlags;
 import org.openysm.showcase.internal.compat.cosmeticarmorreworked.CosmeticArmorHelper;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidAnimatable;
 import org.openysm.showcase.client.entity.PlayerEntityFrameState;
 import org.openysm.showcase.geckolib3.core.AnimatableEntity;
 import org.openysm.showcase.geckolib3.core.molang.binding.ContextBinding;
@@ -60,14 +61,14 @@ public class QueryBinding extends ContextBinding {
         var("moon_phase", ctx -> (int) ((ctx.level().getDefaultClockTime() / 24000L) % 8L));
         var("time_of_day", ctx -> MolangUtils.normalizeTime(ctx.level().getDefaultClockTime()));
         var("time_stamp", ctx -> ctx.level().getDefaultClockTime());
-        var("delta_time", ctx -> ctx.geoInstance().getPositionTracker().getTimeDelta() / 20.0f);
+        var("delta_time", ctx -> trackedSeconds(ctx.geoInstance().getPositionTracker()));
 
         entityVar("yaw_speed", QueryBinding::getYawSpeed);
         entityVar("cardinal_facing_2d", ctx -> ctx.entity().getDirection().get3DDataValue());
         entityVar("distance_from_camera", ctx -> ctx.mc().gameRenderer.mainCamera().position().distanceTo(ctx.entity().position()));
         entityVar("eye_target_x_rotation", ctx -> ctx.entity().getViewXRot(ctx.animationEvent().getPartialTick()));
         entityVar("eye_target_y_rotation", ctx -> ctx.entity().getViewYRot(ctx.animationEvent().getPartialTick()));
-        entityVar("ground_speed", ctx -> getGroundSpeed(ctx.entity()));
+        entityVar("ground_speed", QueryBinding::getGroundSpeed);
         entityVar("modified_distance_moved", ctx -> ctx.entity().moveDist);
         entityVar("vertical_speed", QueryBinding::getVerticalSpeed);
         entityVar("walk_distance", ctx -> ctx.entity().moveDist);
@@ -139,7 +140,12 @@ public class QueryBinding extends ContextBinding {
                 return playerCapability.getPositionTracker().getHealth();
             }
         }
-        return context.entity().getHealth();
+        LivingEntity entity = context.entity();
+        float health = entity.getHealth();
+        if (ShowcaseMaidAnimatable.forContext(context) != null) {
+            return Float.isFinite(health) ? Mth.clamp(health, 0.0f, validMaxHealth(entity)) : 0.0f;
+        }
+        return health;
     }
 
     private static Object getMaxHealth(IContext<LivingEntity> context) {
@@ -149,7 +155,13 @@ public class QueryBinding extends ContextBinding {
                 return playerCapability.getPositionTracker().getMaxHealth();
             }
         }
-        return context.entity().getMaxHealth();
+        return ShowcaseMaidAnimatable.forContext(context) != null
+                ? validMaxHealth(context.entity()) : context.entity().getMaxHealth();
+    }
+
+    private static float validMaxHealth(LivingEntity entity) {
+        float maxHealth = entity.getMaxHealth();
+        return Float.isFinite(maxHealth) && maxHealth > 0.0f ? maxHealth : 0.0f;
     }
 
     private static boolean hasCape(AbstractClientPlayer abstractClientPlayer) {
@@ -181,7 +193,10 @@ public class QueryBinding extends ContextBinding {
         return 20.0f * (context.entity().getYRot() - context.entity().yRotO);
     }
 
-    private static float getGroundSpeed(Entity entity) {
+    private static float getGroundSpeed(IContext<Entity> context) {
+        var maid = ShowcaseMaidAnimatable.forContext(context);
+        if (maid != null) return 20.0f * maid.maidHorizontalSpeed();
+        Entity entity = context.entity();
         if (entity instanceof RemotePlayer player && player.onGround() && !player.isPassenger()) {
             // Remote walking is interpolated from positions. Velocity is sent separately and can stay zero.
             return (float) (20.0 * Math.hypot(player.getX() - player.xo, player.getZ() - player.zo));
@@ -191,8 +206,20 @@ public class QueryBinding extends ContextBinding {
     }
 
     private static float getVerticalSpeed(IContext<Entity> context) {
-        EntityFrameStateTracker<?> positionTracker = context.geoInstance().getPositionTracker();
-        return (20.0f * ((float) positionTracker.getPositionDelta().y)) / positionTracker.getTimeDelta();
+        EntityFrameStateTracker<?> tracker = context.geoInstance().getPositionTracker();
+        return trackedSpeed(tracker, tracker.getPositionDelta().y);
+    }
+
+    public static float trackedSeconds(EntityFrameStateTracker<?> tracker) {
+        float ticks = tracker.getTimeDelta();
+        return Float.isFinite(ticks) && ticks > 0.0f ? ticks / 20.0f : 0.0f;
+    }
+
+    public static float trackedSpeed(EntityFrameStateTracker<?> tracker, double distance) {
+        float seconds = trackedSeconds(tracker);
+        if (seconds == 0.0f) return 0.0f;
+        float speed = (float) (distance / seconds);
+        return Float.isFinite(speed) ? speed : 0.0f;
     }
 
     private static float getCapeFlapAmount(IContext<Player> context) {

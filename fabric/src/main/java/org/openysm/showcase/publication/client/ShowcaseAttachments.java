@@ -98,7 +98,7 @@ public final class ShowcaseAttachments {
     }
 
     private static boolean bind(AttachedGeoEntity<?> capability, Entity owner, long revision,
-                                ModelAssembly assembly, Map<String, Float> values, boolean observe) {
+                                ModelAssembly assembly, Map<String, ?> values, boolean observe) {
         if (assembly == null || (!observe && !capability.matchesAttachment(owner, revision, assembly))) {
             return clear(capability);
         }

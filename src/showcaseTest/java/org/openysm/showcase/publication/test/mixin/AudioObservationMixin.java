@@ -17,9 +17,12 @@ abstract class AudioObservationMixin {
     private void showcase$acceptedSound(AnimatableEntity<?> entity, int soundId, String soundName,
                                         boolean forceReplace, Consumer<YSMTickableSoundInstance> callback,
                                         CallbackInfoReturnable<Boolean> result) {
-        if ("fixture_pop".equals(soundName) && result.getReturnValue()
-                && WireTap.isPublisher(entity.getEntity().getUUID())) {
+        if (!result.getReturnValue()) return;
+        var source = entity.getEntity().getUUID();
+        if ("fixture_pop".equals(soundName) && WireTap.isPublisher(source)) {
             WireTap.observeSound();
+        } else if ("maid_fixture_hold".equals(soundName)) {
+            WireTap.observeMaidSound(source);
         }
     }
 }

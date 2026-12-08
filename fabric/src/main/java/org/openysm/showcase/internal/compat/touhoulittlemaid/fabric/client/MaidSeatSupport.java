@@ -32,7 +32,7 @@ final class MaidSeatSupport {
         }
         if (!Arrays.equals(previousPose, pose)) {
             float bottom = lowestPoint(mesh, pose);
-            // Keep a model's existing bind-pose clearance and remove only the extra sit gap.
+            // Keep the bind-pose clearance above the floor or native rider attachment.
             previousOffset = Float.isFinite(bottom) && Float.isFinite(supportPlane)
                     ? Math.min(0.0f, supportPlane - bottom) : 0.0f;
             if (previousPose == null) previousPose = new float[pose.length];

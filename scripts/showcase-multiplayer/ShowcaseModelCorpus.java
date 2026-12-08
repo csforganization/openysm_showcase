@@ -118,7 +118,9 @@ public final class ShowcaseModelCorpus {
     }
 
     private static void caches(Path root) throws IOException {
-        var index = JsonParser.parseString(Files.readString(root.resolve("server_index"))).getAsJsonObject();
+        Path keyFile = root.resolveSibling("keys").resolve("server_index");
+        if (Files.notExists(keyFile, LinkOption.NOFOLLOW_LINKS)) keyFile = root.resolve("server_index");
+        var index = JsonParser.parseString(Files.readString(keyFile)).getAsJsonObject();
         byte[] key = Base64.getDecoder().decode(index.get("server_key").getAsString());
         List<Path> files;
         try (var entries = Files.list(root.resolve("server"))) {

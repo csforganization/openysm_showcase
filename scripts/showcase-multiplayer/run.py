@@ -28,7 +28,7 @@ GAMETEST = "4.0.23+4a7fa0819e"
 MINIMUM_FABRIC = ("0.19.3", "0.154.0+26.2", "4.0.21+4a7fa0819e")
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.24+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.25+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -147,7 +147,7 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=()):
     if mode == "maid":
         metadata["entrypoints"]["client"][-1] = "org.openysm.showcase.publication.test.MaidFixtureClient"
         mixins["client"].extend(("MaidShowcaseDrawMixin", "MaidNativeDrawMixin", "MaidPacketObservationMixin",
-                                 "MaidKeyboardInvoker", "MaidPickingInvoker", "PackObservationMixin"))
+                                 "MaidKeyboardInvoker", "MaidPickingInvoker", "PackObservationMixin", "AudioObservationMixin"))
     if mode in ("actions", "experience", "restart-policy"):
         mixins["client"].append("ModelMenuTooltipAccessor")
     if mode == "actions":
@@ -411,7 +411,7 @@ def export_evidence(work, destination):
     if destination.is_relative_to(work):
         raise RuntimeError("Evidence directory must be outside the isolated instance")
     destination.mkdir(parents=True, exist_ok=False)
-    for source in (work / "scenario.txt", work / "gametest.xml", work / "gametest-restarted.xml",
+    for source in (work / "scenario.txt", work / "gametest.xml", work / "gametest-restarted.xml", work / "gametest-motion-restarted.xml",
                    work / "signals/server-io-stats", work / "signals/inspection-custom.png",
                    work / "signals/inspection-renderer-version.png", work / "signals/inspection-transfer-limits.png",
                    work / "signals-restarted/inspection-offline.png",
@@ -476,7 +476,7 @@ def run(args, work):
             config.write_text(f"[showcase]\nAllowUploads = false\nMaxPackedBytes = {packed}\n"
                               "MaxUnpackedBytes = 1572864\nUploadsGlobal = 3\nUploadWindow = 2\n"
                               "PullsPerClient = 1\nPullsGlobal = 5\n", encoding="utf-8")
-    roles = ROLES[:2] if args.maid_mod else (*ROLES, *STRESS_PUBLISHERS[1:]) if args.stress_rounds else ROLES
+    roles = (*ROLES, *STRESS_PUBLISHERS[1:]) if args.stress_rounds else ROLES
     client_dirs = {role: work / role for role in roles}
     max_fps = 20 if args.stress_rounds else 30
     for role, directory in client_dirs.items():
@@ -502,7 +502,7 @@ def run(args, work):
         from scenario import (make_model, run_scenario, run_old_peer_scenario, run_actions_scenario,
                               run_experience, run_local_model)
         sound = None
-        if args.actions and not args.action_source:
+        if args.maid_mod or args.actions and not args.action_source:
             asset = "minecraft/sounds/random/pop.ogg"
             index = json.loads((assets / "indexes" / f"{asset_index}.json").read_text())
             digest = index["objects"][asset]["hash"]
@@ -518,7 +518,12 @@ def run(args, work):
                 shutil.copyfile(source, custom / action_id)
         elif args.maid_mod:
             from scenario import make_maid_models
-            make_maid_models(client_dirs["Publisher"])
+            make_maid_models(client_dirs["Publisher"], sound)
+            legacy = client_dirs["Publisher"] / "config/openysm_showcase"
+            (legacy / "cache/local-picker").mkdir(parents=True)
+            (legacy / "cache/local-picker/key").write_bytes(bytes(range(56)))
+            (legacy / "client_selection.json").write_text(json.dumps({"model_id": "default", "texture_id": "default"}))
+            (legacy / "legacy-model-note.txt").write_bytes(b"fixture user file\n")
         elif args.experience:
             make_model(client_dirs["Publisher"], with_action=True, size=1152, alternate_texture=True)
             make_model(client_dirs["ViewerA"], name="private-fixture", size=32, alternate_texture=True)
@@ -617,7 +622,8 @@ def run(args, work):
 
         signals = work / "signals"
         port = available_port()
-        server_process = boot_server(signals, port)
+        initial_roles = roles[:2] if args.maid_mod else roles
+        server_process = boot_server(signals, port, initial_roles=initial_roles)
         watch = [("Server", server_process)]
         wait_for("loopback listener", (signals / "server-ready").is_file, watch, args.timeout)
         env = {**env, "DISPLAY": start_display(stack, args.xvfb, work, env)}
@@ -639,7 +645,7 @@ def run(args, work):
                                  "--height", "480", "--quickPlayMultiplayer", f"127.0.0.1:{port}"],
                          directory, work / f"{role}{suffix}.log", env)
 
-        for role in roles:
+        for role in initial_roles:
             watch.append((role, boot_client(role)))
 
         def restart(role, check_disconnected=None, suffix="-reconnect"):
@@ -662,16 +668,17 @@ def run(args, work):
             # Keep the dedicated world, config and mod artifacts. Replace only the run signals and JVMs.
             if while_stopped is not None:
                 while_stopped()
-            signals = work / "signals-restarted"
-            server_process = boot_server(signals, port, "-restarted", initial_roles=joining)
+            suffix = "-restarted" if signals.name == "signals" else "-motion-restarted"
+            signals = work / ("signals" + suffix)
+            server_process = boot_server(signals, port, suffix, initial_roles=joining)
             watch = [("Server", server_process)]
             wait_for("restarted loopback listener", (signals / "server-ready").is_file, watch, args.timeout)
             for role in joining:
-                watch.append((role, boot_client(role, "-restarted")))
+                watch.append((role, boot_client(role, suffix)))
             join_clients(signals, watch, joining)
             return signals, watch
 
-        join_clients(signals, watch)
+        join_clients(signals, watch, initial_roles)
         if args.bind_smoke:
             for role in roles:
                 proof = (signals / f"key-bindings-{role}").read_text()
@@ -711,7 +718,15 @@ def run(args, work):
             run_experience(args, work, signals, watch, restart, marker, wait_for)
         elif args.maid_mod:
             from scenario import run_maid
-            run_maid(args, work, signals, watch, lambda: reboot(joining=roles), marker, wait_for)
+            def join_late_viewer():
+                role = roles[2]
+                watch.append((role, boot_client(role, "-late")))
+                join_clients(signals, watch, (role,))
+
+            def reboot_maid_peers():
+                return reboot(joining=tuple(role for role, _ in watch[1:]))
+
+            run_maid(args, work, signals, watch, reboot_maid_peers, restart, join_late_viewer, marker, wait_for)
         elif args.local_model or args.staged_upload:
             run_local_model(args, work, signals, watch, marker, wait_for)
         elif restart_policy or args.default_mode:

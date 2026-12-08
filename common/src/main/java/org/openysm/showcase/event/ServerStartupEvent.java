@@ -4,6 +4,8 @@ import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.model.ServerModelManager;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 
+import java.io.IOException;
+
 public final class ServerStartupEvent {
 
     private ServerStartupEvent() {
@@ -16,16 +18,11 @@ public final class ServerStartupEvent {
             if (!OpenYsmShowcase.isAvailable()) {
                 return;
             }
-            if (ServerModelManager.canReuseLoadedModels()) {
-                return;
+            try {
+                ServerModelManager.startHosting();
+            } catch (IOException failure) {
+                throw new IllegalStateException("Could not initialize the OpenYSM served model catalog", failure);
             }
-            ServerModelManager.loadModels(result -> {
-                if (!result.isSuccess()) {
-                    server.execute(() -> {
-                        throw new RuntimeException("YSM Loading Failed: " + result.getErrorMessage().getString(256));
-                    });
-                }
-            }, null);
         });
     }
 }

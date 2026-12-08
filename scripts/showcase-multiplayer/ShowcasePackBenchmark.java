@@ -132,7 +132,9 @@ public class ShowcasePackBenchmark {
     }
 
     private static Inputs cache(Path cache, int limit, Set<Integer> selection, Path scratch) throws Exception {
-        var index = JsonParser.parseString(Files.readString(cache.resolve("server_index"))).getAsJsonObject();
+        Path keyFile = cache.resolveSibling("keys").resolve("server_index");
+        if (Files.notExists(keyFile, LinkOption.NOFOLLOW_LINKS)) keyFile = cache.resolve("server_index");
+        var index = JsonParser.parseString(Files.readString(keyFile)).getAsJsonObject();
         byte[] key = Base64.getDecoder().decode(index.get("server_key").getAsString());
         List<Path> entries;
         try (var files = Files.list(cache.resolve("server"))) {

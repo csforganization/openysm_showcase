@@ -19,7 +19,7 @@ public class VariableStorage implements IScopedVariableStorage, IForeignVariable
     private final PooledStringHashMap<VariableValueHolder> scopedMap = new PooledStringHashMap<>(SCOPED_INIT_CAPACITY);
 
     private PooledStringHashMap<VariableValueHolder> publicMap = new PooledStringHashMap<>();
-    private BiConsumer<Integer, Float> scalarSink;
+    private BiConsumer<Integer, Object> stateSink;
 
     @Override
     public Object getScoped(int name) {
@@ -31,19 +31,16 @@ public class VariableStorage implements IScopedVariableStorage, IForeignVariable
     public void setScoped(int name, Object value) {
         VariableValueHolder valueHolder = scopedMap.computeIfAbsent(name, n -> new VariableValueHolder());
         valueHolder.value = value;
-        if (scalarSink != null) {
-            if (value instanceof Number number) scalarSink.accept(name, number.floatValue());
-            else if (value instanceof Boolean flag) scalarSink.accept(name, flag ? 1f : 0f);
-        }
+        if (stateSink != null) stateSink.accept(name, value);
     }
 
-    public Object captureScalarWrites(Supplier<Object> evaluate, BiConsumer<Integer, Float> sink) {
-        var prior = scalarSink;
-        scalarSink = sink;
+    public Object captureStateWrites(Supplier<Object> evaluate, BiConsumer<Integer, Object> sink) {
+        var prior = stateSink;
+        stateSink = sink;
         try {
             return evaluate.get();
         } finally {
-            scalarSink = prior;
+            stateSink = prior;
         }
     }
 

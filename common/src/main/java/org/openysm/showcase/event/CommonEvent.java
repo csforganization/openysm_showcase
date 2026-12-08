@@ -2,6 +2,8 @@ package org.openysm.showcase.event;
 
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.TouhouMaidCompat;
+import org.openysm.showcase.internal.api.PlatformAPI;
+import org.openysm.showcase.model.ModelStoragePaths;
 import org.openysm.showcase.model.ServerModelManager;
 import org.openysm.showcase.network.NetworkHandler;
 import dev.architectury.event.events.common.LifecycleEvent;
@@ -15,7 +17,8 @@ public final class CommonEvent {
 
     public static Object nativeInit() {
         try {
-            ServerModelManager.reloadPacks();
+            ServerModelManager.bootstrapSources();
+            if (!PlatformAPI.isServer()) ModelStoragePaths.migrateClient();
         } catch (IOException e) {
             throw new RuntimeException(e);
         }

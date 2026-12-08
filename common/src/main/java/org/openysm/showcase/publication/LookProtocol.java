@@ -17,7 +17,7 @@ import java.util.UUID;
 
 /** Versioned independently of Showcase’s directory transport and runtime package. */
 public final class LookProtocol {
-    public static final int VERSION = 12;
+    public static final int VERSION = 13;
     public static final int CHUNK_BYTES = 24 * 1024;
     public static final int PULL_WINDOW = 8;
     public static final int BYTES_PER_MB = 1 << 20;
@@ -43,10 +43,21 @@ public final class LookProtocol {
     private static final Mode[] MODES = Mode.values();
     private static final Kind[] KINDS = Kind.values();
     private static final int ACTION_FLAG = 1 << 5;
+    private static final int HOLD_FLAG = 1 << 2;
+    private static final int RESUMED_FLAG = 1 << 3;
+    private static final int APPEARANCE_ACTION_SHIFT = 4;
+    private static final int MAX_VALUE_KEY_LENGTH = 48;
+    private static final int MAX_VALUE_TEXT_LENGTH = 128;
+    private static final double MAX_VALUE_MAGNITUDE = 1_000_000;
+    private static final String ROAMING_PREFIX = "v.roaming.";
     private static final HexFormat SHA256_HEX = HexFormat.of();
 
     public record Limits(boolean uploads, int maxUploadBytes, int uploadsGlobal, int uploadWindow,
-                         int pullsPerClient, int pullsGlobal) {
+                         int pullsPerClient, int pullsGlobal, boolean persistActions) {
+        public Limits(boolean uploads, int maxUploadBytes, int uploadsGlobal, int uploadWindow, int pullsPerClient, int pullsGlobal) {
+            this(uploads, maxUploadBytes, uploadsGlobal, uploadWindow, pullsPerClient, pullsGlobal, false);
+        }
+
         public boolean valid() {
             return maxUploadBytes >= 0 && maxUploadBytes <= MAX_UPLOAD_MB * BYTES_PER_MB
                     && uploadsGlobal >= 1 && uploadsGlobal <= MAX_UPLOADS_GLOBAL
@@ -71,8 +82,14 @@ public final class LookProtocol {
                              String model, String texture) implements Request {}
     public record MaidTexture(long requestId, UUID maid, long revision, String texture) implements Request {}
     public record MaidAct(UUID maid, long revision, boolean setAction, String action, int ticks,
-                          boolean locked) implements Request {}
-    public record MaidValues(UUID maid, long revision, Map<String, Float> values) implements Request {}
+                          boolean locked, boolean hold) implements Request {
+        public MaidAct(UUID maid, long revision, boolean setAction, String action, int ticks, boolean locked) {
+            this(maid, revision, setAction, action, ticks, locked, false);
+        }
+    }
+    public record MaidValues(UUID maid, long revision, Map<String, ?> values, boolean configuration) implements Request {
+        public MaidValues(UUID maid, long revision, Map<String, ?> values) { this(maid, revision, values, false); }
+    }
     public record MaidForm(UUID maid, long revision, FormInput form) implements Request {}
     public record MaidEvent(UUID maid, long revision, float[] arguments) implements Request {}
 
@@ -88,7 +105,12 @@ public final class LookProtocol {
     public record PullAck(long id, int offset) implements Request {}
     public record CancelPull(long id) implements Request {}
     public record Cosmetics(long intent, long revision, String texture, boolean setAction, String action,
-                            int actionTicks, Map<String, Float> values) implements Request {}
+                            int actionTicks, Map<String, ?> values, boolean hold, boolean configuration) implements Request {
+        public Cosmetics(long intent, long revision, String texture, boolean setAction, String action,
+                         int actionTicks, Map<String, ?> values) {
+            this(intent, revision, texture, setAction, action, actionTicks, values, false, false);
+        }
+    }
     public record RunModelEvent(long intent, long revision, float[] arguments) implements Request {}
     public record RunFormAction(long intent, long revision, FormInput form) implements Request {}
 
@@ -115,10 +137,26 @@ public final class LookProtocol {
                          boolean operator, Mode defaultMode, boolean maidModels, Mode defaultMaidMode) implements Reply {}
     public record Appearance(UUID player, long revision, long intent, Mode mode, Kind kind,
                              String model, String texture, String sha256, int packedBytes, int unpackedBytes,
-                             String action, long actionStart, long actionEnd, Map<String, Float> values) implements Reply {}
+                             String action, long actionStart, long actionEnd, Map<String, ?> values,
+                             boolean actionHold, boolean actionResumed) implements Reply {
+        public Appearance(UUID player, long revision, long intent, Mode mode, Kind kind,
+                          String model, String texture, String sha256, int packedBytes, int unpackedBytes,
+                          String action, long actionStart, long actionEnd, Map<String, ?> values) {
+            this(player, revision, intent, mode, kind, model, texture, sha256, packedBytes, unpackedBytes,
+                    action, actionStart, actionEnd, values, false, false);
+        }
+    }
     public record Gone(UUID player, long revision) implements Reply {}
-    public record Playback(String action, long start, long end, boolean locked, Map<String, Float> values) {
+    public record Playback(String action, long start, long end, boolean locked, Map<String, ?> values,
+                           boolean hold, boolean resumed) {
         public static final Playback EMPTY = new Playback("", 0, 0, false, Map.of());
+        public Playback(String action, long start, long end, boolean locked, Map<String, ?> values) {
+            this(action, start, end, locked, values, false, false);
+        }
+        public boolean playing(long clock) { return !action.isEmpty() && (end == -1 || clock < end); }
+        public boolean held(long clock) { return !action.isEmpty() && hold && end != -1 && end > start && clock >= end; }
+        public Playback withoutAction() { return new Playback("", 0, 0, locked, values); }
+        public Playback withValues(Map<String, ?> values) { return new Playback(action, start, end, locked, values, hold, resumed); }
     }
 
     /** Only a public mode carries a body. An empty digest references the server catalog. */
@@ -127,7 +165,9 @@ public final class LookProtocol {
                                  Playback playback) implements Reply {}
     public record MaidState(UUID maid, long revision, Playback playback) implements Reply {}
     public record MaidFormApplied(UUID maid, long revision, FormInput form) implements Reply {}
-    public record MaidEventApplied(UUID maid, long revision, float[] arguments) implements Reply {}
+    public record MaidEventApplied(UUID maid, long revision, float[] arguments, boolean capture) implements Reply {
+        public MaidEventApplied(UUID maid, long revision, float[] arguments) { this(maid, revision, arguments, false); }
+    }
     public record MaidGone(UUID maid, long revision) implements Reply {}
     public record MaidUploadReady(long requestId) implements Reply {}
     public record UploadPermit(long intent, int offset, int window) implements Reply {}
@@ -139,8 +179,15 @@ public final class LookProtocol {
                               String status, List<Row> rows) implements Reply {}
     /** A scoped view of one player's effective appearance, kept outside the world render state. */
     public record Inspection(long requestId, Appearance look, String status) implements Reply {}
+    /** Values replace the previous snapshot. When setAction is false, the prior action and flags remain. */
     public record AppearanceState(UUID player, long revision, String texture, boolean setAction, String action,
-                                  long actionStart, long actionEnd, Map<String, Float> values) implements Reply {}
+                                  long actionStart, long actionEnd, Map<String, ?> values,
+                                  boolean actionHold, boolean actionResumed) implements Reply {
+        public AppearanceState(UUID player, long revision, String texture, boolean setAction, String action,
+                               long actionStart, long actionEnd, Map<String, ?> values) {
+            this(player, revision, texture, setAction, action, actionStart, actionEnd, values, false, false);
+        }
+    }
     public record ModelEvent(UUID owner, long revision, float[] arguments) implements Reply {}
     public record FormAction(UUID owner, long revision, FormInput form) implements Reply {}
 
@@ -178,8 +225,9 @@ public final class LookProtocol {
             case Cosmetics m -> {
                 b.writeByte(7); b.writeVarLong(m.intent); b.writeVarLong(m.revision); text(b, m.texture);
                 b.writeBoolean(m.setAction);
+                checkRequestedAction(m.setAction, m.action, m.actionTicks, m.hold);
                 if (m.setAction) { text(b, m.action); b.writeVarInt(m.actionTicks); }
-                values(b, m.values);
+                values(b, m.values); b.writeBoolean(m.hold); b.writeBoolean(m.configuration);
             }
             case Manager m -> { b.writeByte(8); b.writeVarLong(m.requestId); b.writeVarInt(m.page); }
             case ChangeLimits m -> {
@@ -212,10 +260,12 @@ public final class LookProtocol {
             case MaidAct m -> {
                 b.writeByte(16); b.writeUUID(m.maid); b.writeVarLong(m.revision);
                 b.writeBoolean(m.locked); b.writeBoolean(m.setAction);
+                checkRequestedAction(m.setAction, m.action, m.ticks, m.hold);
                 if (m.setAction) { text(b, m.action); b.writeVarInt(m.ticks); }
+                b.writeBoolean(m.hold);
             }
             case MaidValues m -> {
-                b.writeByte(17); b.writeUUID(m.maid); b.writeVarLong(m.revision); values(b, m.values);
+                b.writeByte(17); b.writeUUID(m.maid); b.writeVarLong(m.revision); values(b, m.values); b.writeBoolean(m.configuration);
             }
             case MaidForm m -> {
                 b.writeByte(18); b.writeUUID(m.maid); b.writeVarLong(m.revision); form(b, m.form);
@@ -250,7 +300,7 @@ public final class LookProtocol {
             case 14 -> new Restore(b.readVarLong(), text(b), b.readBoolean() ? hash(b) : "");
             case 15 -> new MaidSelect(b.readVarLong(), b.readVarInt(), b.readUUID(), b.readEnum(MaidAction.class), text(b), text(b));
             case 16 -> readMaidAct(b);
-            case 17 -> new MaidValues(b.readUUID(), b.readVarLong(), values(b));
+            case 17 -> new MaidValues(b.readUUID(), b.readVarLong(), values(b), b.readBoolean());
             case 18 -> new MaidForm(b.readUUID(), b.readVarLong(), form(b));
             case 19 -> new MaidEvent(b.readUUID(), b.readVarLong(), arguments(b));
             case 20 -> new MaidTexture(b.readVarLong(), b.readUUID(), b.readVarLong(), text(b));
@@ -264,8 +314,12 @@ public final class LookProtocol {
         UUID maid = b.readUUID();
         long revision = b.readVarLong();
         boolean locked = b.readBoolean();
-        return b.readBoolean() ? new MaidAct(maid, revision, true, text(b), b.readVarInt(), locked)
-                : new MaidAct(maid, revision, false, "", 0, locked);
+        boolean setAction = b.readBoolean();
+        String action = setAction ? text(b) : "";
+        int ticks = setAction ? b.readVarInt() : 0;
+        boolean hold = b.readBoolean();
+        checkRequestedAction(setAction, action, ticks, hold);
+        return new MaidAct(maid, revision, setAction, action, ticks, locked, hold);
     }
 
     private static void writeReply(FriendlyByteBuf b, Reply reply) {
@@ -295,8 +349,9 @@ public final class LookProtocol {
             case AppearanceState m -> {
                 b.writeByte(8); b.writeUUID(m.player); b.writeVarLong(m.revision); text(b, m.texture);
                 boolean startsAction = m.setAction && !m.action.isEmpty();
-                b.writeByte(!m.setAction ? 0 : startsAction ? 2 : 1);
-                if (startsAction) writeAction(b, m.action, m.actionStart, m.actionEnd);
+                int flags = startsAction ? 2 | actionFlags(m.actionHold, m.actionResumed) : m.setAction ? 1 : 0;
+                b.writeByte(flags);
+                if (startsAction) writeAction(b, m.action, m.actionStart, m.actionEnd, flags);
                 values(b, m.values);
             }
             case ModelEvent m -> {
@@ -327,7 +382,7 @@ public final class LookProtocol {
                 b.writeByte(16); b.writeUUID(m.maid); b.writeVarLong(m.revision); form(b, m.form);
             }
             case MaidEventApplied m -> {
-                b.writeByte(17); b.writeUUID(m.maid); b.writeVarLong(m.revision); arguments(b, m.arguments);
+                b.writeByte(17); b.writeUUID(m.maid); b.writeVarLong(m.revision); arguments(b, m.arguments); b.writeBoolean(m.capture);
             }
         }
     }
@@ -351,7 +406,7 @@ public final class LookProtocol {
             case 14 -> new MaidUploadReady(b.readVarLong());
             case 15 -> new MaidState(b.readUUID(), b.readVarLong(), readPlayback(b));
             case 16 -> new MaidFormApplied(b.readUUID(), b.readVarLong(), form(b));
-            case 17 -> new MaidEventApplied(b.readUUID(), b.readVarLong(), arguments(b));
+            case 17 -> new MaidEventApplied(b.readUUID(), b.readVarLong(), arguments(b), b.readBoolean());
             default -> throw new IllegalArgumentException("Unknown showcase reply");
         };
         exact(b);
@@ -375,16 +430,20 @@ public final class LookProtocol {
 
     private static void writePlayback(FriendlyByteBuf b, Playback state) {
         boolean active = !state.action.isEmpty();
-        b.writeByte((state.locked ? 1 : 0) | (active ? 2 : 0));
-        if (active) writeAction(b, state.action, state.start, state.end);
+        int flags = active ? 2 | actionFlags(state.hold, state.resumed) : 0;
+        b.writeByte((state.locked ? 1 : 0) | flags);
+        if (active) writeAction(b, state.action, state.start, state.end, flags);
         values(b, state.values);
     }
 
     private static Playback readPlayback(FriendlyByteBuf b) {
         int flags = b.readUnsignedByte();
-        if (flags > 3) throw new IllegalArgumentException("Invalid maid playback flags");
-        Action action = (flags & 2) == 0 ? Action.NONE : readAction(b);
-        return new Playback(action.name, action.start, action.end, (flags & 1) != 0, values(b));
+        if (flags > 15 || (flags & 2) == 0 && actionFlagsSet(flags)) {
+            throw new IllegalArgumentException("Invalid maid playback flags");
+        }
+        Action action = (flags & 2) == 0 ? Action.NONE : readAction(b, flags);
+        return new Playback(action.name, action.start, action.end, (flags & 1) != 0, values(b),
+                (flags & HOLD_FLAG) != 0, (flags & RESUMED_FLAG) != 0);
     }
 
     private static Cosmetics readCosmetics(FriendlyByteBuf b) {
@@ -394,7 +453,10 @@ public final class LookProtocol {
         boolean setAction = b.readBoolean();
         String action = setAction ? text(b) : "";
         int ticks = setAction ? b.readVarInt() : 0;
-        return new Cosmetics(intent, revision, texture, setAction, action, ticks, values(b));
+        Map<String, ?> values = values(b);
+        boolean hold = b.readBoolean();
+        checkRequestedAction(setAction, action, ticks, hold);
+        return new Cosmetics(intent, revision, texture, setAction, action, ticks, values, hold, b.readBoolean());
     }
 
     private static Inspect readInspect(FriendlyByteBuf b) {
@@ -410,12 +472,15 @@ public final class LookProtocol {
 
     private static void writeAppearance(FriendlyByteBuf b, Appearance m) {
         b.writeUUID(m.player); b.writeVarLong(m.revision); b.writeVarLong(m.intent);
-        b.writeByte(m.mode.ordinal() | (m.kind.ordinal() << 2) | (m.action.isEmpty() ? 0 : ACTION_FLAG));
+        boolean active = !m.action.isEmpty();
+        int actionFlags = active ? actionFlags(m.actionHold, m.actionResumed) : 0;
+        b.writeByte(m.mode.ordinal() | (m.kind.ordinal() << 2)
+                | (active ? ACTION_FLAG : 0) | (actionFlags << APPEARANCE_ACTION_SHIFT));
         text(b, m.model); text(b, m.texture);
         if (m.kind == Kind.CUSTOM) {
             hash(b, m.sha256); b.writeVarInt(m.packedBytes); b.writeVarInt(m.unpackedBytes);
         }
-        if (!m.action.isEmpty()) writeAction(b, m.action, m.actionStart, m.actionEnd);
+        if (active) writeAction(b, m.action, m.actionStart, m.actionEnd, actionFlags);
         values(b, m.values);
     }
 
@@ -426,7 +491,9 @@ public final class LookProtocol {
         int flags = b.readUnsignedByte();
         int mode = flags & 3;
         int kind = (flags >>> 2) & 7;
-        if ((flags & 0xc0) != 0 || mode >= MODES.length || kind >= KINDS.length) {
+        boolean active = (flags & ACTION_FLAG) != 0;
+        int actionFlags = flags >>> APPEARANCE_ACTION_SHIFT;
+        if (mode >= MODES.length || kind >= KINDS.length || !active && actionFlagsSet(actionFlags)) {
             throw new IllegalArgumentException("Invalid showcase appearance flags");
         }
         String model = text(b);
@@ -435,40 +502,67 @@ public final class LookProtocol {
         String digest = custom ? hash(b) : "";
         int packed = custom ? b.readVarInt() : 0;
         int unpacked = custom ? b.readVarInt() : 0;
-        Action action = (flags & ACTION_FLAG) != 0 ? readAction(b) : Action.NONE;
+        Action action = active ? readAction(b, actionFlags) : Action.NONE;
         return new Appearance(player, revision, intent, MODES[mode], KINDS[kind], model, texture, digest,
-                packed, unpacked, action.name, action.start, action.end, values(b));
+                packed, unpacked, action.name, action.start, action.end, values(b),
+                (actionFlags & HOLD_FLAG) != 0, (actionFlags & RESUMED_FLAG) != 0);
     }
 
     private static AppearanceState readAppearanceState(FriendlyByteBuf b) {
         UUID player = b.readUUID();
         long revision = b.readVarLong();
         String texture = text(b);
-        int operation = b.readUnsignedByte();
-        if (operation > 2) throw new IllegalArgumentException("Invalid showcase action operation");
-        Action action = operation == 2 ? readAction(b) : Action.NONE;
-        return new AppearanceState(player, revision, texture, operation != 0, action.name, action.start, action.end, values(b));
+        int flags = b.readUnsignedByte();
+        int operation = flags & 3;
+        if (flags > 15 || operation > 2 || operation != 2 && actionFlagsSet(flags)) {
+            throw new IllegalArgumentException("Invalid showcase action operation");
+        }
+        Action action = operation == 2 ? readAction(b, flags) : Action.NONE;
+        return new AppearanceState(player, revision, texture, operation != 0, action.name, action.start, action.end,
+                values(b), (flags & HOLD_FLAG) != 0, (flags & RESUMED_FLAG) != 0);
     }
 
     private record Action(String name, long start, long end) {
         private static final Action NONE = new Action("", 0, 0);
     }
 
-    private static Action readAction(FriendlyByteBuf b) {
+    private static int actionFlags(boolean hold, boolean resumed) {
+        return (hold ? HOLD_FLAG : 0) | (resumed ? RESUMED_FLAG : 0);
+    }
+
+    private static boolean actionFlagsSet(int flags) {
+        return (flags & (HOLD_FLAG | RESUMED_FLAG)) != 0;
+    }
+
+    private static void checkRequestedAction(boolean setAction, String action, int duration, boolean hold) {
+        if (setAction && (duration < 0 || duration > MAX_ACTION_TICKS)
+                || hold && (!setAction || action.isBlank() || duration == 0)) {
+            throw new IllegalArgumentException("Invalid requested showcase action");
+        }
+    }
+
+    private static void checkAction(String name, long start, long duration, int flags) {
+        // A resumed phase may be reanchored before tick zero after a world-clock rollback.
+        long minStart = (flags & RESUMED_FLAG) != 0 ? -MAX_ACTION_TICKS : 0;
+        if (name.isEmpty() || start < minStart || duration < 0 || duration > MAX_ACTION_TICKS
+                || start > Long.MAX_VALUE - duration || duration > 0 && start + duration < 0
+                || (flags & HOLD_FLAG) != 0 && (name.isBlank() || duration == 0)) {
+            throw new IllegalArgumentException("Invalid showcase action");
+        }
+    }
+
+    private static Action readAction(FriendlyByteBuf b, int flags) {
         String name = text(b);
         long start = b.readVarLong();
         int duration = b.readVarInt();
-        if (name.isEmpty() || start < 0 || duration < 0 || duration > MAX_ACTION_TICKS || start > Long.MAX_VALUE - duration) {
-            throw new IllegalArgumentException("Invalid showcase action");
-        }
+        checkAction(name, start, duration, flags);
         return new Action(name, start, duration == 0 ? -1 : start + duration);
     }
 
-    private static void writeAction(FriendlyByteBuf b, String name, long start, long end) {
-        long duration = end == -1 ? 0 : end - start;
-        if (start < 0 || (end != -1 && end <= start) || duration > MAX_ACTION_TICKS) {
-            throw new IllegalArgumentException("Invalid showcase action");
-        }
+    private static void writeAction(FriendlyByteBuf b, String name, long start, long end, int flags) {
+        if (end != -1 && (end < 0 || end <= start)) throw new IllegalArgumentException("Invalid showcase action end");
+        long duration = end == -1 ? 0 : Math.subtractExact(end, start);
+        checkAction(name, start, duration, flags);
         text(b, name);
         b.writeVarLong(start);
         b.writeVarInt((int) duration);
@@ -518,26 +612,76 @@ public final class LookProtocol {
         b.writeVarInt(l.uploadWindow());
         b.writeVarInt(l.pullsPerClient());
         b.writeVarInt(l.pullsGlobal());
+        b.writeBoolean(l.persistActions());
     }
     private static Limits limits(FriendlyByteBuf b) {
-        return new Limits(b.readBoolean(), b.readVarInt(), b.readVarInt(), b.readVarInt(), b.readVarInt(), b.readVarInt());
+        return new Limits(b.readBoolean(), b.readVarInt(), b.readVarInt(), b.readVarInt(), b.readVarInt(), b.readVarInt(), b.readBoolean());
     }
 
-    private static void values(FriendlyByteBuf b, Map<String, Float> values) {
+    public static boolean validValueKey(String key) {
+        if (key == null || key.length() > MAX_VALUE_KEY_LENGTH || !key.startsWith("v.") || key.equals("v.roaming")) {
+            return false;
+        }
+        int prefixLength = key.startsWith(ROAMING_PREFIX) ? ROAMING_PREFIX.length() : 2;
+        if (key.length() == prefixLength) return false;
+        for (int i = prefixLength; i < key.length(); i++) {
+            char c = key.charAt(i);
+            if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static boolean validStateValue(Object value) {
+        if (value instanceof Number number) {
+            double magnitude = number.doubleValue();
+            return Double.isFinite(magnitude) && Math.abs(magnitude) <= MAX_VALUE_MAGNITUDE;
+        }
+        return value instanceof String literal && literal.length() <= MAX_VALUE_TEXT_LENGTH
+                && literal.codePoints().allMatch(codePoint -> switch (Character.getType(codePoint)) {
+                    case Character.CONTROL, Character.FORMAT, Character.SURROGATE,
+                         Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> false;
+                    default -> true;
+                });
+    }
+
+    public static boolean validStateValue(String key, Object value) {
+        return validValueKey(key) && validStateValue(value)
+                && (!key.startsWith(ROAMING_PREFIX) || value instanceof Number);
+    }
+
+    private static void values(FriendlyByteBuf b, Map<String, ?> values) {
         if (values.size() > MAX_VALUES) throw new IllegalArgumentException("Too many showcase values");
         b.writeVarInt(values.size());
-        for (var v : values.entrySet()) { b.writeUtf(v.getKey(), 48); b.writeFloat(v.getValue()); }
+        for (var entry : values.entrySet()) {
+            String key = entry.getKey();
+            Object value = entry.getValue();
+            if (!validStateValue(key, value)) throw new IllegalArgumentException("Invalid showcase value");
+            b.writeUtf(key, MAX_VALUE_KEY_LENGTH);
+            if (value instanceof Number number) {
+                b.writeByte(0);
+                b.writeFloat((float) number.doubleValue());
+            } else {
+                b.writeByte(1);
+                b.writeUtf((String) value, MAX_VALUE_TEXT_LENGTH);
+            }
+        }
     }
 
-    private static Map<String, Float> values(FriendlyByteBuf b) {
+    private static Map<String, ?> values(FriendlyByteBuf b) {
         int count = b.readVarInt();
         if (count < 0 || count > MAX_VALUES) throw new IllegalArgumentException("Too many showcase values");
         if (count == 0) return Map.of();
-        Map<String, Float> result = new LinkedHashMap<>(count);
+        Map<String, Object> result = new LinkedHashMap<>(count);
         for (int i = 0; i < count; i++) {
-            String key = b.readUtf(48);
-            float value = b.readFloat();
-            if (!Float.isFinite(value) || result.putIfAbsent(key, value) != null) {
+            String key = b.readUtf(MAX_VALUE_KEY_LENGTH);
+            Object value = switch (b.readUnsignedByte()) {
+                case 0 -> b.readFloat();
+                case 1 -> b.readUtf(MAX_VALUE_TEXT_LENGTH);
+                default -> throw new IllegalArgumentException("Invalid showcase value tag");
+            };
+            if (!validStateValue(key, value) || result.putIfAbsent(key, value) != null) {
                 throw new IllegalArgumentException("Invalid showcase value");
             }
         }

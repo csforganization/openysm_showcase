@@ -1,12 +1,9 @@
 package org.openysm.showcase.client.entity;
 
-import it.unimi.dsi.fastutil.ints.Int2FloatMap;
-import it.unimi.dsi.fastutil.ints.Int2FloatMaps;
-import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
 import net.minecraft.world.entity.Entity;
 import org.jetbrains.annotations.Nullable;
 import org.openysm.showcase.client.model.ModelAssembly;
-import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
+import org.openysm.showcase.client.animation.molang.ShowcaseStateValues;
 import org.openysm.showcase.molang.runtime.Int2FloatOpenHashMapStruct;
 import org.openysm.showcase.molang.runtime.Struct;
 
@@ -17,10 +14,10 @@ import java.util.UUID;
 public abstract class AttachedGeoEntity<T extends Entity> extends GeoEntity<T> {
     private Binding attachment;
     private Struct attachmentRoaming;
-    private Int2FloatMap attachmentScalars = Int2FloatMaps.EMPTY_MAP;
+    private Map<Integer, Object> pendingValues = Map.of();
     private int lastAttachmentSeen;
 
-    private record Binding(Entity owner, UUID uuid, long revision, ModelAssembly assembly, Map<String, Float> values) {}
+    private record Binding(Entity owner, UUID uuid, long revision, ModelAssembly assembly, Map<String, ?> values) {}
 
     protected AttachedGeoEntity(T entity) {
         super(entity, true);
@@ -40,27 +37,16 @@ public abstract class AttachedGeoEntity<T extends Entity> extends GeoEntity<T> {
                 && revision == bound.revision() && assembly == bound.assembly();
     }
 
-    public final void bindAttachment(Entity owner, long revision, ModelAssembly assembly, Map<String, Float> values) {
+    public final void bindAttachment(Entity owner, long revision, ModelAssembly assembly, Map<String, ?> values) {
         boolean modelChanged = !matchesAttachment(owner, revision, assembly);
         boolean valuesChanged = modelChanged || !values.equals(this.attachment.values());
         if (valuesChanged || !isModelReady()) awaitAsyncResult();
         if (modelChanged) clearModel();
         if (valuesChanged) {
+            var changes = ShowcaseStateValues.changed(modelChanged ? Map.of() : this.attachment.values(), values);
             this.attachment = new Binding(owner, owner.getUUID(), revision, assembly, values);
-            var roaming = new Int2FloatOpenHashMap();
-            var scalars = new Int2FloatOpenHashMap();
-            values.forEach((name, value) -> {
-                if (name.startsWith("v.roaming.") && name.length() > 10) {
-                    int key = StringPool.getName(name.substring(10));
-                    if (key != StringPool.NONE) roaming.put(key, value.floatValue());
-                } else if (name.startsWith("v.") && name.length() > 2 && name.indexOf('.', 2) < 0
-                        && !name.equals("v.roaming")) {
-                    int key = StringPool.getName(name.substring(2));
-                    if (key != StringPool.NONE) scalars.put(key, value.floatValue());
-                }
-            });
-            this.attachmentRoaming = new Int2FloatOpenHashMapStruct(roaming);
-            this.attachmentScalars = scalars;
+            this.attachmentRoaming = new Int2FloatOpenHashMapStruct(ShowcaseStateValues.changed(Map.of(), values).roaming());
+            this.pendingValues = changes.flat();
         }
         if (modelChanged || !isModelReady()) refreshModel();
     }
@@ -70,7 +56,7 @@ public abstract class AttachedGeoEntity<T extends Entity> extends GeoEntity<T> {
         awaitAsyncResult();
         this.attachment = null;
         this.attachmentRoaming = null;
-        this.attachmentScalars = Int2FloatMaps.EMPTY_MAP;
+        this.pendingValues = Map.of();
         clearModel();
         if (isDebugMode() && super.isModelInitialized()) refreshModel();
     }
@@ -99,7 +85,10 @@ public abstract class AttachedGeoEntity<T extends Entity> extends GeoEntity<T> {
     protected final void setAttachmentProperties(@Nullable Struct directoryProperties) {
         if (hasTransientModel()) {
             getEvaluationContext().setRoamingProperties(this.attachmentRoaming);
-            if (!this.attachmentScalars.isEmpty()) getEvaluationContext().applyShowcaseScalars(this.attachmentScalars);
+            if (!this.pendingValues.isEmpty()) {
+                getEvaluationContext().applyShowcaseValues(this.pendingValues);
+                this.pendingValues = Map.of();
+            }
         } else {
             getEvaluationContext().setRoamingProperties(directoryProperties);
         }

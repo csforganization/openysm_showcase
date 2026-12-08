@@ -76,7 +76,7 @@ public final class ShowcaseMaidRenderer {
             float width = animatable.getHeightScale();
             float height = animatable.getWidthScale();
             poses.scale(width, height, width);
-            if (access.floorSitting(maid, state)) {
+            if (access.needsSeatContact(maid, state)) {
                 poses.translate(0.0f, animatable.seatSupport.offset(animated), 0.0f);
             }
             int overlay = LivingEntityRenderer.getOverlayCoords(state, 0.0f);

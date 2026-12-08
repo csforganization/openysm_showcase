@@ -63,7 +63,7 @@ def measure(args, jar, scratch, deps, env):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--custom", type=Path, help="Read-only source models directory")
-    parser.add_argument("--cache", type=Path, help="Read-only cache with its existing server_index and server directory")
+    parser.add_argument("--cache", type=Path, help="Read-only server cache directory with a legacy or sibling keys/server_index")
     parser.add_argument("--baseline", type=Path, default=BASELINE)
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--java", default="java")

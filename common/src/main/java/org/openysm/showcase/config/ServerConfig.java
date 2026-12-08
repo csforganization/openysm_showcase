@@ -44,6 +44,7 @@ public class ServerConfig {
     private static ModConfigSpec.EnumValue<Mode> showcaseDefaultMode;
     private static ModConfigSpec.EnumValue<Mode> showcaseDefaultMaidMode;
     private static ModConfigSpec.BooleanValue showcaseUploads;
+    private static ModConfigSpec.BooleanValue showcasePersistActions;
     private static ModConfigSpec.DoubleValue showcaseUploadMb;
     private static ModConfigSpec.IntValue showcaseUploadsGlobal;
     private static ModConfigSpec.IntValue showcaseUploadWindow;
@@ -60,6 +61,8 @@ public class ServerConfig {
                 .defineEnum("DefaultMaidAppearanceMode", Mode.VANILLA);
         showcaseUploads = builder.comment("Allow players to upload new public model packages")
                 .define("AllowUploads", DEFAULT_LIMITS.uploads());
+        showcasePersistActions = builder.comment("Save and sync model animation state and configuration")
+                .define("PersistAnimationState", DEFAULT_LIMITS.persistActions());
         showcaseUploadMb = builder.comment(UPLOAD_COMMENT).defineInRange(UPLOAD_KEY,
                 (double) DEFAULT_LIMITS.maxUploadBytes() / BYTES_PER_MB, 0.0, MAX_UPLOAD_MB);
         showcaseUploadsGlobal = builder.comment("Maximum simultaneous uploads across the server")
@@ -80,7 +83,7 @@ public class ServerConfig {
         double mb = showcaseUploadMb.get();
         int bytes = mb == 0 ? 0 : Math.max(1, (int) Math.round(mb * BYTES_PER_MB));
         return new LookProtocol.Limits(showcaseUploads.get(), bytes, showcaseUploadsGlobal.get(),
-                showcaseUploadWindow.get(), showcasePullsPerClient.get(), showcasePullsGlobal.get());
+                showcaseUploadWindow.get(), showcasePullsPerClient.get(), showcasePullsGlobal.get(), showcasePersistActions.get());
     }
 
     public static Mode getShowcaseDefaultMode() {
@@ -121,6 +124,7 @@ public class ServerConfig {
         showcaseUploadWindow.set(limits.uploadWindow());
         showcasePullsPerClient.set(limits.pullsPerClient());
         showcasePullsGlobal.set(limits.pullsGlobal());
+        showcasePersistActions.set(limits.persistActions());
     }
 
     /** Run before config loading removes obsolete fields. The source may be a default template. */

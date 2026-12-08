@@ -6,6 +6,7 @@ import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.TamableAnimal;
+import org.jetbrains.annotations.Nullable;
 import org.openysm.showcase.client.animation.IAnimationPredicate;
 import org.openysm.showcase.client.animation.predicate.ArmorPredicate;
 import org.openysm.showcase.client.entity.LivingAnimatable;
@@ -18,6 +19,7 @@ import org.openysm.showcase.geckolib3.core.controller.PredicateBasedController;
 import org.openysm.showcase.geckolib3.core.enums.PlayState;
 import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
 import org.openysm.showcase.geckolib3.core.molang.context.AnimationContext;
+import org.openysm.showcase.geckolib3.core.molang.context.IContext;
 import org.openysm.showcase.geckolib3.model.provider.data.EntityModelData;
 import org.openysm.showcase.publication.client.ShowcaseMaidClient;
 import org.openysm.showcase.publication.client.ShowcaseMaidClient.RenderLook;
@@ -107,19 +109,34 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
         playback.flushRoaming();
     }
 
+    public static @Nullable ShowcaseMaidAnimatable forContext(IContext<?> context) {
+        return context.geoInstance() instanceof ShowcaseMaidAnimatable maid && context.entity() == maid.getEntity()
+                ? maid : null;
+    }
+
     public boolean isHandlingMaidEvent() { return playback.handlingEvent(); }
     public boolean maidBegging() { return begging; }
     public boolean maidSitting() { return sitting; }
     public boolean maidFishing() { return fishing; }
     public boolean maidHasBackpack() { return backpack; }
     public String maidTaskId() { return taskId; }
+    public boolean maidMoving() { return gait.moving(); }
+    public boolean maidRunning() { return gait.fast(); }
+    public boolean maidHasGroundGait() { return sitting || gait.hasGroundGait(entity); }
+    public float maidHorizontalSpeed() { return gait.speed(); }
 
     public boolean playingMaidAction() {
-        return !ShowcaseMaidClient.playback(entity).action().isEmpty();
+        var state = ShowcaseMaidClient.playback(entity);
+        long clock = entity.level().getLevelData().getGameTime();
+        return state.playing(clock) || state.held(clock);
     }
 
     public void executeMaidEvent(float[] arguments) {
-        playback.runEvent(arguments);
+        executeMaidEvent(arguments, true);
+    }
+
+    public void executeMaidEvent(float[] arguments, boolean capture) {
+        playback.runEvent(arguments, capture);
     }
 
     @Override
@@ -215,7 +232,6 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
         if (entity.isSleeping()) return play(event, "sleep", "sit", "idle");
         if (carriedByPlayer) return play(event, "carryon:princess", "sit", "idle");
         if (event.getModelData().isSitting) return play(event, "sit", "idle");
-        if (begging) return play(event, "beg", "idle");
         if (entity.isSwimming()) return play(event, "swim", "walk", "idle");
         if (entity.isFallFlying()) return play(event, "elytra_fly", "fly", "idle");
         if (event.isMoving()) {
@@ -225,6 +241,8 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
                 event.getController().setPlaybackRate(gait.playbackRate(run));
                 return IAnimationPredicate.predicate(event, clip);
             }
+        } else if (begging) {
+            return play(event, "beg", "idle");
         }
         return play(event, "idle");
     }

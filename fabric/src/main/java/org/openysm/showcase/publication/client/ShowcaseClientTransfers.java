@@ -5,7 +5,7 @@ import org.openysm.showcase.resource.pojo.RawYsmModel;
 import org.openysm.showcase.publication.EncryptedLookCache;
 import org.openysm.showcase.publication.LookPackage;
 import org.openysm.showcase.publication.LookProtocol.*;
-import org.openysm.showcase.model.ServerModelManager;
+import org.openysm.showcase.model.ModelStoragePaths;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -134,9 +134,8 @@ final class ShowcaseClientTransfers {
 
     private EncryptedLookCache cache() throws IOException {
         if (encryptedCache != null) return encryptedCache;
-        Path config = ServerModelManager.FOLDER;
-        encryptedCache = new EncryptedLookCache(ServerModelManager.CACHE.resolve("showcase-client"),
-                config.resolve("showcase-cache.key"), 512L * 1024 * 1024, 256, Duration.ofDays(14));
+        encryptedCache = new EncryptedLookCache(ModelStoragePaths.SHOWCASE_CLIENT,
+                ModelStoragePaths.SHOWCASE_CACHE_KEY, 512L * 1024 * 1024, 256, Duration.ofDays(14));
         return encryptedCache;
     }
 
@@ -476,16 +475,21 @@ final class ShowcaseClientTransfers {
 
     private boolean evictFarther(Connection connection, Map<String, Wanted> wanted, Wanted next) {
         String victim = null;
-        double farthest = next.distance();
+        Wanted victimDemand = null;
         for (var entry : assemblies.entrySet()) {
             if (entry.getValue().idleSince >= 0) {
                 victim = entry.getKey();
                 break;
             }
             Wanted item = wanted.get(entry.getKey());
-            if (item != null && item.distance() > farthest) {
+            if (item == null) continue;
+            // Warm offscreen maid bodies yield first. Within each class, prefer nearer demand.
+            boolean offscreen = item.maid() && !item.canStart();
+            if (!offscreen && item.distance() <= next.distance()) continue;
+            boolean victimOffscreen = victimDemand != null && victimDemand.maid() && !victimDemand.canStart();
+            if (victimDemand == null || (offscreen == victimOffscreen ? item.distance() > victimDemand.distance() : offscreen)) {
                 victim = entry.getKey();
-                farthest = item.distance();
+                victimDemand = item;
             }
         }
         if (victim == null) return false;
@@ -525,6 +529,8 @@ final class ShowcaseClientTransfers {
 
     private ModelAssembly probe(PullTransfer pull) throws IOException {
         if (pull.cancelled) return null;
+        if (encryptedCache == null && (!Files.isDirectory(ModelStoragePaths.SHOWCASE_CLIENT)
+                || !Files.isRegularFile(ModelStoragePaths.SHOWCASE_CACHE_KEY, java.nio.file.LinkOption.NOFOLLOW_LINKS))) return null;
         EncryptedLookCache cache = cache();
         try {
             return load(pull, cache);

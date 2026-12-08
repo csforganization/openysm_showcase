@@ -620,6 +620,8 @@
   "gui.openysm_showcase.showcase.admin.online": "Online",
   "gui.openysm_showcase.showcase.admin.offline": "Offline",
   "gui.openysm_showcase.showcase.limits.uploads": "Allow uploads",
+  "gui.openysm_showcase.showcase.limits.persist_actions": "Save animation",
+  "gui.openysm_showcase.showcase.limits.persist_actions_hint": "Save and restore model animation state and sync model configuration.",
   "gui.openysm_showcase.showcase.limits.uploads_global": "Uploads",
   "gui.openysm_showcase.showcase.limits.uploads_global_hint": "Simultaneous uploads across the server (1–%s).",
   "gui.openysm_showcase.showcase.limits.upload_window": "Upload window",

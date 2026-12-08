@@ -2,7 +2,7 @@ package org.openysm.showcase.client;
 
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.model.BundledModels;
-import org.openysm.showcase.model.ServerModelManager;
+import org.openysm.showcase.model.ModelStoragePaths;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import net.fabricmc.api.EnvType;
@@ -15,7 +15,7 @@ import java.nio.file.Path;
 @Environment(EnvType.CLIENT)
 public final class ClientOnlySelection {
 
-    private static final Path FILE = ServerModelManager.FOLDER.resolve("client_selection.json");
+    private static final Path FILE = ModelStoragePaths.CLIENT_SELECTION;
     private static final Gson GSON = new Gson();
 
     private static volatile String modelId;

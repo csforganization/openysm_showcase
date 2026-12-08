@@ -255,6 +255,10 @@ public class AnimationProcessor<TEntity extends Entity> {
         }
     }
 
+    public void applyShowcaseValues(java.util.Map<Integer, Object> values) {
+        values.forEach(this.animationStorage::setScoped);
+    }
+
     public void applyShowcaseScalars(Int2FloatMap values) {
         for (var entry : Int2FloatMaps.fastIterable(values)) {
             this.animationStorage.setScoped(entry.getIntKey(), entry.getFloatValue());

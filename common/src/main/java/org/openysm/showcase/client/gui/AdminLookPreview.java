@@ -25,7 +25,7 @@ import static org.openysm.showcase.client.gui.ShowcaseModeScreen.text;
 final class AdminLookPreview extends AbstractWidget {
     private PlayerPreviewEntity avatar;
     private ModelAssembly assembly;
-    private Map<String, Float> appliedValues = Map.of();
+    private Map<String, ?> appliedValues = Map.of();
     private Component feedback = text("admin.preview_select");
     private boolean dragging;
     private float yaw;
@@ -55,7 +55,7 @@ final class AdminLookPreview extends AbstractWidget {
     }
 
     void showAvatar(PlayerSkin skin, String model, String texture, ModelAssembly nextAssembly,
-                    Map<String, Float> values, Component note) {
+                    Map<String, ?> values, Component note) {
         var level = Minecraft.getInstance().level;
         if (level == null) {
             showMessage(text("admin.preview_unavailable"));

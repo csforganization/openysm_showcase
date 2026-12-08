@@ -3,12 +3,16 @@ package org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
 import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
 import org.openysm.showcase.client.animation.molang.MolangEventDispatcher;
+import org.openysm.showcase.client.animation.molang.ShowcaseStateValues;
+import org.openysm.showcase.client.model.ModelAssembly;
+import net.minecraft.client.Minecraft;
 import org.openysm.showcase.client.animation.molang.struct.RoamingStruct;
 import org.openysm.showcase.geckolib3.core.enums.PlayState;
 import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
-import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.molang.runtime.ExpressionEvaluator;
+import org.openysm.showcase.publication.LookProtocol;
 import org.openysm.showcase.publication.LookProtocol.Playback;
+import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.publication.client.ShowcaseMaidClient;
 
 import java.util.LinkedHashMap;
@@ -17,11 +21,12 @@ import java.util.Map;
 /** Binds the selected action and model variables to this maid's existing animation processor. */
 final class MaidAnimationPlayback {
     private final ShowcaseMaidAnimatable maid;
-    private final Int2FloatOpenHashMap scalars = new Int2FloatOpenHashMap();
+    private final Map<Integer, Object> pendingValues = new LinkedHashMap<>();
     private RoamingStruct roaming;
     private Playback state = Playback.EMPTY;
     private String appliedAction = "";
     private long appliedStart;
+    private boolean appliedHold;
     private long nextFlush;
     private boolean handlingEvent;
 
@@ -33,31 +38,27 @@ final class MaidAnimationPlayback {
         state = Playback.EMPTY;
         appliedAction = "";
         appliedStart = 0;
+        appliedHold = false;
         nextFlush = 0;
-        scalars.clear();
+        pendingValues.clear();
         roaming = new RoamingStruct(maid.getModelAssembly().getModelData().getHashId(), new Int2FloatOpenHashMap());
     }
 
     void bind(Playback next) {
         if (!state.values().equals(next.values())) {
-            Int2FloatOpenHashMap restoredRoaming = new Int2FloatOpenHashMap();
-            next.values().forEach((name, value) -> {
-                if (name.startsWith("v.roaming.")) {
-                    int key = StringPool.getName(name.substring(10));
-                    if (key != StringPool.NONE) restoredRoaming.put(key, value.floatValue());
-                } else if (name.startsWith("v.") && name.indexOf('.', 2) < 0 && !name.equals("v.roaming")) {
-                    int key = StringPool.getName(name.substring(2));
-                    if (key != StringPool.NONE) scalars.put(key, value.floatValue());
-                }
-            });
-            roaming.restoreValues(restoredRoaming);
+            var changes = ShowcaseStateValues.changed(state.values(), next.values());
+            roaming.restoreValues(changes.roaming());
+            pendingValues.putAll(changes.flat());
         }
         state = next;
     }
 
     void setup() {
         maid.getEvaluationContext().setRoamingProperties(roaming);
-        maid.getEvaluationContext().applyShowcaseScalars(scalars);
+        if (!pendingValues.isEmpty()) {
+            maid.getEvaluationContext().applyShowcaseValues(pendingValues);
+            pendingValues.clear();
+        }
     }
 
     void flushRoaming() {
@@ -66,57 +67,74 @@ final class MaidAnimationPlayback {
         var changes = roaming.consumePendingBoneData().changedVariables();
         if (!ShowcaseMaidClient.canEditCosmetics(maid)) return;
         nextFlush = now + 4;
-        Map<String, Float> values = new LinkedHashMap<>();
+        var values = new LinkedHashMap<String, Object>();
         changes.forEach((name, value) -> {
-            String key = StringPool.getString(name);
-            if (values.size() < org.openysm.showcase.publication.LookProtocol.MAX_VALUES
-                    && key != null && !key.isEmpty() && key.length() <= RoamingStruct.MAX_VAR_NAME_LENGTH
-                    && Float.isFinite(value) && Math.abs(value) <= 1_000_000) {
-                values.put("v.roaming." + key, value);
+            String field = StringPool.getString(name);
+            String key = "v.roaming." + field;
+            if (field != null && values.size() < LookProtocol.MAX_VALUES && LookProtocol.validStateValue(key, value)) {
+                values.put(key, value);
             }
         });
-        if (!values.isEmpty()) ShowcaseMaidClient.sendValues(maid, values);
+        if (!values.isEmpty()) ShowcaseMaidClient.sendValues(maid, values, false);
     }
 
     PlayState animate(AnimationEvent<ShowcaseMaidAnimatable> event, ExpressionEvaluator<?> evaluator) {
         String action = state.action();
         long clock = clock();
-        if (action.isEmpty() || state.end() > 0 && clock >= state.end() || maid.getAnimation(action) == null) {
+        if (action.isEmpty() || maid.getAnimation(action) == null) {
             appliedAction = "";
             return PlayState.STOP;
         }
         var controller = event.getController();
-        if (!action.equals(appliedAction) || state.start() != appliedStart) {
+        if (!action.equals(appliedAction) || state.start() != appliedStart || state.hold() != appliedHold) {
+            if (!ShowcaseStateValues.canStartSelected(state, clock)) return PlayState.STOP;
             appliedAction = action;
             appliedStart = state.start();
+            appliedHold = state.hold();
+            var look = ShowcaseMaidClient.peekLook(maid.getEntity());
+            controller.captureSelectedTimeline(ShowcaseMaidClient.canEditCosmetics(maid) && look != null
+                    ? changed -> publish(look, changed) : null);
             controller.stopTransition();
             controller.setAnimation(action);
-            controller.seekPendingAnimation(Math.max(0, clock - appliedStart));
+            long seek = ShowcaseStateValues.selectedSeek(state, clock);
+            if (seek >= 0) controller.seekPendingAnimation(seek, state.held(clock));
         } else {
             controller.setAnimation(action);
         }
         return PlayState.CONTINUE;
     }
 
-    void runEvent(float[] arguments) {
+    void runEvent(float[] arguments) { runEvent(arguments, true); }
+
+    void runEvent(float[] arguments, boolean capture) {
         var values = maid.getAnimationExpressions(MolangEventDispatcher.SYNC);
         var assembly = maid.getModelAssembly();
         var look = ShowcaseMaidClient.peekLook(maid.getEntity());
         if (handlingEvent || values == null || assembly == null || look == null || look.assembly() != assembly) return;
         var call = MolangEventDispatcher.createExpression(values, FloatArrayList.wrap(arguments));
         maid.executeExpression(evaluator -> {
-            var current = ShowcaseMaidClient.peekLook(maid.getEntity());
-            if (handlingEvent || current == null || current.revision() != look.revision()
-                    || current.assembly() != assembly || !current.model().equals(look.model())
-                    || !(maid.getEntity() instanceof MaidRenderAttachment attached)
-                    || attached.openysm_showcase$getAnimatable() != maid) return null;
+            if (handlingEvent || !matches(look, assembly)) return null;
             handlingEvent = true;
             try {
-                return call.evalSafe(evaluator);
+                return ShowcaseStateValues.evaluate(evaluator, () -> call.evalSafe(evaluator),
+                        capture && ShowcaseMaidClient.canEditCosmetics(maid) ? changed -> publish(look, changed) : null);
             } finally {
                 handlingEvent = false;
             }
         }, true, false, null);
+    }
+
+    private void publish(ShowcaseMaidClient.RenderLook look, Map<String, Object> writes) {
+        Minecraft.getInstance().execute(() -> {
+            if (matches(look, look.assembly())) ShowcaseMaidClient.sendValues(maid, writes, false);
+        });
+    }
+
+    private boolean matches(ShowcaseMaidClient.RenderLook look, ModelAssembly assembly) {
+        var current = ShowcaseMaidClient.peekLook(maid.getEntity());
+        return current != null && current.revision() == look.revision() && current.assembly() == assembly
+                && current.model().equals(look.model()) && maid.getModelAssembly() == assembly
+                && maid.getEntity() instanceof MaidRenderAttachment attached && attached.openysm_showcase$getAnimatable() == maid;
     }
 
     boolean handlingEvent() { return handlingEvent; }

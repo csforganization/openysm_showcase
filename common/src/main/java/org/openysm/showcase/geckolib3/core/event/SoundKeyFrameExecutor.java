@@ -33,6 +33,10 @@ public class SoundKeyFrameExecutor {
         }
     }
 
+    public void skipThrough(float tick) {
+        while (!reachEnd() && this.soundKeyFrames.get(this.nextIndex).getStartTick() <= tick) this.nextIndex++;
+    }
+
     public void reset() {
         this.nextIndex = 0;
         this.audioPlayerManager.stopAll();

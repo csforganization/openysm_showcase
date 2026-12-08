@@ -1,6 +1,7 @@
 package org.openysm.showcase.client.animation.predicate;
 
 import org.openysm.showcase.client.animation.IAnimationPredicate;
+import org.openysm.showcase.client.animation.molang.ShowcaseStateValues;
 import org.openysm.showcase.client.entity.CustomPlayerEntity;
 import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
 import org.openysm.showcase.geckolib3.core.enums.PlayState;
@@ -18,11 +19,19 @@ public class PlayerBaseAnimationPredicate implements IAnimationPredicate<CustomP
             return PlayState.STOP;
         }
         if (playerEntity.isModelSwitching()) {
+            var controller = event.getController();
             if (playerEntity.isDisabledState()) {
                 playerEntity.enableModel();
-                event.getController().stopTransition();
-                event.getController().setAnimation(playerEntity.getSelectedModelId());
-                event.getController().seekPendingAnimation(playerEntity.takeInitialActionTicks());
+                playerEntity.setSelectedController(controller);
+                controller.stopTransition();
+                controller.captureSelectedTimeline(playerEntity.selectedTimelineSink());
+                controller.setAnimation(playerEntity.getSelectedModelId());
+                var incoming = playerEntity.takeIncomingAction();
+                if (incoming != null) {
+                    long clock = playerEntity.getEntity().level().getLevelData().getGameTime();
+                    long seek = ShowcaseStateValues.selectedSeek(incoming, clock);
+                    if (seek >= 0) controller.seekPendingAnimation(seek, incoming.held(clock));
+                }
                 return PlayState.CONTINUE;
             }
             return IAnimationPredicate.predicate(event, playerEntity.getSelectedModelId());

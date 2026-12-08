@@ -6,6 +6,10 @@ import org.openysm.showcase.client.ClientModelCatalog;
 import org.openysm.showcase.client.ClientModelManager;
 import org.openysm.showcase.client.ClientOnlySelection;
 import org.openysm.showcase.client.entity.GeoEntity;
+import org.openysm.showcase.client.entity.CustomPlayerEntity;
+import org.openysm.showcase.client.animation.molang.ShowcaseStateValues;
+import org.openysm.showcase.publication.LookProtocol.Playback;
+import java.util.function.Consumer;
 import org.openysm.showcase.client.gui.custom.AbstractConfig;
 import org.openysm.showcase.client.gui.custom.configs.CheckboxConfig;
 import org.openysm.showcase.client.gui.custom.configs.RadioConfig;
@@ -14,8 +18,6 @@ import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.client.model.ModelAssemblyFactory;
 import org.openysm.showcase.geckolib3.core.AnimatableEntity;
 import org.openysm.showcase.geckolib3.core.builder.ILoopType;
-import org.openysm.showcase.geckolib3.core.molang.context.IContext;
-import org.openysm.showcase.geckolib3.core.molang.storage.VariableStorage;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.geckolib3.core.molang.value.IValue;
 import org.openysm.showcase.geckolib3.resource.GeckoLibCache;
@@ -35,14 +37,14 @@ import java.io.IOException;
 import java.util.Map;
 import java.util.UUID;
 import java.util.WeakHashMap;
-import java.util.LinkedHashMap;
-import java.util.regex.Pattern;
 
 /** Binds validated showcase assemblies without inserting them into the user model catalog. */
 @Environment(EnvType.CLIENT)
 public final class ShowcaseModels {
     private static final Map<PlayerCapability, LookProtocol.Appearance> APPLIED = new WeakHashMap<>();
-    private static final Pattern SCALAR_NAME = Pattern.compile("[a-z_][a-z0-9_]{0,31}");
+    private static final Map<PlayerCapability, StateBinding> BOUND_STATE = new WeakHashMap<>();
+
+    private record StateBinding(ModelAssembly assembly, long generation, long revision, Playback playback) {}
 
     private ShowcaseModels() {}
 
@@ -88,7 +90,6 @@ public final class ShowcaseModels {
             if (!cap.hasTransientModel() || cap.getModelAssembly() != assembly || !id.equals(cap.getModelId())) {
                 cap.awaitAsyncResult();
                 cap.initTransientWithTexture(id, assembly, look.texture());
-                cap.setShowcaseValues(look.values());
             } else if (!look.texture().isEmpty() && !look.texture().equals(cap.currentTextureName)) {
                 cap.setCurrentTexture(look.texture());
             }
@@ -96,14 +97,62 @@ public final class ShowcaseModels {
         });
     }
 
-    static void restoreOwnValues(LookProtocol.Appearance look) {
+    public static void applyOwnState(LookProtocol.Appearance look) {
         var player = Minecraft.getInstance().player;
-        if (player != null) PlayerCapability.get(player).ifPresent(cap -> cap.setShowcaseValues(look.values()));
+        if (player == null || !player.getUUID().equals(look.player()) || !isOwnReady(look)) return;
+        PlayerCapability.get(player).ifPresent(cap -> applyState(cap, look.revision(), playback(look)));
+    }
+
+    private static boolean isOwnReady(LookProtocol.Appearance look) {
+        var player = Minecraft.getInstance().player;
+        if (player == null) return false;
+        var cap = PlayerCapability.get(player).orElse(null);
+        if (cap == null || !cap.isModelReady()) return false;
+        if (look.kind() == LookProtocol.Kind.DIRECTORY) return !cap.hasTransientModel() && look.model().equals(cap.getModelId());
+        if (look.kind() != LookProtocol.Kind.CUSTOM) return false;
+        String source = ShowcaseClient.localPublicationSource(look);
+        return source != null ? !cap.hasTransientModel() && source.equals(cap.getModelId())
+                : cap.hasTransientModel() && ("showcase:" + look.sha256()).equals(cap.getModelId());
+    }
+
+    public static void applyOwnPrivateState(Playback state) {
+        var player = Minecraft.getInstance().player;
+        if (player != null) PlayerCapability.get(player).ifPresent(cap -> applyState(cap, -1, state));
+    }
+
+    private static Playback playback(LookProtocol.Appearance look) {
+        return new Playback(look.action(), look.actionStart(), look.actionEnd(), false, look.values(),
+                look.actionHold(), look.actionResumed());
+    }
+
+    private static void applyState(PlayerCapability cap, long revision, Playback state) {
+        if (!cap.isModelReady()) return;
+        var assembly = cap.getModelAssembly();
+        StateBinding previous = BOUND_STATE.get(cap);
+        boolean sameBinding = previous != null && previous.assembly() == assembly && previous.generation() == cap.showcaseGeneration() && previous.revision() == revision;
+        if (sameBinding && previous.playback().equals(state)) return;
+        cap.awaitAsyncResult();
+        if (!cap.isModelReady() || cap.getModelAssembly() != assembly) return;
+        BOUND_STATE.put(cap, new StateBinding(assembly, cap.showcaseGeneration(), revision, state));
+        if (!sameBinding || !previous.playback().values().equals(state.values())) cap.setShowcaseValues(state.values());
+        if (sameBinding && previous.playback().start() == state.start()
+                && previous.playback().action().equals(state.action()) && previous.playback().hold() == state.hold()) return;
+        long clock = cap.getEntity().level().getLevelData().getGameTime();
+        if (ShowcaseStateValues.canStartSelected(state, clock)) {
+            cap.requestShowcaseAction(state, playerWrites(cap, assembly, revision, false));
+        } else {
+            cap.clearModelSwitch();
+        }
     }
 
     static void clearOwnRuntime(Player player) {
         if (player == null) return;
         PlayerCapability.get(player).ifPresent(cap -> {
+            if (BOUND_STATE.remove(cap) != null) {
+                cap.awaitAsyncResult();
+                cap.setShowcaseValues(Map.of());
+                cap.clearModelSwitch();
+            }
             if (cap.hasTransientModel()) {
                 cap.awaitAsyncResult();
                 cap.resetModel();
@@ -121,6 +170,7 @@ public final class ShowcaseModels {
         if (player == null || player == Minecraft.getInstance().player) return;
         PlayerCapabilityClientStore.existing(player).ifPresent(cap -> {
             APPLIED.remove(cap);
+            BOUND_STATE.remove(cap);
             cap.awaitAsyncResult();
             cap.setShowcaseValues(Map.of());
             if (cap.hasTransientModel()) cap.resetModel();
@@ -149,14 +199,12 @@ public final class ShowcaseModels {
         if (!ready && look.kind() == LookProtocol.Kind.CUSTOM) ClientModelManager.requestDirectoryModel(model);
         PlayerCapability cap = PlayerCapability.get(player).orElse(null);
         if (cap == null) return false;
-        long clock = player.level().getLevelData().getGameTime();
         LookProtocol.Appearance previous = APPLIED.get(cap);
         boolean modelChanged = assembly != null
                 ? cap.getModelAssembly() != assembly || !cap.hasTransientModel()
                 : !model.equals(cap.getModelId()) || cap.hasTransientModel() || !cap.isModelInitialized();
-        boolean actionExpired = ready && look.actionEnd() > 0 && clock >= look.actionEnd() && cap.isModelSwitching();
         // The world renderer may have already started an animation of the previous model or state.
-        if (modelChanged || (ready ? look != previous : previous != null) || actionExpired) cap.awaitAsyncResult();
+        if (modelChanged || (ready ? look != previous : previous != null)) cap.awaitAsyncResult();
         if (modelChanged) {
             cap.clearModelSwitch();
             if (assembly != null) cap.initTransientWithTexture("showcase:" + look.sha256(), assembly, texture);
@@ -165,30 +213,30 @@ public final class ShowcaseModels {
             cap.setCurrentTexture(texture);
         }
         cap.setForceDisabled(false);
-        if (ready && (modelChanged || look != previous)) {
-            cap.setShowcaseValues(look.values());
-            boolean actionChanged = modelChanged || previous == null || look.actionStart() != previous.actionStart()
-                    || !look.action().equals(previous.action());
-            if (actionChanged) applyAction(cap, look.action(), Math.max(0, clock - look.actionStart()), look.actionEnd(), clock);
+        boolean actualReady = ready && cap.isModelReady() && (assembly == null
+                ? !cap.hasTransientModel() && model.equals(cap.getModelId()) : cap.getModelAssembly() == assembly);
+        if (actualReady) {
+            applyState(cap, look.revision(), playback(look));
             APPLIED.put(cap, look);
-        } else if (!ready && previous != null) {
+        } else if (previous != null) {
             cap.setShowcaseValues(Map.of());
+            cap.clearModelSwitch();
+            BOUND_STATE.remove(cap);
             APPLIED.remove(cap);
         }
-        if (actionExpired) cap.clearModelSwitch();
         return true;
     }
 
     static void applyModelEvent(Player player, LookProtocol.Appearance look, float[] arguments) {
         PlayerCapability.get(player).ifPresent(cap -> {
             if (player == Minecraft.getInstance().player) {
-                if (!cap.isModelReady()) return;
+                if (!isOwnReady(look)) return;
             } else {
                 var applied = APPLIED.get(cap);
                 if (applied == null || applied.revision() != look.revision()) return;
                 if (look.kind() == LookProtocol.Kind.CUSTOM && !cap.hasTransientModel()) return;
             }
-            cap.executeAnimationExpression(FloatArrayList.wrap(arguments));
+            executePlayerEvent(cap, FloatArrayList.wrap(arguments), look);
         });
     }
 
@@ -252,12 +300,50 @@ public final class ShowcaseModels {
 
     public static void applyLocalAction(String action, long elapsedTicks) {
         var player = Minecraft.getInstance().player;
-        if (player != null) PlayerCapability.get(player).ifPresent(cap -> applyAction(cap, action, elapsedTicks, -1, 0));
+        if (player == null) return;
+        PlayerCapability.get(player).ifPresent(cap -> {
+            cap.awaitAsyncResult();
+            if (action.isEmpty()) {
+                cap.clearModelSwitch();
+            } else {
+                long clock = player.level().getLevelData().getGameTime();
+                Playback state = new Playback(action, clock - elapsedTicks, -1, false, Map.of(), false, elapsedTicks > 0);
+                cap.requestShowcaseAction(state, playerWrites(cap, cap.getModelAssembly(), -1, false));
+            }
+        });
     }
 
-    private static void applyAction(PlayerCapability cap, String action, long elapsedTicks, long end, long clock) {
-        if (action.isEmpty() || (end > 0 && clock >= end) || cap.getModelAssembly() == null) cap.clearModelSwitch();
-        else cap.requestModelSwitch(action, elapsedTicks);
+    public static void executePlayerEvent(CustomPlayerEntity entity, FloatArrayList arguments) {
+        executePlayerEvent(entity, arguments, null);
+    }
+
+    private static void executePlayerEvent(CustomPlayerEntity entity, FloatArrayList arguments, LookProtocol.Appearance look) {
+        IValue expression = entity.selectedSyncExpression(arguments);
+        ModelAssembly assembly = entity.getModelAssembly();
+        if (expression == null || assembly == null) return;
+        Consumer<Map<String, Object>> publish = playerWrites(entity, assembly, look == null ? -1 : look.revision(), false);
+        entity.executeExpression(evaluator -> {
+            if (entity.getModelAssembly() != assembly || (look != null && !isCurrentEvent(entity, look))) return null;
+            return ShowcaseStateValues.evaluate(evaluator, () -> expression.evalSafe(evaluator), publish);
+        }, true, false, null);
+    }
+
+    private static boolean isCurrentEvent(CustomPlayerEntity entity, LookProtocol.Appearance look) {
+        var current = ShowcaseClient.appearance(look.player());
+        return current != null && current.revision() == look.revision();
+    }
+
+    private static Consumer<Map<String, Object>> playerWrites(CustomPlayerEntity entity, ModelAssembly assembly,
+                                                               long revision, boolean configuration) {
+        if (!(entity instanceof PlayerCapability) || entity.getEntity() != Minecraft.getInstance().player) return null;
+        return writes -> Minecraft.getInstance().execute(() -> {
+            if (entity.getEntity() != Minecraft.getInstance().player || entity.getModelAssembly() != assembly) return;
+            var current = ShowcaseClient.appearance(entity.getEntity().getUUID());
+            if (revision >= 0 ? current != null && current.revision() == revision && isOwnReady(current)
+                    : ShowcaseClient.isLocalOverride() && ShowcaseClient.mode() != LookProtocol.Mode.PUBLIC) {
+                ShowcaseClient.sendValues(writes, configuration);
+            }
+        });
     }
 
     /** A downloaded model keeps the same execution limits when an editor opens its controls. */
@@ -273,69 +359,55 @@ public final class ShowcaseModels {
         }
     }
 
-    /** Own model controls keep their immediate execution and scalar snapshots. */
+    /** Evaluates the chosen form once on the editor and relays its live effects when enabled. */
     public static boolean applyConfiguration(AnimatableEntity<?> model, IValue value, String buttonId, int formIndex,
                                              AbstractConfig expectedForm, float input) {
+        boolean enabled = ShowcaseClient.animationStateEnabled();
         var client = Minecraft.getInstance();
         if (model instanceof ShowcaseMaidAnimatable maid) {
             var assembly = maid.getModelAssembly();
-            if (!ShowcaseMaidClient.canEditCosmetics(maid) || findForm(assembly, buttonId, formIndex) != expectedForm) return true;
+            var look = ShowcaseMaidClient.peekLook(maid.getEntity());
+            if (look == null || look.assembly() != assembly || !ShowcaseMaidClient.canEditCosmetics(maid)
+                    || findForm(assembly, buttonId, formIndex) != expectedForm) return true;
             String source = formSource(expectedForm, input);
             if (source == null) return true;
-            if (ShowcaseMaidClient.shouldSendCosmetics(maid) && !GeckoLibCache.isRoamingVariableAssignment(source)) {
+            if (enabled && ShowcaseMaidClient.shouldSendCosmetics(maid) && !GeckoLibCache.isRoamingVariableAssignment(source)) {
                 try {
                     ShowcaseMaidClient.sendForm(maid, new LookProtocol.FormInput(buttonId, formIndex, input));
                 } catch (IllegalArgumentException ignored) {
                     return true;
                 }
             }
-            IValue apply = publishScalarWrites(value, changed -> {
-                if (maid.getModelAssembly() == assembly) ShowcaseMaidClient.sendValues(maid, changed);
-            });
-            maid.executeExpression(evaluator -> maid.getModelAssembly() == assembly && ShowcaseMaidClient.canEditCosmetics(maid)
-                    ? apply.evalSafe(evaluator) : null, true, false, null);
+            Consumer<Map<String, Object>> publish = enabled ? changed -> client.execute(() -> {
+                if (matchesMaidLook(maid, look)) ShowcaseMaidClient.sendValues(maid, changed, true);
+            }) : null;
+            maid.executeExpression(evaluator -> matchesMaidLook(maid, look) && ShowcaseMaidClient.canEditCosmetics(maid)
+                    ? ShowcaseStateValues.evaluate(evaluator, () -> value.evalSafe(evaluator), publish) : null, true, false, null);
             return true;
         }
-        if (model.getEntity() != client.player || !ShowcaseClient.isLocalOverride()) return false;
-        var assembly = model instanceof GeoEntity<?> entity ? entity.getModelAssembly() : null;
-        IValue command = value;
-        if (ShowcaseClient.mode() == LookProtocol.Mode.PUBLIC) {
-            if (findForm(assembly, buttonId, formIndex) == expectedForm) {
-                String source = formSource(expectedForm, input);
-                if (source != null && !GeckoLibCache.isRoamingVariableAssignment(source)) {
-                    LookProtocol.FormInput action;
-                    try {
-                        action = new LookProtocol.FormInput(buttonId, formIndex, input);
-                    } catch (IllegalArgumentException ignored) {
-                        action = null;
-                    }
-                    if (action != null) ShowcaseClient.sendFormAction(action);
-                }
+        if (!(model instanceof CustomPlayerEntity player) || model.getEntity() != client.player || !ShowcaseClient.isLocalOverride()) return false;
+        var assembly = player.getModelAssembly();
+        var look = ShowcaseClient.mode() == LookProtocol.Mode.PUBLIC ? ShowcaseClient.appearance(client.player.getUUID()) : null;
+        String source = findForm(assembly, buttonId, formIndex) == expectedForm ? formSource(expectedForm, input) : null;
+        if (enabled && look != null && source != null && !GeckoLibCache.isRoamingVariableAssignment(source)) {
+            try {
+                ShowcaseClient.sendFormAction(new LookProtocol.FormInput(buttonId, formIndex, input));
+            } catch (IllegalArgumentException ignored) {
+                // The editor still evaluates the local form.
             }
-            command = publishScalarWrites(value, changed -> {
-                if (client.player == model.getEntity() && model instanceof GeoEntity<?> entity
-                        && entity.getModelAssembly() == assembly) ShowcaseClient.sendValues(changed);
-            });
         }
-        model.executeExpression(command, true, false, null);
+        Consumer<Map<String, Object>> publish = enabled && source != null
+                ? playerWrites(player, assembly, look == null ? -1 : look.revision(), true) : null;
+        model.executeExpression(evaluator -> player.getModelAssembly() == assembly
+                && (look == null || isCurrentEvent(player, look))
+                ? ShowcaseStateValues.evaluate(evaluator, () -> value.evalSafe(evaluator), publish) : null, true, false, null);
         return true;
     }
 
-    private static IValue publishScalarWrites(IValue value, java.util.function.Consumer<Map<String, Float>> publish) {
-        return evaluator -> {
-            if (!(evaluator.entity() instanceof IContext<?> context)
-                    || !(context.scopedStorage() instanceof VariableStorage storage)) return value.evalSafe(evaluator);
-            var changed = new LinkedHashMap<String, Float>();
-            Object result = storage.captureScalarWrites(() -> value.evalSafe(evaluator), (name, number) -> {
-                String field = StringPool.getString(name);
-                if (field == null || !SCALAR_NAME.matcher(field).matches() || "roaming".equals(field)
-                        || !Float.isFinite(number) || Math.abs(number) > 1_000_000) return;
-                String key = "v." + field;
-                if (changed.size() < LookProtocol.MAX_VALUES || changed.containsKey(key)) changed.put(key, number);
-            });
-            if (!changed.isEmpty()) Minecraft.getInstance().execute(() -> publish.accept(changed));
-            return result;
-        };
+    private static boolean matchesMaidLook(ShowcaseMaidAnimatable maid, ShowcaseMaidClient.RenderLook look) {
+        var current = ShowcaseMaidClient.peekLook(maid.getEntity());
+        return current != null && current.revision() == look.revision() && current.model().equals(look.model())
+                && current.assembly() == look.assembly() && maid.getModelAssembly() == look.assembly();
     }
 
     /** Returns false for the existing server-catalog action path. */
@@ -347,15 +419,14 @@ public final class ShowcaseModels {
         var cap = PlayerCapability.get(player).orElse(null);
         if (cap == null) return true;
         if (action.isEmpty()) {
-            cap.clearModelSwitch();
-            ShowcaseClient.sendAction("", 0);
-        } else if (cap.getModelAssembly() != null) {
+            if (!ShowcaseClient.sendAction("", 0, false)) applyLocalAction("", 0);
+        } else if (cap.isModelReady()) {
             var animation = cap.getAnimation(action);
             if (animation != null) {
-                cap.requestModelSwitch(action);
-                int ticks = animation.loop == ILoopType.EDefaultLoopTypes.PLAY_ONCE && Float.isFinite(animation.animationLength)
+                boolean hold = animation.loop == ILoopType.EDefaultLoopTypes.HOLD_ON_LAST_FRAME;
+                int ticks = (hold || animation.loop == ILoopType.EDefaultLoopTypes.PLAY_ONCE) && Float.isFinite(animation.animationLength)
                         ? Math.max(1, Math.min(LookProtocol.MAX_ACTION_TICKS, (int) Math.ceil(animation.animationLength))) : 0;
-                ShowcaseClient.sendAction(action, ticks);
+                if (!ShowcaseClient.sendAction(action, ticks, hold && ticks > 0)) applyLocalAction(action, 0);
             }
         }
         return true;

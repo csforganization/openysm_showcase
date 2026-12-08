@@ -8,104 +8,104 @@ import org.openysm.showcase.publication.LookProtocol.MaidAct;
 import org.openysm.showcase.publication.LookProtocol.MaidState;
 import org.openysm.showcase.publication.LookProtocol.Playback;
 
-import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
-import static org.openysm.showcase.publication.LookProtocol.MAX_VALUES;
-
-/** Ephemeral playback and revision for one live binding of a saved public maid. */
+/** Playback and revision for one live binding of a saved public maid. */
 final class MaidPlayback {
-    private static final double MAX_VALUE_MAGNITUDE = 1_000_000;
     // Compare against the starting position so small steps accumulate while stationary jitter is ignored.
     private static final double MOVE_DISTANCE_SQUARED = 0.1 * 0.1;
 
     final long revision;
+    final @Nullable ShowcaseMotionStore.Scope scope;
     private final UUID id;
     @Nullable TamableAnimal maid;
     private @Nullable ServerLevel level;
-    private Playback current = Playback.EMPTY;
+    private Playback current;
+    boolean checkpointAction;
     private @Nullable Vec3 anchor;
 
-    MaidPlayback(TamableAnimal maid, long revision) {
+    MaidPlayback(TamableAnimal maid, long revision, @Nullable ShowcaseMotionStore.Scope scope, ShowcaseMotionStore store) {
         this.id = maid.getUUID();
         this.maid = maid;
         this.level = (ServerLevel) maid.level();
         this.revision = revision;
+        this.scope = scope;
+        current = store.restore(scope, clock(), true);
+        checkpointAction = !current.action().isEmpty();
+        resetAnchor();
     }
 
     boolean matches(TamableAnimal candidate) {
         return maid == candidate && level == candidate.level();
     }
 
+    boolean matches(TamableAnimal candidate, @Nullable ShowcaseMotionStore.Scope candidateScope) {
+        return matches(candidate) && Objects.equals(scope, candidateScope);
+    }
+
     boolean stillLoaded() {
         return maid != null && level == maid.level() && level.getEntity(id) == maid;
     }
 
-    boolean unbind() {
+    void unbind() {
         maid = null;
         level = null;
         anchor = null;
-        return set(Playback.EMPTY);
+        current = Playback.EMPTY;
+        checkpointAction = false;
     }
 
     boolean act(MaidAct request) {
-        Playback before = snapshot();
         boolean locked = request.locked();
         if (!request.setAction()) {
-            if (before.locked() != locked) anchor = locked || before.action().isEmpty() ? null : maid.position();
-            return set(new Playback(before.action(), before.start(), before.end(), locked, before.values()));
+            if (current.locked() == locked) return false;
+            current = new Playback(current.action(), current.start(), current.end(), locked, current.values(),
+                    current.hold(), current.resumed());
+            resetAnchor();
+            return true;
         }
         String action = request.action();
-        if (action.isEmpty()) return set(noAction(locked, before.values()));
-        long start = clock();
-        long end = request.ticks() == 0 ? -1 : start + request.ticks();
-        anchor = locked ? null : maid.position();
-        // A restart in the same tick may have the same fields but is still an accepted start.
-        set(new Playback(action, start, end, locked, before.values()));
+        if (action.isEmpty() && current.action().isEmpty() && locked == current.locked()) return false;
+        long start = action.isEmpty() ? 0 : clock();
+        long end = action.isEmpty() ? 0 : request.ticks() == 0 ? -1 : start + request.ticks();
+        current = new Playback(action, start, end, locked, current.values(), request.hold(), false);
+        resetAnchor();
         return true;
     }
 
-    boolean values(Map<String, Float> delta) {
-        if (delta.isEmpty() || delta.size() > MAX_VALUES) return false;
-        Playback before = snapshot();
-        Map<String, Float> merged = new HashMap<>(before.values());
-        for (var entry : delta.entrySet()) {
-            String key = entry.getKey();
-            float value = entry.getValue();
-            if (!ShowcaseServer.safeKey(key) || !Float.isFinite(value) || Math.abs(value) > MAX_VALUE_MAGNITUDE) return false;
-            merged.put(key, value);
-        }
-        if (merged.size() > MAX_VALUES) return false;
-        return set(new Playback(before.action(), before.start(), before.end(), before.locked(), Map.copyOf(merged)));
+    boolean values(Map<String, ?> delta) {
+        if (delta.isEmpty()) return false;
+        Map<String, ?> merged = ShowcaseMotionStore.merge(current.values(), delta);
+        if (merged == null) return false;
+        current = current.withValues(merged);
+        return true;
     }
 
     boolean tick() {
-        if (current.action().isEmpty()) return false;
-        if (expired() || anchor != null && maid.position().distanceToSqr(anchor) >= MOVE_DISTANCE_SQUARED) {
-            return set(noAction(current.locked(), current.values()));
+        if (anchor == null || !current.playing(clock())) {
+            anchor = null;
+            return false;
         }
-        return false;
-    }
-
-    Playback snapshot() {
-        return expired() ? noAction(current.locked(), current.values()) : current;
-    }
-
-    MaidState reply() { return new MaidState(id, revision, current); }
-
-    private boolean expired() { return current.end() > 0 && clock() >= current.end(); }
-
-    private long clock() { return level.getLevelData().getGameTime(); }
-
-    private boolean set(Playback next) {
-        if (next.action().isEmpty()) anchor = null;
-        if (current.equals(next)) return false;
-        current = next;
+        if (maid.position().distanceToSqr(anchor) < MOVE_DISTANCE_SQUARED) return false;
+        current = current.withoutAction();
+        anchor = null;
         return true;
     }
 
-    private static Playback noAction(boolean locked, Map<String, Float> values) {
-        return new Playback("", 0, 0, locked, values);
+    private void resetAnchor() {
+        anchor = !current.locked() && current.playing(clock()) ? maid.position() : null;
     }
+
+    Playback snapshot() {
+        if (!current.playing(clock()) && !current.held(clock())) return current.withoutAction();
+        return new Playback(current.action(), current.start(), current.end(), current.locked(), current.values(), current.hold(), true);
+    }
+
+    Playback current() { return current; }
+
+    MaidState reply() { return new MaidState(id, revision, current); }
+
+    long clock() { return level.getLevelData().getGameTime(); }
 }

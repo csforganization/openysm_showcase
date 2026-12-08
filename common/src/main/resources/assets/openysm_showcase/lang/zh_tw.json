@@ -425,6 +425,8 @@
   "gui.openysm_showcase.showcase.admin.online": "上線",
   "gui.openysm_showcase.showcase.admin.offline": "離線",
   "gui.openysm_showcase.showcase.limits.uploads": "允許上傳",
+  "gui.openysm_showcase.showcase.limits.persist_actions": "儲存動畫狀態",
+  "gui.openysm_showcase.showcase.limits.persist_actions_hint": "儲存並恢復模型動畫狀態，同時同步模型設定。",
   "gui.openysm_showcase.showcase.limits.uploads_global": "上傳並行",
   "gui.openysm_showcase.showcase.limits.uploads_global_hint": "全服同時上傳數（1–%s）。",
   "gui.openysm_showcase.showcase.limits.upload_window": "上傳視窗",

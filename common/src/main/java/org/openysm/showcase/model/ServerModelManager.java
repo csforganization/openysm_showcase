@@ -38,7 +38,6 @@ import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelOutboundBuffer;
 import it.unimi.dsi.fastutil.floats.FloatReferencePair;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
@@ -78,7 +77,7 @@ public final class ServerModelManager {
     /**
      * 配置相关文件夹
      */
-    public static final Path FOLDER = FabricLoader.getInstance().getConfigDir().resolve(OpenYsmShowcase.MOD_ID);
+    public static final Path FOLDER = ModelStoragePaths.ROOT;
 
     /**
      * 自定义模型所放置的文件夹
@@ -91,12 +90,8 @@ public final class ServerModelManager {
     /**
      * 生成缓存文件的文件夹
      */
-    public static final Path CACHE = FOLDER.resolve("cache");
-    public static final Path CACHE_SERVER_INDEX_FILE = CACHE.resolve("server_index");
-    public static final Path CACHE_SERVER_CATALOG_FILE = CACHE.resolve("server_catalog.json");
-    public static final Path CACHE_SERVER = CACHE.resolve("server");
-    public static final Path CACHE_CLIENT = CACHE.resolve("client");
-    public static final Path CACHE_LOCAL_MODELS = CACHE.resolve("local-picker");
+    public static final Path CACHE_SERVER = ModelStoragePaths.SERVER;
+    public static final Path CACHE_CLIENT = ModelStoragePaths.CLIENT;
 
     /**
      * 模型名称 -> 模型额外信息缓存
@@ -117,7 +112,7 @@ public final class ServerModelManager {
     private static volatile MinecraftServer currentServer;
     private static final Map<String, ServerPackData> packs = new ConcurrentHashMap<>();
     private static final SecureRandom theRandom = new SecureRandom();
-    public static byte[] serverKey;
+    public static volatile byte[] serverKey;
     private static volatile boolean initialized = false;
     private static volatile String loadedSourceState;
     private static final Gson GSON = new Gson();
@@ -176,6 +171,10 @@ public final class ServerModelManager {
         final CatalogFile previous;
         final Map<String, CachedModelMetadata> next = new ConcurrentHashMap<>();
 
+        boolean complete() {
+            return !incompleteTraversal && failures.get() == 0;
+        }
+
         ModelScan(Path cacheDir, byte[] key, Map<String, ServerPackData> packs, Path catalog, boolean recheckContent) {
             this.cacheDir = cacheDir;
             this.key = key;
@@ -226,21 +225,12 @@ public final class ServerModelManager {
         String sha256;
     }
 
-    public static void reloadPacks() throws IOException {
-        initialized = false;
-        loadedSourceState = null;
-        CACHE_NAME_INFO.clear();
-        AUTH_MODELS.clear();
-
+    public static void bootstrapSources() throws IOException {
         createFolder(FOLDER);
         createFolder(BUILT);
         createFolder(CUSTOM);
         createFolder(AUTH);
         createFolder(EXPORT);
-
-        createFolder(CACHE);
-        createFolder(CACHE_SERVER);
-        createFolder(CACHE_CLIENT);
 
         if (Files.notExists(BUILT.resolve("notice.txt"), LinkOption.NOFOLLOW_LINKS)) {
             Files.writeString(BUILT.resolve("notice.txt"),
@@ -317,43 +307,38 @@ public final class ServerModelManager {
         }
         builtinBlacklist = readBuiltinBlacklist(blacklistFile);
         extractBuiltinModels();
+    }
 
-        Path serverIndex = CACHE_SERVER_INDEX_FILE;
-        byte[] serverKeyBytes;
-
-        if (Files.exists(serverIndex)) {
-            try {
-                String jsonStr = Files.readString(serverIndex, StandardCharsets.UTF_8);
-                JsonObject jsonElement = JsonParser.parseString(jsonStr).getAsJsonObject();
-
-                if (jsonElement.get("server_key") != null && jsonElement.get("server_key").getAsJsonPrimitive().isString()) {
-                    serverKeyBytes = Base64.getDecoder().decode(jsonElement.get("server_key").getAsString());
-                    if (serverKeyBytes.length != 56) {
-                        throw new IllegalStateException("ServerKey length must be 56 bytes, but got " + serverKeyBytes.length);
-                    }
-                } else {
-                    serverKeyBytes = new byte[56];
-                    new SecureRandom().nextBytes(serverKeyBytes);
-                    jsonElement.addProperty("server_key", Base64.getEncoder().encodeToString(serverKeyBytes));
-                    Files.writeString(serverIndex, jsonElement.toString(), StandardCharsets.UTF_8);
-                }
-            } catch (Exception e) {
-                serverKeyBytes = new byte[56];
-                new SecureRandom().nextBytes(serverKeyBytes);
-                JsonObject jsonElement = new JsonObject();
-                jsonElement.addProperty("server_key", Base64.getEncoder().encodeToString(serverKeyBytes));
-                Files.writeString(serverIndex, jsonElement.toString(), StandardCharsets.UTF_8);
-            }
-        } else {
-            serverKeyBytes = new byte[56];
-            new SecureRandom().nextBytes(serverKeyBytes);
-            JsonObject jsonElement = new JsonObject();
-            jsonElement.addProperty("server_key", Base64.getEncoder().encodeToString(serverKeyBytes));
-            Files.writeString(serverIndex, jsonElement.toString(), StandardCharsets.UTF_8);
+    /** The real server, including the integrated memory host, owns the served model domain. */
+    public static synchronized void startHosting() throws IOException {
+        ModelStoragePaths.migrateServer();
+        byte[] key = loadServerKey();
+        if (!Arrays.equals(serverKey, key)) loadedSourceState = null;
+        serverKey = key;
+        if (!canReuseLoadedModels() && !scanServedModels(null, true)) {
+            throw new IOException("Could not load the served model catalog");
         }
+    }
 
-        serverKey = serverKeyBytes;
-        nativeLoadModels(null);
+    private static byte[] loadServerKey() throws IOException {
+        Path serverIndex = ModelStoragePaths.SERVER_INDEX;
+        if (Files.notExists(serverIndex, LinkOption.NOFOLLOW_LINKS)) {
+            byte[] key = new byte[56];
+            theRandom.nextBytes(key);
+            JsonObject index = new JsonObject();
+            index.addProperty("server_key", Base64.getEncoder().encodeToString(key));
+            Files.createDirectories(serverIndex.getParent());
+            Files.writeString(serverIndex, index.toString(), StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
+            return key;
+        }
+        try (var reader = new java.io.InputStreamReader(Files.newInputStream(serverIndex, LinkOption.NOFOLLOW_LINKS), StandardCharsets.UTF_8)) {
+            JsonObject index = JsonParser.parseReader(reader).getAsJsonObject();
+            byte[] key = Base64.getDecoder().decode(index.get("server_key").getAsString());
+            if (key.length == 56) return key;
+            throw new IllegalArgumentException("Expected a 56-byte server key");
+        } catch (RuntimeException failure) {
+            throw new IOException("Invalid server key in " + serverIndex, failure);
+        }
     }
 
     private static @Nullable Path bundledAssets() {
@@ -523,11 +508,12 @@ public final class ServerModelManager {
         }
     }
 
-    public static boolean nativeLoadModels(Object callback) {
+    private static synchronized boolean scanServedModels(@Nullable Consumer<ModelLoadResult> callback, boolean startup) {
+        if (serverKey == null) return false;
         long begin = System.currentTimeMillis();
         ForkJoinPool pool = createLoadPool();
         try {
-            var scan = new ModelScan(CACHE_SERVER, serverKey, packs, CACHE_SERVER_CATALOG_FILE, false);
+            var scan = new ModelScan(CACHE_SERVER, serverKey, packs, ModelStoragePaths.SERVER_CATALOG, false);
             packs.clear();
             pool.submit(() -> {
                 scanBundledModels(scan, false);
@@ -536,24 +522,22 @@ public final class ServerModelManager {
                 scanSource(AUTH, scan, true);
             }).get();
 
-            loadedSourceState = computeModelSourceState();
+            loadedSourceState = null;
+            if (scan.complete()) {
+                try {
+                    String sourceState = computeModelSourceState();
+                    writeCatalog(ModelStoragePaths.SERVER_CATALOG, scan.catalog());
+                    loadedSourceState = sourceState;
+                    // No running server has advertised these files yet. An in-session reload must
+                    // preserve files held by the preceding catalog or an in-flight body request.
+                    if (startup) pruneServedCache(scan);
+                } catch (IOException e) {
+                    OpenYsmShowcase.LOGGER.warn("Failed to finalize server model catalog", e);
+                }
+            }
 
             Map<String, ServerModelData> orderedModels = new LinkedHashMap<>();
             scan.models.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> orderedModels.put(entry.getKey(), entry.getValue()));
-
-            try {
-                writeCatalog(CACHE_SERVER_CATALOG_FILE, scan.catalog());
-            } catch (IOException e) {
-                OpenYsmShowcase.LOGGER.warn("Failed to write server model catalog", e);
-            }
-
-            try (Stream<Path> stream = Files.list(CACHE_SERVER)) {
-                stream.forEach(file -> {
-                    if (!scan.validCacheFiles.contains(file.getFileName().toString())) {
-                        try { Files.deleteIfExists(file); } catch (Exception ignored) {}
-                    }
-                });
-            } catch (Exception ignored) {}
 
             OpenYsmShowcase.LOGGER.info("[YSM] Loaded {} models in {}ms", orderedModels.size(), System.currentTimeMillis() - begin);
             ModelLoadResult result = new ModelLoadResult(true, null, orderedModels, scan.authIds.toArray(new String[0]));
@@ -569,12 +553,26 @@ public final class ServerModelManager {
         }
     }
 
+    private static void pruneServedCache(ModelScan scan) throws IOException {
+        if (!Files.isDirectory(CACHE_SERVER, LinkOption.NOFOLLOW_LINKS)) return;
+        for (CachedModelMetadata previous : scan.previous.models.values()) {
+            if (previous == null || previous.properties == null || previous.properties.sha256 == null) continue;
+            long[] hashes = YsmCrypt.calculateModelHashes(previous.properties.sha256, scan.key);
+            String name = String.format("%016x%016x", hashes[0], hashes[1]);
+            Path file = CACHE_SERVER.resolve(name);
+            if (!scan.validCacheFiles.contains(name) && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                    && Files.size(file) == previous.cacheSize && Files.getLastModifiedTime(file).toMillis() == previous.cacheModified) {
+                Files.deleteIfExists(file);
+            }
+        }
+    }
+
     public record LocalModelScan(Map<String, ServerModelData> models, Map<String, ServerPackData> packs, int failures) {}
 
     /** Scan the local domain without touching the server catalog, cache, or connections. */
     public static LocalModelScan scanLocalModels(byte[] key, boolean recheckContent) throws IOException {
-        Path catalogFile = CACHE_LOCAL_MODELS.resolve("catalog.json");
-        var scan = new ModelScan(CACHE_LOCAL_MODELS, key, new ConcurrentHashMap<>(), catalogFile, recheckContent);
+        Path catalogFile = ModelStoragePaths.LOCAL_PICKER.resolve("catalog.json");
+        var scan = new ModelScan(ModelStoragePaths.LOCAL_PICKER, key, new ConcurrentHashMap<>(), catalogFile, recheckContent);
         try (var pool = createLoadPool()) {
             pool.submit(() -> {
                 scanBundledModels(scan, true);
@@ -584,7 +582,7 @@ public final class ServerModelManager {
             }).join();
         }
         if (scan.incompleteTraversal) throw new IOException("Could not enumerate the local model directories");
-        writeCatalog(catalogFile, scan.catalog());
+        if (scan.complete()) writeCatalog(catalogFile, scan.catalog());
         return new LocalModelScan(Map.copyOf(scan.models), Map.copyOf(scan.packs), scan.failures.get());
     }
 
@@ -989,8 +987,8 @@ public final class ServerModelManager {
             long[] hashes = YsmCrypt.calculateModelHashes(cached.properties.sha256, scan.key);
             String cacheFileName = String.format("%016x%016x", hashes[0], hashes[1]);
             Path cacheFile = scan.cacheDir.resolve(cacheFileName);
-            if ((scan.recheckContent && Files.isSymbolicLink(cacheFile))
-                    || !Files.isRegularFile(cacheFile) || Files.size(cacheFile) != cached.cacheSize || Files.getLastModifiedTime(cacheFile).toMillis() != cached.cacheModified) return null;
+            if (!Files.isRegularFile(cacheFile, LinkOption.NOFOLLOW_LINKS)
+                    || Files.size(cacheFile) != cached.cacheSize || Files.getLastModifiedTime(cacheFile).toMillis() != cached.cacheModified) return null;
 
             RawYsmModel raw = new RawYsmModel();
             raw.metadata = cached.metadata != null ? cached.metadata : new RawYsmModel.RawMetadata();
@@ -1004,7 +1002,8 @@ public final class ServerModelManager {
             Object[] projectiles = cached.projectiles != null ? cached.projectiles : new String[0][];
             Object[] vehicles = cached.vehicles != null ? cached.vehicles : new String[0][];
             scan.validCacheFiles.add(cacheFileName);
-            return new ServerModelData(modelId, animations, projectiles, vehicles, info, cached.customSkinModel, isAuth);
+            return new ServerModelData(modelId, animations, projectiles, vehicles, info, cached.customSkinModel, isAuth,
+                    current.fingerprint);
         } catch (Exception e) {
             OpenYsmShowcase.LOGGER.warn("Failed to restore cached model metadata: " + modelId, e);
             return null;
@@ -1020,7 +1019,7 @@ public final class ServerModelManager {
 
     private static void registerParsedModel(String key, String modelId, @Nullable RawYsmModel raw, SourceSnapshot source, ModelScan scan, boolean isAuth) {
         if (raw == null) return;
-        ServerModelData data = processAndCacheModel(modelId, raw, scan, isAuth);
+        ServerModelData data = processAndCacheModel(modelId, raw, source.fingerprint, scan, isAuth);
         if (data == null) {
             scan.failures.incrementAndGet();
             return;
@@ -1031,6 +1030,7 @@ public final class ServerModelManager {
             CachedModelMetadata metadata = createCachedMetadata(modelId, raw, source, scan, isAuth);
             scan.next.put(key, metadata);
         } catch (IOException e) {
+            scan.failures.incrementAndGet();
             OpenYsmShowcase.LOGGER.warn("Failed to cache model metadata: " + modelId, e);
         }
     }
@@ -1184,7 +1184,8 @@ public final class ServerModelManager {
         return new int[]{width, height};
     }
 
-    private static ServerModelData processAndCacheModel(String modelId, RawYsmModel model, ModelScan scan, boolean isAuth) {
+    private static ServerModelData processAndCacheModel(String modelId, RawYsmModel model, String sourceFingerprint,
+                                                        ModelScan scan, boolean isAuth) {
         String sha256 = model.properties.sha256;
         if (sha256 == null || sha256.isEmpty()) return null;
 
@@ -1196,8 +1197,8 @@ public final class ServerModelManager {
                 Files.createDirectories(scan.cacheDir);
             }
             boolean needsUpdate = true;
-            if (scan.recheckContent && Files.isSymbolicLink(cacheFile)) throw new IOException("Local model cache entry is a symbolic link");
-            if (Files.exists(cacheFile)) {
+            if (Files.isSymbolicLink(cacheFile)) throw new IOException("Model cache entry is a symbolic link");
+            if (Files.isRegularFile(cacheFile, LinkOption.NOFOLLOW_LINKS)) {
                 byte[] existingData = Files.readAllBytes(cacheFile);
                 if (YsmCrypt.verifyServerCache(existingData, hashes[0], hashes[1])) {
                     needsUpdate = false;
@@ -1215,18 +1216,14 @@ public final class ServerModelManager {
                         encryptedCache = YsmCrypt.encryptServerCache(serialized.toArray(), scan.key, hashes[0], hashes[1]);
                     }
                 }
-                if (scan.recheckContent) {
-                    Files.write(cacheFile, encryptedCache, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
-                            StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
-                } else {
-                    Files.write(cacheFile, encryptedCache);
-                }
+                Files.write(cacheFile, encryptedCache, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
+                        StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
             }
             scan.validCacheFiles.add(cacheFileName);
 
             boolean isCustomSkinModel = BundledModels.usesPlayerSkin(modelId);
 
-            return mapToDataClass(modelId, model, isAuth, isCustomSkinModel);
+            return mapToDataClass(modelId, model, sourceFingerprint, isAuth, isCustomSkinModel);
         } catch (Exception e) {
             OpenYsmShowcase.LOGGER.error("Failed to process and cache model: " + modelId, e);
             return null;
@@ -1234,7 +1231,8 @@ public final class ServerModelManager {
     }
 
 
-    private static ServerModelData mapToDataClass(String modelId, RawYsmModel raw, boolean isAuth, boolean isCustomSkinModel) {
+    private static ServerModelData mapToDataClass(String modelId, RawYsmModel raw, String sourceFingerprint,
+                                                  boolean isAuth, boolean isCustomSkinModel) {
         ServerModelInfo serverModelInfo = YSMClientMapper.buildModelInfo(raw);
         // Animations
         Map<String, String[]> animMap = new HashMap<>();
@@ -1247,7 +1245,8 @@ public final class ServerModelManager {
         // Sub Entities
         Object[] projectiles = raw.projectiles.stream().map(v -> v.matchIds != null ? v.matchIds : new String[0]).toArray();
         Object[] vehicles = raw.vehicles.stream().map(v -> v.matchIds != null ? v.matchIds : new String[0]).toArray();
-        return new ServerModelData(modelId, animInfo, projectiles, vehicles, serverModelInfo, isCustomSkinModel, isAuth);
+        return new ServerModelData(modelId, animInfo, projectiles, vehicles, serverModelInfo, isCustomSkinModel, isAuth,
+                sourceFingerprint);
     }
 
     public static void nativeSyncModels(UUID[] uuids, String[] playerNames, String[] modelIds, Object callback) {
@@ -1568,6 +1567,11 @@ public final class ServerModelManager {
         return CACHE_NAME_INFO.containsKey(builtin) ? builtin : id;
     }
 
+    public static @Nullable String getShowcaseDirectoryFingerprint(String resolvedModelId) {
+        ServerModelData model = CACHE_NAME_INFO.get(resolvedModelId);
+        return model == null ? null : model.getSourceFingerprint();
+    }
+
     public static Map<String, ServerModelData> getServerModelInfo() {
         return CACHE_NAME_INFO;
     }
@@ -1658,7 +1662,7 @@ public final class ServerModelManager {
                 nativeSyncModels(players.stream().filter(NetworkHandler::isPlayerConnected).map((player) -> player.getUUID()).toArray(i -> new UUID[i]), players.stream().filter(NetworkHandler::isPlayerConnected).map(serverPlayer -> serverPlayer.getGameProfile().name()).toArray(i2 -> new String[i2]), collectPlayerModelIds(players), consumer2);
             });
         };
-        return nativeLoadModels(action);
+        return scanServedModels(action, false);
     }
 
     private static String[] collectPlayerModelIds(Collection<ServerPlayer> collection) {

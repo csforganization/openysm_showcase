@@ -36,7 +36,7 @@ public class AnimationLockEvent {
         LocalPlayer localPlayer;
         if (OpenYsmShowcase.isAvailable() && !animationLocked && (localPlayer = client.player) != null && isPlayerMoving(localPlayer)) {
             PlayerCapability.get(localPlayer).ifPresent(cap -> {
-                if (cap.isModelSwitching()) {
+                if (cap.isModelSwitching() && !cap.selectedHoldComplete()) {
                     if (ShowcaseModels.playSelectedAction("")) return;
                     cap.clearModelSwitch();
                     if (NetworkHandler.isClientConnected()) {

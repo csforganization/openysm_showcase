@@ -20,43 +20,53 @@ final class MaidGait {
     private double lastZ;
     private float speed;
     private boolean fast;
+    private boolean nonTickingReplica;
 
     void sample(TamableAnimal maid, LivingEntityRenderState state, int tick, boolean seated) {
         if (seated) {
             lastTick = Integer.MIN_VALUE;
             speed = 0.0f;
             fast = false;
+            nonTickingReplica = false;
             return;
         }
+        nonTickingReplica = maid.level() instanceof ClientLevel level && !level.isTickingEntity(maid);
         if (lastTick == tick) return;
 
         int elapsed = lastTick == Integer.MIN_VALUE ? 0 : tick - lastTick;
         double x = maid.getX();
         double z = maid.getZ();
-        float measured = elapsed > 0 && elapsed <= MAX_SAMPLE_TICKS
-                ? (float) (Math.hypot(x - lastX, z - lastZ) / elapsed) : 0.0f;
+        boolean continuous = elapsed > 0 && elapsed <= MAX_SAMPLE_TICKS;
+        float measured = continuous ? (float) (Math.hypot(x - lastX, z - lastZ) / elapsed) : 0.0f;
         lastTick = tick;
         lastX = x;
         lastZ = z;
-        if (measured > MAX_CONTINUOUS_SPEED) {
+        if (!Float.isFinite(measured) || measured > MAX_CONTINUOUS_SPEED) {
             speed = 0.0f;
             fast = false;
             return;
         }
 
-        if (measured < MIN_MOVEMENT && maid.isInterpolating()
-                && maid.level() instanceof ClientLevel level && !level.isTickingEntity(maid)) {
-            // Tsumugi estimates a stalled replica's speed from the interpolation target.
-            // It multiplies by four, as vanilla does, and its synthetic phase wraps every 100 ticks.
-            measured = state.walkAnimationSpeed / 4.0f;
+        if (measured < MIN_MOVEMENT && nonTickingReplica && maid.isInterpolating()
+                && Float.isFinite(state.walkAnimationSpeed)) {
+            // Tsumugi estimates a stalled replica's stride from the interpolation target in vanilla stride units.
+            measured = Math.max(0.0f, state.walkAnimationSpeed / 4.0f);
         }
-        speed = elapsed > 0 && elapsed <= MAX_SAMPLE_TICKS
-                ? Mth.lerp(Math.min(1.0f, 0.45f * elapsed), speed, measured) : measured;
+        speed = continuous ? Mth.lerp(Math.min(1.0f, 0.45f * elapsed), speed, measured) : measured;
         fast = speed >= (fast ? RUN_STOP : RUN_START);
     }
 
     boolean moving() {
         return speed >= MIN_MOVEMENT;
+    }
+
+    boolean hasGroundGait(TamableAnimal maid) {
+        // A non-ticking replica can lack onGround even while moving across the floor.
+        return maid.onGround() || nonTickingReplica && moving() && !maid.isInWater();
+    }
+
+    float speed() {
+        return speed;
     }
 
     boolean fast() {

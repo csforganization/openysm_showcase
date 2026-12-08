@@ -213,7 +213,7 @@ public final class PlayerCapability extends CustomPlayerEntity {
                         var values = new LinkedHashMap<String, Float>();
                         for (var entry : Int2FloatMaps.fastIterable(syncBatch.changedVariables())) {
                             String name = StringPool.getString(entry.getIntKey());
-                            if (!name.isEmpty() && name.length() <= 32 && Float.isFinite(entry.getFloatValue())) {
+                            if (name != null && LookProtocol.validStateValue("v.roaming." + name, entry.getFloatValue())) {
                                 values.put("v.roaming." + name, entry.getFloatValue());
                                 if (values.size() == LookProtocol.MAX_VALUES) break;
                             }

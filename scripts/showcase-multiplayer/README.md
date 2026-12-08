@@ -1,6 +1,6 @@
 # OpenYSM Showcase Fabric 26.2 multiplayer fixture
 
-Run from the repository root on Linux with JDK 25, Python 3.11+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.24+mc26.2.jar`. `--minimum-fabric` selects Loader 0.19.3, API 0.154.0+26.2, and GameTest 4.0.21+4a7fa0819e from the populated cache.
+Run from the repository root on Linux with JDK 25, Python 3.11+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.25+mc26.2.jar`. `--minimum-fabric` selects Loader 0.19.3, API 0.154.0+26.2, and GameTest 4.0.21+4a7fa0819e from the populated cache.
 
 ```sh
 # Verify dedicated Fabric GameTest, three real TCP clients, and fixture controls.
@@ -13,7 +13,7 @@ python3 -B scripts/showcase-multiplayer/run.py --appearance-handshake late-polic
 python3 -B scripts/showcase-multiplayer/run.py --appearance-handshake older-server \
   --server-mod dist/openysm-showcase-fabric-1.2.0-dev.16+mc26.2.jar
 
-# Verify native maid controls, direct cards and texture-only edits, distant publication, gait, and Shift+Z playback.
+# Verify native maid controls, runtime state, and persistence with a late third client.
 python3 -B scripts/showcase-multiplayer/run.py --native \
   --maid-mod /absolute/path/touhoulittlemaid-fabric-1.0.24+mc26.2.jar
 
@@ -45,7 +45,7 @@ python3 -B scripts/showcase-multiplayer/run.py --local-model /absolute/path/mode
 # Compare the packaged codecs on authorized local source files and cached bodies.
 python3 -B scripts/showcase-multiplayer/compatibility.py \
   --custom /absolute/path/custom --cache /absolute/path/cache \
-  --candidate build/libs/openysm-showcase-fabric-1.2.0-dev.24+mc26.2.jar \
+  --candidate build/libs/openysm-showcase-fabric-1.2.0-dev.25+mc26.2.jar \
   --output /absolute/path/anonymous-corpus.json
 
 # Exercise a generated body larger than the server's per-upload RAM staging threshold.
@@ -93,7 +93,9 @@ The `--experience` scenario plays a looping action before the publisher dies and
 
 The restart variant exercises the server upload switch and the OP upload-size control, then verifies both settings after normal shutdown. It checks an offline saved owner in the OP list, verifies the retained model with a detached preview, and tests reconnect and revocation with new uploads disabled. `--migrate-policy` starts from the former byte-based TOML options and an explicitly closed switch, then tests re-enabling uploads through the active server configuration.
 
-The harness checks behavior on Linux loopback clients. Sound observations verify the model audio player accepts and queues the stream. Visual comparisons and other client platforms need separate verification.
+The maid variant uses the real Tsumugi server and clients. It verifies direct picker cards and texture-only changes, real Shift+Z, the owned maid's independent lock and gait, and an OP enabling animation persistence in the live server settings. It reads completed body submissions and decoded packets for the held terminal pose and typed roaming, numeric and authored string state. A third client joins after the hold expires. The owner, observer and dedicated JVMs restart, and the scenario checks the recovered pose and settings, 125 same-tracker ticks out of the camera, Tsumugi voice eligibility, seat and foot transforms, native cake temptation, health input, and the role-specific filesystem paths.
+
+The harness runs on Linux loopback clients. Sound observations verify that the model audio player accepted and queued the stream and that Tsumugi's sound instance returned the expected eligibility.
 
 ## Package-stage benchmark
 

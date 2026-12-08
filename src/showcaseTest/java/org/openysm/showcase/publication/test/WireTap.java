@@ -34,6 +34,8 @@ public final class WireTap {
     static final AtomicLong REMOTE_ACTION_SEEK = new AtomicLong(-1);
     static final AtomicInteger EXPIRED_ACTION_SEEKS = new AtomicInteger();
     static final AtomicInteger CUSTOM_SOUNDS = new AtomicInteger();
+    private static final java.util.Map<UUID, MaidSound> MAID_SOUNDS = new java.util.concurrent.ConcurrentHashMap<>();
+    record MaidSound(int count, long tick) {}
     static volatile AnimationObservation animation;
     static volatile MotionObservation motion;
     static WorldObservation world;
@@ -91,6 +93,18 @@ public final class WireTap {
         if (Float.isFinite(entry)) {
             animation = new AnimationObservation(entry, exit, running, timeline, nextUnit, sync, particle, radio);
         }
+    }
+
+    public static void observeMaidSound(UUID source) {
+        var level = Minecraft.getInstance().level;
+        if (level != null) {
+            long tick = level.getLevelData().getGameTime();
+            MAID_SOUNDS.compute(source, (id, last) -> new MaidSound(last == null ? 1 : last.count() + 1, tick));
+        }
+    }
+
+    static MaidSound maidSounds(UUID source) {
+        return MAID_SOUNDS.getOrDefault(source, new MaidSound(0, -1));
     }
 
     public static void observeSound() {

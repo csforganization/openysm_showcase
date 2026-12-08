@@ -205,6 +205,51 @@ public final class ShowcaseGameTest {
                     }
                 }
             }
+            case "maid-late-near" -> command(server, "execute in minecraft:overworld run tp ViewerB 8.0 81.25 4.0 0 14");
+            case "maid-cake", "maid-cake-finish" -> {
+                var maid = server.overworld().getEntity(Integer.parseInt(Signals.read("maid-ids").split(" ")[0]));
+                boolean tempting = action.equals("maid-cake");
+                ((net.minecraft.world.entity.Mob) maid).setNoAi(!tempting);
+                command(server, "item replace entity Publisher weapon.mainhand with " + (tempting ? "minecraft:cake" : "minecraft:air"));
+                command(server, "tp " + maid.getUUID() + " 7.05 81 8.5");
+                command(server, "tp Publisher 12.0 81.25 8.5 90 15");
+                if (tempting) command(server, "tp ViewerA 8.5 81.25 4.4 0 15");
+                else {
+                    command(server, "tp Publisher 8.0 81.25 5.7 0 18");
+                    command(server, "tp ViewerA 6.1 81.25 5.7 0 18");
+                }
+                maid.needsSync = true;
+            }
+            case "maid-health" -> {
+                var maid = (net.minecraft.world.entity.LivingEntity) server.overworld().getEntity(Integer.parseInt(Signals.read("maid-ids").split(" ")[0]));
+                maid.setHealth(Float.parseFloat(input[1]));
+            }
+            case "maid-mount" -> {
+                var level = server.overworld();
+                var maid = level.getEntity(Integer.parseInt(Signals.read("maid-ids").split(" ")[0]));
+                var type = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getValue(net.minecraft.resources.Identifier.parse(input[1]));
+                var mount = type.create(level, EntitySpawnReason.TRIGGERED);
+                if (mount == null || maid == null) throw new IllegalStateException("Missing fixture mount");
+                mount.setPos(7.05, 81, 8.5);
+                mount.setNoGravity(true);
+                if (input[1].endsWith(":chair")) {
+                    try {
+                        mount.getClass().getMethod("setMountedHeight", float.class).invoke(mount, 0.75f);
+                    } catch (ReflectiveOperationException e) {
+                        throw new IllegalStateException("Fixture chair has no mount height control", e);
+                    }
+                }
+                if (!level.addFreshEntity(mount) || !maid.startRiding(mount, true, true)) throw new IllegalStateException("Fixture mount failed");
+                Signals.write("maid-mount-id", Integer.toString(mount.getId()));
+            }
+            case "maid-dismount" -> {
+                var level = server.overworld();
+                var maid = level.getEntity(Integer.parseInt(Signals.read("maid-ids").split(" ")[0]));
+                maid.stopRiding();
+                var mount = level.getEntity(Integer.parseInt(Signals.read("maid-mount-id")));
+                if (mount != null) mount.discard();
+                command(server, "tp " + maid.getUUID() + " 7.05 81 8.5");
+            }
             case "maid-refocus" -> {
                 command(server, "execute in minecraft:overworld run tp Publisher 8.0 81.25 5.7 0 18");
                 command(server, "execute in minecraft:overworld run tp ViewerA 6.1 81.25 5.7 0 18");

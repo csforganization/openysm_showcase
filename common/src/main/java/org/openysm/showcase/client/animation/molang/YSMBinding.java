@@ -12,6 +12,7 @@ import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
 import org.openysm.showcase.geckolib3.core.AnimatableEntity;
 import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
 import org.openysm.showcase.geckolib3.core.molang.binding.ContextBinding;
+import org.openysm.showcase.geckolib3.core.molang.builtin.QueryBinding;
 import org.openysm.showcase.geckolib3.core.molang.context.IContext;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.molang.runtime.PublishedExecution;
@@ -31,7 +32,6 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.ComponentUtils;
 import net.minecraft.resources.Identifier;
-import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.*;
@@ -88,7 +88,7 @@ public class YSMBinding extends ContextBinding {
         var("weather", ctx -> getWeather(ctx.level()));
         var("dimension_name", ctx -> ctx.level().dimension().identifier().toString());
         var("fps", ctx -> Minecraft.getInstance().getFps());
-        var("time_delta", ctx -> ctx.geoInstance().getPositionTracker().getTimeDelta() / 20.0f);
+        var("time_delta", ctx -> QueryBinding.trackedSeconds(ctx.geoInstance().getPositionTracker()));
         entityVar("ground_speed2", YSMBinding::getGroundSpeed2);
 
         entityVar("input_vertical", MathInterpolation::getYawInterpolation);
@@ -263,9 +263,11 @@ public class YSMBinding extends ContextBinding {
     }
 
     private static float getGroundSpeed2(IContext<Entity> context) {
-        EntityFrameStateTracker<?> c0269x82e473c1Mo1215x3cfc56ba = context.geoInstance().getPositionTracker();
-        Vec3 vec3M1419xc2097f01 = c0269x82e473c1Mo1215x3cfc56ba.getPositionDelta();
-        return (20.0f * Mth.sqrt((float) ((vec3M1419xc2097f01.x * vec3M1419xc2097f01.x) + (vec3M1419xc2097f01.z * vec3M1419xc2097f01.z)))) / c0269x82e473c1Mo1215x3cfc56ba.getTimeDelta();
+        var maid = ShowcaseMaidAnimatable.forContext(context);
+        if (maid != null) return 20.0f * maid.maidHorizontalSpeed();
+        EntityFrameStateTracker<?> tracker = context.geoInstance().getPositionTracker();
+        Vec3 delta = tracker.getPositionDelta();
+        return QueryBinding.trackedSpeed(tracker, Math.hypot(delta.x, delta.z));
     }
 
     private static float getXxa(IContext<LivingEntity> context) {

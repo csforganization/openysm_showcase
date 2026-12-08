@@ -103,7 +103,10 @@ def cache_snapshot(root):
         stat = path.stat(follow_symlinks=False)
         return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
-    return state(root / 'server_index'), {
+    key = root.parent / 'keys' / 'server_index'
+    if not key.exists() and not key.is_symlink():
+        key = root / 'server_index'
+    return state(key), {
         entry.name: state(entry) for entry in (root / 'server').iterdir()
         if MODEL_PROTOCOL.fullmatch(entry.name) and entry.is_file() and not entry.is_symlink()
     }

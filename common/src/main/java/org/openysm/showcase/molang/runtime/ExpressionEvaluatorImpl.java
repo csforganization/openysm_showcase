@@ -115,7 +115,9 @@ public final class ExpressionEvaluatorImpl<TEntity> implements ExpressionEvaluat
                             map.putPublishedProperty(exp.path(), val);
                         } else if (struct instanceof Int2FloatOpenHashMapStruct numeric) {
                             numeric.putPublishedProperty(exp.path(), val);
-                        } else if (!(struct instanceof RoamingStruct)) {
+                        } else if (struct instanceof RoamingStruct roaming) {
+                            roaming.putCapturedProperty(exp.path(), val);
+                        } else {
                             struct.putProperty(exp.path(), val);
                         }
                     } else if (exp.left() instanceof AssignableVariableExpression) {

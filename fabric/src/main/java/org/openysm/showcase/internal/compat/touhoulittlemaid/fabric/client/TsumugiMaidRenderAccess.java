@@ -73,10 +73,10 @@ final class TsumugiMaidRenderAccess {
         return booleanField(sitting, state);
     }
 
-    boolean floorSitting(TamableAnimal maid, LivingEntityRenderState state) {
-        // A non-ticking client replica can lack onGround even while seated on a block.
-        return sitting(state) && !maid.isPassenger()
-                && !state.isUpsideDown && state.deathTime == 0.0f && !state.hasPose(Pose.SLEEPING);
+    boolean needsSeatContact(TamableAnimal maid, LivingEntityRenderState state) {
+        // The renderer is already positioned at the floor or native rider attachment.
+        return (sitting(state) || maid.isPassenger()) && !carriedByPlayer(state) && !state.isUpsideDown
+                && state.deathTime == 0.0f && !maid.isDeadOrDying() && !state.hasPose(Pose.SLEEPING);
     }
 
     boolean begging(LivingEntityRenderState state) {

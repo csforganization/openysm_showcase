@@ -40,7 +40,9 @@ final class ShowcaseLimitsScreen extends Screen {
     private CycleButton<Mode> defaultModeToggle;
     private CycleButton<Mode> defaultMaidModeToggle;
     private boolean uploads;
+    private boolean persistActions;
     private CycleButton<Boolean> uploadToggle;
+    private CycleButton<Boolean> persistActionsToggle;
     private Button saveButton;
     private long deadline;
     private long activeRequestId;
@@ -66,6 +68,7 @@ final class ShowcaseLimitsScreen extends Screen {
         defaultMode = savedMode = mode;
         defaultMaidMode = savedMaidMode = maidMode;
         uploads = limits.uploads();
+        persistActions = limits.persistActions();
         values[0] = BigDecimal.valueOf(limits.maxUploadBytes()).divide(MB).stripTrailingZeros().toPlainString();
         values[1] = Integer.toString(limits.uploadsGlobal());
         values[2] = Integer.toString(limits.uploadWindow());
@@ -92,12 +95,20 @@ final class ShowcaseLimitsScreen extends Screen {
                     defaultMaidMode = value;
                     changed();
                 }));
-        uploadToggle = addRenderableWidget(CycleButton.onOffBuilder(uploads).create(left, firstRow + 2 * rowStep, panelWidth, rowHeight,
-                text("limits.uploads"), (button, value) -> {
+        int columnWidth = (panelWidth - 8) / 2;
+        int switchesY = firstRow + 2 * rowStep;
+        uploadToggle = addRenderableWidget(CycleButton.onOffBuilder(uploads)
+                .create(left, switchesY, columnWidth, rowHeight, text("limits.uploads"), (button, value) -> {
                     uploads = value;
                     changed();
                 }));
-        int columnWidth = (panelWidth - 8) / 2;
+        persistActionsToggle = addRenderableWidget(CycleButton.onOffBuilder(persistActions)
+                .withTooltip(value -> Tooltip.create(text("limits.persist_actions_hint")))
+                .create(left + columnWidth + 8, switchesY, columnWidth, rowHeight,
+                        text("limits.persist_actions"), (button, value) -> {
+                            persistActions = value;
+                            changed();
+                        }));
         for (int i = 0; i < fields.length; i++) {
             final int index = i;
             int x = labelX(i);
@@ -154,6 +165,7 @@ final class ShowcaseLimitsScreen extends Screen {
                     defaultModeToggle.setValue(defaultMode);
                     defaultMaidModeToggle.setValue(defaultMaidMode);
                     uploadToggle.setValue(uploads);
+                    persistActionsToggle.setValue(persistActions);
                     for (int i = 0; i < fields.length; i++) fields[i].setValue(values[i]);
                 }
                 message = reply.status();
@@ -172,6 +184,7 @@ final class ShowcaseLimitsScreen extends Screen {
         defaultModeToggle.active = editable;
         defaultMaidModeToggle.active = editable;
         uploadToggle.active = editable;
+        persistActionsToggle.active = editable;
         for (EditBox field : fields) field.setEditable(editable);
         Limits requested = readLimits();
         saveButton.active = editable && requested != null && changed(requested);
@@ -189,7 +202,7 @@ final class ShowcaseLimitsScreen extends Screen {
             int bytes = size.multiply(MB).setScale(0, RoundingMode.HALF_UP).intValueExact();
             if (size.signum() > 0) bytes = Math.max(1, bytes);
             Limits result = new Limits(uploads, bytes, Integer.parseInt(values[1]), Integer.parseInt(values[2]),
-                    Integer.parseInt(values[3]), Integer.parseInt(values[4]));
+                    Integer.parseInt(values[3]), Integer.parseInt(values[4]), persistActions);
             return result.valid() ? result : null;
         } catch (ArithmeticException | NumberFormatException ignored) {
             return null;

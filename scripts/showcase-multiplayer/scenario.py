@@ -59,6 +59,8 @@ def make_model(instance, name="showcase-fixture", with_action=False, storage="op
                                         str(seconds): [0, 90, 0]}}}}
                       for key, seconds in (("extra0", 30.0), ("extra1", 2.0))}
         if sound is not None:
+            animations["extra3"] = {"loop": "hold_on_last_frame", "animation_length": 1.5,
+                                    "bones": {"head": {"rotation": {"0.0": [0, 0, 0], "1.5": [0, 70, 0]}}}}
             animations["parity_loop"] = {
                 "loop": True, "animation_length": 1.0,
                 "timeline": {"0.2": ["v.fixture_timeline = fn.fixture_math(7);"],
@@ -944,6 +946,12 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
     await_state("direct management screen opened from the narrow home and accepted a page", lambda:
                 state("ViewerB").get("adminScreen") == "true" and state("ViewerB").get("managerStatus") == "ok"
                 and int(state("ViewerB").get("managerAcceptedId", "0")) > 0)
+    send("ViewerB", "admin-cap persistence")
+    send("ViewerB", "limits-persist")
+    send("ViewerB", "limits-save persistence")
+    await_state("operator enables animation state for the action parity fixture", lambda: all(
+        state(role).get("persistActions") == "true" for role in (PUBLISHER, *VIEWERS)))
+    send("ViewerB", "limits-back persistence")
     send("ViewerB", "admin-close")
     await_state("management returns to the same YSM home", lambda: state("ViewerB").get("sameAdminHome") == "true"
                 and state("ViewerB").get("adminEntry") == "true")
@@ -1036,6 +1044,28 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
     await_state("both observers evaluate the authored radio's string assignment", lambda:
                 all(state(role).get("parityRadio") == "cobalt" for role in VIEWERS))
     note("The published model's authored radio option set the scoped string to cobalt on both observers.")
+
+    if not args.action_source:
+        send(PUBLISHER, "motion-camera hold")
+        send(PUBLISHER, "play extra3 hold")
+        await_state("all real player controllers hold the finished transform", lambda: all(
+            state(role).get("publisherActionHold") == "true" and state(role).get("publisherHoldComplete") == "true"
+            and state(role).get("publisherSelectedAction") == "extra3" for role in action_roles))
+        restart(PUBLISHER, suffix="-motion-state")
+        await_state("publisher restored the approved body and held-state snapshot without upload", lambda:
+            state(PUBLISHER).get("publisherActionResumed") == "true" and state(PUBLISHER).get("up") == "0")
+        send(PUBLISHER, "motion-camera restored-hold")
+        server("stage restored-hold")
+        server("near restored-hold")
+        await_state("publisher and observers resume the terminal transform and durable palette", lambda: all(
+            state(role).get("publisherActionResumed") == "true" and state(role).get("publisherHoldComplete") == "true"
+            and state(role).get("publisherSelectedAction") == "extra3"
+            and state(role).get("publisherSavedRadio") == "cobalt" for role in action_roles))
+        send(PUBLISHER, "play-stop held-player")
+        await_state("explicit stop clears held state for all players", lambda: all(
+            state(role).get("publisherAction") == "" for role in action_roles))
+        note("Publisher and both observers restored the same held player action and authored palette after a client JVM restart, without uploading again.")
+
 
     def attachments_are(cart, arrow):
         return all((report.get("cartState"), report.get("arrowState")) == (cart, arrow)
@@ -1843,7 +1873,7 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
                 and (mode != "PUBLIC" or (report.get(owner + "Mode") == mode and report.get(owner + "Kind") == kind)))
 
     def read_preference(role):
-        directory = work / role / "config/openysm_showcase/server-appearances"
+        directory = work / role / "config/openysm_showcase/preferences/server-appearances"
         files = list(directory.glob("*.json"))
         require(len(files) <= 1, f"Unexpected extra preferences for {role}: {files}")
         return json.loads(files[0].read_text()) if files else None
@@ -1882,8 +1912,8 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
              and get(role, "managerDefaultMode") == mode and get(role, "limitsDefaultMode") == mode
              and get(role, "limitsInputs") == f"{cap},4,4,2,16" and get(role, "limitsSaveActive") == "false")
 
-    wait("generation 12 peers start in Local", lambda: all(
-        get(role, "protocolGeneration") == "12" and get(role, "policyDefaultMaidMode") == "VANILLA"
+    wait("generation 13 peers start in Local", lambda: all(
+        get(role, "protocolGeneration") == "13" and get(role, "policyDefaultMaidMode") == "VANILLA"
         and mode_is(role, "LOCAL") for role in roles))
     settings("LOCAL", 8)
     wait("the retained local source is indexed", lambda: get(PUBLISHER, "localSource") == "true")
@@ -1900,7 +1930,7 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
     require(get(PUBLISHER, "rows") == "0", "The denied request exposed management rows")
     action("menu-close ordinary", PUBLISHER)
     settings("LOCAL", 8)
-    note("Generation 12 defaults to Local. An ordinary client saw no operator entry and its wire edit was denied.")
+    note("Generation 13 defaults to Local. An ordinary client saw no operator entry and its wire edit was denied.")
 
     action("op")
     action("op-viewer-a")
@@ -2030,7 +2060,7 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
     note("The dedicated JVM reopened the same world with Vanilla and the 6 MB limit from TOML. The untoggled player followed Vanilla, the saved Local player stayed Local, and the saved Public custom model restored with zero reupload.")
 
 
-def make_maid_models(instance):
+def make_maid_models(instance, sound):
     for name, seed, cubes in (("maid-a", 1206, 2), ("maid-b", 1208, 1)):
         make_model(instance, name=name, size=32, seed=seed, with_action=True, alternate_texture=True)
         folder = instance / "config/openysm_showcase/custom" / name
@@ -2046,11 +2076,19 @@ def make_maid_models(instance):
                 bone["cubes"].append({"origin": [4, 13, -2], "size": [6, 4, 4], "uv": [0, 0]})
             bones.append({"name": "foot_probe", "pivot": [0, 0, 0],
                           "cubes": [{"origin": [-1, 0, -1], "size": [2, 1, 2], "uv": [0, 0]}]})
+            for probe in ("health_probe", "roaming_probe", "number_probe", "string_probe"):
+                bones.append({"name": probe, "pivot": [0, 0, 0]})
             path.write_text(json.dumps(geometry))
         extra_path = folder / "extra.animation.json"
         extra = json.loads(extra_path.read_text())
         for clip in extra["animations"].values():
             clip["bones"]["replay_probe"] = clip["bones"].pop("head")
+        extra["animations"]["extra1"].update({"loop": "hold_on_last_frame",
+            "bones": {"replay_probe": {"rotation": {"0.0": [0, 0, 20], "2.0": [0, 0, 164]}}},
+            "sound_effects": {"0.0": {"effect": "maid_fixture_hold"}}})
+        (folder / "sounds").mkdir()
+        (folder / "sounds/maid_fixture_hold.ogg").write_bytes(sound)
+
         def pose_roll(offset):
             return ["v.maid_fixture_sync_angle", 0, f"{offset} + 25 * v.maid_fixture_pose"]
 
@@ -2059,6 +2097,7 @@ def make_maid_models(instance):
         # The checkbox is an assignable value in the authored schema. Its first enabled
         # timeline crossing emits one event without coupling the reply to the pose roll.
         extra["animations"]["extra2"]["timeline"] = {
+            "0.7": ["v.maid_fixture_pose ? { v.roaming.fixture_state = 17; v.fixture_number = 23; };"],
             "0.5": ["v.maid_fixture_pose && !v.maid_fixture_sync_sent ? { "
                     "v.maid_fixture_sync_sent = 1; ysm.sync(41); };"],
         }
@@ -2071,14 +2110,24 @@ def make_maid_models(instance):
                                                                    "0.5": [0, 0, high], "1.0": [0, 0, low]}}}}
                    for motion, low, high in (("idle", 12, 36), ("walk", 48, 72), ("run", 75, 89), ("sit", 92, 109))}
         motions["sit"]["bones"]["foot_probe"] = {"position": [0, 6, 0]}
+        probes = {"health_probe": "q.health", "roaming_probe": "v.roaming.fixture_state",
+                  "number_probe": "v.fixture_number", "string_probe": "v.fixture_radio == 'cobalt' ? 1 : (v.fixture_radio == 'ochre' ? 2 : 0)"}
+        for clip in (*motions.values(), *extra["animations"].values()):
+            for bone, expr in probes.items():
+                clip["bones"][bone] = {"position": [expr, 0, 0]}
+        extra_path.write_text(json.dumps(extra))
         (folder / "main.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": motions}))
         (folder / "ysm.json").write_text(json.dumps({
             "metadata": {"name": name},
             "properties": {"default_texture": "surface", "width_scale": 1, "height_scale": 1,
-                           "extra_animation": {"extra2": "#fixture_pose"},
+                           "extra_animation": {"extra2": "#fixture_pose", "extra1": "Held turn"},
                            "extra_animation_buttons": [{"id": "fixture_pose", "name": "Looping turn",
                                "config_forms": [{"type": "checkbox", "title": "Shift the authored pose",
-                                                 "value": "v.maid_fixture_pose"}]}]},
+                                                 "value": "v.maid_fixture_pose"},
+                                                 {"type": "radio", "title": "Palette",
+                                                  "value": "v.fixture_radio == 'cobalt' ? 1 : 0",
+                                                  "labels": {"Ochre": "v.fixture_radio = 'ochre';",
+                                                             "Cobalt": "v.fixture_radio = 'cobalt';"}}]}]},
             "files": {"player": {"model": {"main": "main.json", "arm": "arm.json"},
                                  "texture": ["surface.png", "accent.png"],
                                  "animation": {"main": "main.animation.json", "extra": "extra.animation.json"}},
@@ -2086,7 +2135,7 @@ def make_maid_models(instance):
         }))
 
 
-def run_maid(args, work, signals, watch, reboot, marker, wait_for):
+def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, marker, wait_for):
     owner, observer = PUBLISHER, VIEWERS[0]
 
     def note(message):
@@ -2158,13 +2207,14 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
     def stays_original(role, index):
         return get(role, f"draw{index}") == original[role][index] and not get(role, f"model{index}")
 
-    wait("generation 12 negotiates initial Vanilla maids and Local players", lambda: all(
+    wait("generation 13 negotiates initial Vanilla maids and Local players", lambda: all(
         get(role, "policy") == "true" and get(role, "operator") == "false"
-        and get(role, "protocolGeneration") == "12" and get(role, "defaultMaidMode") == "VANILLA"
-        and get(role, "defaultMode") == "LOCAL" for role in (owner, observer)))
+        and get(role, "protocolGeneration") == "13" and get(role, "defaultMaidMode") == "VANILLA"
+        and get(role, "defaultMode") == "LOCAL" and get(role, "persistActions") == "false" for role in (owner, observer)))
     config = work / "server/config/openysm_showcase-server.toml"
     initial_config = tomllib.loads(config.read_text())["showcase"]
-    require(initial_config["DefaultMaidAppearanceMode"] == "VANILLA" and initial_config["DefaultAppearanceMode"] == "LOCAL",
+    require(initial_config["DefaultMaidAppearanceMode"] == "VANILLA" and initial_config["DefaultAppearanceMode"] == "LOCAL"
+            and initial_config["PersistAnimationState"] is False,
             f"Dedicated config did not start with Vanilla maids and Local players: {initial_config}")
 
     def server(action):
@@ -2189,6 +2239,7 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
     wait("the owner's two maids are editable and the ordinary observer cannot edit either", lambda: all(
         get(owner, f"owned{i}") == get(owner, f"edit{i}") == "true"
         and get(observer, f"owned{i}") == get(observer, f"edit{i}") == "false" for i in (0, 1)))
+    client(owner, "player-preferences layout")
     original = {role: tuple(get(role, f"draw{i}") for i in (0, 1)) for role in (owner, observer)}
     require(get(owner, "uuid0") != get(owner, "uuid1"), "Fixture reported the same maid twice")
     note(f"Two actual Tsumugi maids {get(owner, 'uuid0')} and {get(owner, 'uuid1')} rendered their original bodies.")
@@ -2233,7 +2284,7 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
     require(tuple(get(observer, f"draw{i}") for i in (0, 1)) == original[observer]
             and model_work(owner) == model_work(observer) == (0, 0, 0, 0, 0),
             "Local card selection leaked a model or prepared a transfer")
-    note("Generation 12 started in Vanilla for maids and Local for players. A Vanilla card retained the private look while both clients drew the native body. Switching to Local revealed it and further card presses changed it directly with zero packing or transfer.")
+    note("Generation 13 started in Vanilla for maids and Local for players. A Vanilla card retained the private look while both clients drew the native body. Switching to Local revealed it and further card presses changed it directly with zero packing or transfer.")
 
     def sample_roll(role, description, low, high, *, sitting=False, moving=False, covered=None):
         observation = []
@@ -2359,6 +2410,23 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
     wait("dedicated server stores one exact shared body file", lambda: len(bodies()) == 1)
     blob, = bodies()
     require(hashlib.sha256(blob.read_bytes()).hexdigest() == digest, "Stored body SHA-256 differed from both rendered bodies")
+    owner_config = work / owner / "config/openysm_showcase"
+    preference_dirs = ("server-appearances", "maid-appearances")
+    for name in preference_dirs:
+        records = list((owner_config / "preferences" / name).glob("*.json"))
+        require(len(records) == 1 and len(records[0].stem) == 64 and all(c in "0123456789abcdef" for c in records[0].stem),
+                f"Expected one hashed preference in {name}: {records}")
+    require(all((owner_config / path).is_file() for path in ("preferences/client_selection.json", "keys/local-picker/key"))
+            and (work / observer / "config/openysm_showcase/keys/showcase-cache.key").is_file()
+            and (work / "server/config/openysm_showcase/keys/server_index").is_file()
+            and all(not (work / role / "config/openysm_showcase/cache/server").exists() for role in (owner, observer)),
+            "Role-specific preferences, keys or dedicated cache ownership do not match the new layout")
+    require((owner_config / "keys/local-picker/key").read_bytes() == bytes(range(56))
+            and not (owner_config / "cache/local-picker/key").exists()
+            and not (owner_config / "client_selection.json").exists()
+            and (owner_config / "legacy-model-note.txt").read_bytes() == b"fixture user file\n",
+            "Legacy key/selection did not migrate exactly or upgrade touched a user file")
+    note("Legacy picker key migrated byte-for-byte; client-only selection moved; unrelated user data remained untouched; remote clients did not build a served catalog.")
     note(f"Public confirmation while untracked fetched one {first[1]}-byte body after return. Both clients rendered UUID {get(owner, 'uuid0')} with digest {digest} and independent native neighbor.")
 
     peers = (owner, observer)
@@ -2456,11 +2524,13 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
     saved_texture("accent")
     note("The exact published body and edited texture survived Local and Vanilla. Only the owner's targeted maid rendered the retained private model under Local.")
 
+    persistence = False
+
     def maid_default(mode):
         wait(f"both clients receive maid default {mode} and player default LOCAL", lambda: all(
              get(role, "defaultMaidMode") == mode and get(role, "defaultMode") == "LOCAL" for role in peers))
         actual = tomllib.loads(config.read_text())["showcase"]
-        require(actual == dict(initial_config, DefaultMaidAppearanceMode=mode), f"Unexpected OP settings save: {actual}")
+        require(actual == dict(initial_config, DefaultMaidAppearanceMode=mode, PersistAnimationState=persistence), f"Unexpected OP settings save: {actual}")
 
     def save_default(mode, stage):
         client(observer, f"admin-home {stage}")
@@ -2510,8 +2580,8 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
     server("maid-save")
     signals, watch = reboot()
     maid_default("VANILLA")
-    wait("fresh generation 12 maid clients are ordinary again", lambda: all(
-         get(role, "policy") == "true" and get(role, "protocolGeneration") == "12" and get(role, "operator") == "false"
+    wait("fresh generation 13 maid clients are ordinary again", lambda: all(
+         get(role, "policy") == "true" and get(role, "protocolGeneration") == "13" and get(role, "operator") == "false"
          for role in peers))
     server("maid-stage")
     wait("both restarted clients reach the saved platform", lambda: all(get(role, "onStage") == "true" for role in peers))
@@ -2631,17 +2701,55 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
     require(all(report.get("draw0") == first_draw and abs(float(report.get("syncPitch0", "nan"))) < 0.02
                 for report in sync_before.values()), "Maid sync response appeared before the gear checkbox")
 
+    open_wheel("off-gear")
+    client(owner, "wheel gear off-settings")
+    config_count = get(owner, "configRequests")
+    client(owner, "settings-radio ochre")
+    client(owner, "escape off-gear")
+    client(owner, "sneak off off-gear")
+    wait("off preserves the owner's authored string locally", lambda: abs(abs(float(get(owner, "string_probe0") or "nan")) - 2) < 0.05)
+    sample_roll(observer, "remote config disabled", 2.08, 2.46)
+    require(abs(float(get(observer, "string_probe0") or "nan")) < 0.05, "Off leaked the authored string to the observer")
+    require(get(owner, "configRequests") == config_count and not get(observer, "form0"),
+            "Disabled animation persistence leaked authored config on wire")
+    server("maid-save off-config")
+    motion_path = blob.with_name("motion.json")
+    require(not motion_path.exists() or not any(key in motion_path.read_text() for key in ("maid_fixture_pose", "fixture_radio")),
+            "Disabled config was saved")
+    server("op-viewer-a enable-persistence")
+    wait("OP receives management rights again", lambda: get(observer, "operator") == "true")
+    client(observer, "admin-home enable-persistence")
+    client(observer, "admin-open-limits enable-persistence")
+    client(observer, "admin-persist true enable-persistence")
+    wait("actual OP widget enables persistence on both clients", lambda: all(get(role, "persistActions") == "true" for role in peers))
+    persistence = True
+    maid_default("VANILLA")
+    client(observer, "world enable-persistence")
+    server("deop-viewer-a enable-persistence")
+    wait("OP demotion before playback tests", lambda: get(observer, "operator") == "false")
     open_wheel("gear")
     client(owner, "wheel gear settings")
     client(owner, "settings-edit pose")
-    wait("observer receives the authored checkbox for the same maid and publication revision", lambda:
-         get(observer, "form0") == f"{get(observer, 'revision0')}:fixture_pose:0:1.0" and not get(observer, "form1"))
+    client(owner, "wheel gear radio-settings")
+    client(owner, "settings-radio cobalt")
+    wait("observer receives typed config via the confirmed maid state", lambda:
+         "fixture_radio=cobalt" in get(observer, "values0") and "maid_fixture_pose=1" in get(observer, "values0")
+         and "fixture_radio" not in get(observer, "values1") and int(get(owner, "configRequests")) > int(config_count))
     client(owner, "wheel lock on")
     wait("only the selected maid is locked for both clients", lambda: all(
          get(role, "locked0") == "true" and get(role, "locked1") == "false" for role in (owner, observer)))
     client(owner, "escape locked-wheel")
     client(owner, "sneak off locked-wheel")
     sample_roll(observer, "authored setting changed the same looping bone", 2.51, 2.89)
+    def typed_pose(role):
+        report = state(role)
+        return report.get("typedValues0") == "true,true,true" and all(
+            abs(abs(float(report.get(f"{probe}_probe0", "nan"))) - expected) < 0.06
+            for probe, expected in (("roaming", 17), ("number", 23), ("string", 1)))
+    wait("typed roaming, plain numeric timeline and string config reach actual rendered probes", lambda:
+         all(typed_pose(role) for role in peers))
+    note(f"Wire v13 decoded roaming and plain numeric writes as numbers and the authored radio as a string. "
+         f"Observer {observer} rendered 17, 23 and cobalt for maid {maid_uuids[0]} and received {get(observer, 'values0')}.")
 
     def sync_drawn(role):
         report = state(role)
@@ -2694,6 +2802,91 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
             and get(observer, "action0") == "", "Non-owner applied a scoped action to the published maid")
     note("Real Shift and Z used the game hit test to open the owner's wheel. The renderer cleared the outline on look-away. The observer rendered the action and changed bone pose from the real gear checkbox. Only that maid kept the action while locked and returned to gait after unlock.")
 
+    # Hold-on-last-frame: verify fresh mesh poses, elapsed game time, actual accepted sound,
+    # and Tsumugi's real sound eligibility during/after expiry.
+    server("maid-refocus hold")
+    client(owner, "overflow-values bounded")
+    wait("accepted lock barrier follows a rejected over-cap merge", lambda: get(observer, "locked0") == "true")
+    require("fixture_excess" not in get(observer, "values0") and "fixture_radio=cobalt" in get(observer, "values0"),
+            "Merging individually legal values displaced accepted state or exceeded per-maid bound")
+    previous = {role: state(role) for role in peers}
+    client(owner, "hold terminal")
+    wait("accepted finite hold with voice muted while active", lambda: all(
+        get(role, "action0") == "extra1" and get(role, "held0") == "true"
+        and int(get(role, "end0")) > int(get(role, "gameTime"))
+        and get(role, "voice0") == get(role, "aiVoice0") == "false" and get(role, "previewVoice0") == "true" for role in peers), 15)
+    wait("owner's authored zero-time sound accepted before expiry", lambda:
+         int(get(owner, "sounds0")) > int(previous[owner]["sounds0"])
+         and int(get(owner, "start0")) <= int(get(owner, "soundTick0")) < int(get(owner, "end0")), 15)
+
+    def terminal(role):
+        return (get(role, "action0") == "extra1" and get(role, "held0") == "true"
+                and int(get(role, "gameTime") or 0) >= int(get(role, "end0") or 1) + 10
+                and abs(abs(float(get(role, "roll0") or "nan")) - math.radians(164)) < 0.06
+                and get(role, "voice0") == get(role, "aiVoice0") == "true" and get(role, "draw0") == first_draw
+                and get(role, "uuid0") == maid_uuids[0] and get(role, "entityId0") == get(role, "wireEntityId0")
+                and get(role, "playRevision0") == get(role, "revision0"))
+
+    wait("terminal held pose and native voice restored", lambda: all(terminal(role) for role in peers))
+    sound_counts = {role: int(get(role, "sounds0")) for role in peers}
+    time_before = int(get(observer, "gameTime"))
+    native_before = get(observer, "nativeFrames0")
+    client(observer, "look-away hold")
+    away = state(observer)
+    wait("same tracked entity spends over 120 game ticks outside camera", lambda:
+         int(get(observer, "gameTime")) >= time_before + 125 and get(observer, "tracked") == "true,true")
+    require(get(observer, "instance0") == away["instance0"] and int(get(observer, "draws0")) <= int(away["draws0"]) + 1,
+            "Maid was replaced or kept rendering while the observer was looking away")
+    client(observer, "aim 0 hold-return")
+    wait("return camera submits the held custom body again", lambda: terminal(observer)
+         and int(get(observer, "draws0")) > int(away["draws0"]) + 1)
+    require(get(observer, "nativeFrames0") == native_before and all(int(get(role, "sounds0")) == sound_counts[role] for role in peers),
+            "Held action replayed its sound or submitted a native body during camera return")
+    note("Held pose, authored sound, native voice after expiry and 125-tick same-tracker camera return verified.")
+    join_late_viewer()
+    server("maid-late-near")
+    wait("late third TCP client draws held terminal pose without replaying its sound", lambda:
+         terminal("ViewerB") and typed_pose("ViewerB") and get("ViewerB", "sounds0") == "0")
+    restart(observer)
+    server("maid-refocus observer-reconnect")
+    wait("observer process reconnect resumes held pose silently", lambda: terminal(observer) and get(observer, "sounds0") == "0")
+    restart(owner)
+    server("maid-refocus owner-reconnect")
+    wait("owner process reconnect resumes held pose silently", lambda: terminal(owner) and get(owner, "sounds0") == "0")
+    server("maid-save motion-restart")
+    signals, watch = reboot()
+    server("maid-stage motion-restart")
+    server("maid-recover " + " ".join(maid_uuids))
+    server("maid-late-near motion-restart")
+    wait("all three peers recover held terminal pose without replaying start sound after dedicated restart", lambda:
+         all(terminal(role) and typed_pose(role) and get(role, "sounds0") == "0"
+             and get(role, "persistActions") == get(role, "resumed0") == "true"
+             for role in (*peers, "ViewerB")))
+    note("Terminal hold silently resumed in a true late join, observer reconnect, owner reconnect and dedicated JVM restart.")
+    server("maid-refocus final")
+    client(owner, "stop-held mounts")
+    wait("held action clears before native mount checks", lambda: all(not get(role, "action0") for role in peers))
+    server("maid-health 7.25")
+    wait("real health is evaluated into authored geometry", lambda: all(
+        abs(abs(float(get(role, "health_probe0") or "nan")) - 7.25) < 0.05
+        and abs(float(get(role, "health0") or "nan") - 7.25) < 0.05 for role in peers))
+    for mount in ("touhou_little_maid:chair", "touhou_little_maid:broom", "minecraft:minecart"):
+        server(f"maid-mount {mount}")
+        mount_id = (signals / "maid-mount-id").read_text()
+        wait(f"real {mount} rider renders the seated pose at the mount attachment", lambda: all(
+            get(role, "vehicle0") == mount_id and get(role, "passenger0") == "true"
+            and get(role, "clip0").endswith(" -> sit") and get(role, "draw0") == first_draw
+            and abs(float(get(role, "footLift0") or "nan") - 6.0) < 0.06
+            and -0.04 <= float(get(role, "footWorldY0") or "nan") < 0.23 for role in peers))
+        note(f"{mount}: rendered the authored seat above entity {mount_id}; rider Y offsets {get(owner, 'rideY0')} / {get(observer, 'rideY0')}.")
+        server(f"maid-dismount {mount}")
+        wait(f"dismount from {mount}", lambda: all(get(role, "passenger0") == "false" for role in peers))
+    server("maid-cake chase")
+    wait("native AI pursues its owner's cake while rendered gait is walk or run", lambda:
+         get(observer, "begging0") == "true" and float(get(observer, "walkSpeed0") or 0) > 0.025
+         and get(observer, "clip0").endswith((" -> walk", " -> run")), min(args.timeout, 20))
+    server("maid-cake-finish reset")
+    note("The real AI pursued cake held by its owner and the observer selected a moving gait while begging was active.")
     server("maid-arrow")
     wait("both clients bind a rendered vanilla arrow to the exact Public maid and model revision", lambda:
          all(get(role, "maidArrow") == f"{maid_uuids[0]}:{get(role, 'revision0')}" for role in (owner, observer)))

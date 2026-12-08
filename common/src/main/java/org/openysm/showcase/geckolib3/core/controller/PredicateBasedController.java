@@ -170,8 +170,12 @@ public class PredicateBasedController<T extends AnimatableEntity<?>> implements 
         this.playbackRate = 1.0f;
     }
 
-    public void seekPendingAnimation(long elapsedTicks) {
-        this.transitionInterpolator.seekPendingAnimation(elapsedTicks);
+    public void seekPendingAnimation(long elapsedTicks, boolean terminalHold) {
+        this.transitionInterpolator.seekPendingAnimation(elapsedTicks, terminalHold);
+    }
+
+    public void captureSelectedTimeline(Consumer<java.util.Map<String, Object>> sink) {
+        this.transitionInterpolator.setTimelineSink(sink);
     }
 
     public void setTransitionLengthTicks(float ticks) {
@@ -217,6 +221,10 @@ public class PredicateBasedController<T extends AnimatableEntity<?>> implements 
 
     public void beginEndTransition(float currentTick, ExpressionEvaluator<AnimationContext<?>> evaluator) {
         this.transitionInterpolator.beginEndingTransition(currentTick, evaluator);
+    }
+
+    public boolean isHoldingLastFrame() {
+        return this.transitionInterpolator.isHoldingLastFrame();
     }
 
     public boolean isPlaying() {

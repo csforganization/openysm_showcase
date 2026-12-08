@@ -620,6 +620,8 @@
   "gui.openysm_showcase.showcase.admin.online": "在线",
   "gui.openysm_showcase.showcase.admin.offline": "离线",
   "gui.openysm_showcase.showcase.limits.uploads": "允许上传",
+  "gui.openysm_showcase.showcase.limits.persist_actions": "保存动画状态",
+  "gui.openysm_showcase.showcase.limits.persist_actions_hint": "保存并恢复模型动画状态，同时同步模型配置。",
   "gui.openysm_showcase.showcase.limits.uploads_global": "上传并发",
   "gui.openysm_showcase.showcase.limits.uploads_global_hint": "全服同时上传数（1–%s）。",
   "gui.openysm_showcase.showcase.limits.upload_window": "上传窗口",

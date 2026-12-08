@@ -1,21 +1,21 @@
 package org.openysm.showcase.client.entity;
 
 import org.openysm.showcase.publication.client.ShowcaseModels;
+import org.openysm.showcase.client.animation.molang.ShowcaseStateValues;
+import org.openysm.showcase.publication.LookProtocol.Playback;
 import org.openysm.showcase.geckolib3.core.controller.controllers.PlayerAnimationController;
+import org.openysm.showcase.geckolib3.core.controller.PredicateBasedController;
 import org.openysm.showcase.client.animation.molang.MolangEventDispatcher;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.internal.compat.oculus.OculusCompat;
 import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
 import org.openysm.showcase.geckolib3.core.molang.value.IValue;
 import org.openysm.showcase.geckolib3.core.enums.AnimationState;
-import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.molang.runtime.Int2FloatOpenHashMapStruct;
 import org.openysm.showcase.molang.runtime.Struct;
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.network.message.C2SPlayAnimationPacket;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
-import it.unimi.dsi.fastutil.ints.Int2FloatMap;
-import it.unimi.dsi.fastutil.ints.Int2FloatMaps;
 import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.entity.player.Player;
@@ -23,6 +23,8 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.Map;
+import java.util.LinkedHashMap;
+import java.util.function.Consumer;
 
 public abstract class CustomPlayerEntity extends LivingAnimatable<Player> implements RoamingPropertyHolder {
 
@@ -35,9 +37,15 @@ public abstract class CustomPlayerEntity extends LivingAnimatable<Player> implem
     public boolean isDisabled;
 
     private List<IValue> syncIValues;
-    private long incomingActionTicks;
+    private Playback incomingAction;
+    private Consumer<Map<String, Object>> timelineSink;
+    private boolean showcaseAction;
+    private long showcaseGeneration;
+    private PredicateBasedController<CustomPlayerEntity> selectedController;
+    private volatile boolean selectedHoldComplete;
     private Struct showcaseValues;
-    private Int2FloatMap showcaseScalars = Int2FloatMaps.EMPTY_MAP;
+    private Map<String, ?> appliedShowcaseValues = Map.of();
+    private final Map<Integer, Object> pendingShowcaseValues = new LinkedHashMap<>();
 
     public CustomPlayerEntity(Player player, boolean isLocalPlayer, boolean isActive) {
         super(player, isActive);
@@ -65,9 +73,12 @@ public abstract class CustomPlayerEntity extends LivingAnimatable<Player> implem
     @Override
     public void reset() {
         super.reset();
-        this.isModelSwitching = false;
+        clearModelSwitch();
         this.selectedModelId = "idle";
-        this.isDisabled = false;
+        this.showcaseGeneration++;
+        this.showcaseValues = null;
+        this.appliedShowcaseValues = Map.of();
+        this.pendingShowcaseValues.clear();
     }
 
     @Override
@@ -81,26 +92,16 @@ public abstract class CustomPlayerEntity extends LivingAnimatable<Player> implem
         return this.showcaseValues;
     }
 
-    /** Applies server-validated cosmetic numbers without invoking a model event. */
-    public final void setShowcaseValues(Map<String, Float> values) {
-        if (values.isEmpty()) {
-            this.showcaseValues = null;
-            this.showcaseScalars = Int2FloatMaps.EMPTY_MAP;
-            return;
+    /** Installs model-scoped snapshot changes without running model expressions. */
+    public final void setShowcaseValues(Map<String, ?> values) {
+        var changes = ShowcaseStateValues.changed(this.appliedShowcaseValues, values);
+        this.appliedShowcaseValues = values;
+        this.pendingShowcaseValues.putAll(changes.flat());
+        if (isLocalPlayerModel()) {
+            if (!changes.roaming().isEmpty()) this.showcaseValues = showcaseRoaming(changes.roaming());
+        } else {
+            this.showcaseValues = values.isEmpty() ? null : showcaseRoaming(ShowcaseStateValues.changed(Map.of(), values).roaming());
         }
-        var roaming = new Int2FloatOpenHashMap(values.size());
-        var scalars = new Int2FloatOpenHashMap(values.size());
-        values.forEach((name, value) -> {
-            if (name.startsWith("v.roaming.") && name.length() > 10) {
-                int key = StringPool.getName(name.substring(10));
-                if (key != StringPool.NONE) roaming.put(key, value.floatValue());
-            } else if (name.startsWith("v.") && name.length() > 2 && name.indexOf('.', 2) < 0 && !name.equals("v.roaming")) {
-                int key = StringPool.getName(name.substring(2));
-                if (key != StringPool.NONE) scalars.put(key, value.floatValue());
-            }
-        });
-        this.showcaseValues = showcaseRoaming(roaming);
-        this.showcaseScalars = scalars;
     }
 
     protected Struct showcaseRoaming(Int2FloatOpenHashMap values) {
@@ -118,18 +119,39 @@ public abstract class CustomPlayerEntity extends LivingAnimatable<Player> implem
     }
 
     public void requestModelSwitch(String str) {
-        requestModelSwitch(str, 0);
+        requestSelectedAction(str, null, false, null);
     }
 
-    public void requestModelSwitch(String str, long elapsedTicks) {
-        this.incomingActionTicks = Math.max(0, elapsedTicks);
-        if (getModelAssembly() != null && getAnimation(str) != null) {
-            this.selectedModelId = str;
-            this.isModelSwitching = true;
-            this.isDisabled = true;
-            return;
-        }
-        this.isModelSwitching = false;
+    public void requestShowcaseAction(Playback action, Consumer<Map<String, Object>> sink) {
+        requestSelectedAction(action.action(), action, true, sink);
+    }
+
+    private void requestSelectedAction(String name, Playback incoming, boolean showcase,
+                                       Consumer<Map<String, Object>> sink) {
+        clearModelSwitch();
+        if (getModelAssembly() == null || getAnimation(name) == null) return;
+        this.selectedModelId = name;
+        this.incomingAction = incoming;
+        this.timelineSink = sink;
+        this.showcaseAction = showcase;
+        this.isModelSwitching = true;
+        this.isDisabled = true;
+    }
+
+    public Playback takeIncomingAction() {
+        Playback incoming = this.incomingAction;
+        this.incomingAction = null;
+        return incoming;
+    }
+
+    public Consumer<Map<String, Object>> selectedTimelineSink() { return this.timelineSink; }
+
+    public boolean selectedHoldComplete() { return this.selectedHoldComplete; }
+
+    public long showcaseGeneration() { return this.showcaseGeneration; }
+
+    public void setSelectedController(PredicateBasedController<CustomPlayerEntity> controller) {
+        this.selectedController = controller;
     }
 
     public void enableModel() {
@@ -150,36 +172,43 @@ public abstract class CustomPlayerEntity extends LivingAnimatable<Player> implem
 
     public void clearModelSwitch() {
         this.isModelSwitching = false;
-        this.incomingActionTicks = 0;
-    }
-
-    public long takeInitialActionTicks() {
-        long elapsed = this.incomingActionTicks;
-        this.incomingActionTicks = 0;
-        return elapsed;
+        this.isDisabled = false;
+        this.incomingAction = null;
+        this.timelineSink = null;
+        this.showcaseAction = false;
+        this.selectedController = null;
+        this.selectedHoldComplete = false;
     }
 
     @Override
     public void setupAnim(float seekTime, boolean isFirstPerson) {
         super.setupAnim(seekTime, isFirstPerson);
         getEvaluationContext().setRoamingProperties(getServerVarContainer());
-        if (!this.showcaseScalars.isEmpty()) getEvaluationContext().applyShowcaseScalars(this.showcaseScalars);
+        if (!this.pendingShowcaseValues.isEmpty()) {
+            getEvaluationContext().applyShowcaseValues(this.pendingShowcaseValues);
+            this.pendingShowcaseValues.clear();
+        }
     }
 
     @Override
     public void afterSetupAnim(float seekTime, boolean isFirstPerson) {
         super.afterSetupAnim(seekTime, isFirstPerson);
-        if (this.isLocalPlayer && isFirstPerson && isModelSwitching() && getAnimationState(PlayerAnimationController.CAP_CONTROLLER_KEY) == AnimationState.IDLE) {
+        this.selectedHoldComplete = this.selectedController != null && this.selectedController.isHoldingLastFrame();
+        if (getAnimationState(PlayerAnimationController.CAP_CONTROLLER_KEY) == AnimationState.IDLE
+                && isModelSwitching() && !isDisabledState() && (this.showcaseAction || this.isLocalPlayer && isFirstPerson)) {
+            boolean sendLegacyClear = !this.showcaseAction;
             clearModelSwitch();
-            if (!ShowcaseModels.playSelectedAction("") && NetworkHandler.isClientConnected()) {
+            if (sendLegacyClear && !ShowcaseModels.playSelectedAction("") && NetworkHandler.isClientConnected()) {
                 NetworkHandler.sendToServer(C2SPlayAnimationPacket.createDefault());
             }
         }
     }
 
     public void executeAnimationExpression(FloatArrayList floatArrayList) {
-        if (this.syncIValues != null) {
-            executeExpression(MolangEventDispatcher.createExpression(this.syncIValues, floatArrayList), true, false, null);
-        }
+        ShowcaseModels.executePlayerEvent(this, floatArrayList);
+    }
+
+    public IValue selectedSyncExpression(FloatArrayList arguments) {
+        return this.syncIValues == null ? null : MolangEventDispatcher.createExpression(this.syncIValues, arguments);
     }
 }

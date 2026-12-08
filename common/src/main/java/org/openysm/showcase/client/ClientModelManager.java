@@ -663,7 +663,6 @@ public class ClientModelManager {
         boolean useLocalModelCatalog = !deferredDirectory && isLazyModelLoadingEnabled();
         Map<UUID, File> localCacheMap = Map.of();
         if (!deferredDirectory) {
-            if (!cacheDir.exists()) cacheDir.mkdirs();
             if (!useLocalModelCatalog) localCacheMap = YSMClientCache.buildCacheIndex(cacheDir, clientKey);
             onSyncProgress(unkSize);
         }
