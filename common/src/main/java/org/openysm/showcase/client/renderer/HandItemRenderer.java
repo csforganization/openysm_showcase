@@ -1,99 +1,96 @@
 package org.openysm.showcase.client.renderer;
 
-import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.capability.PlayerCapability;
-import org.openysm.showcase.config.GeneralConfig;
-import org.openysm.showcase.internal.compat.gun.swarfare.SWarfareCompat;
-import org.openysm.showcase.internal.compat.slashblade.SlashBladeCompat;
-import org.openysm.showcase.publication.client.ShowcaseClient;
 import org.openysm.showcase.client.entity.PlayerGeoEntity;
-import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.event.api.SpecialPlayerRenderEvent;
+import org.openysm.showcase.geckolib3.core.controller.IAnimationController;
 import org.openysm.showcase.geckolib3.geo.LayerTypeConstants;
 import org.openysm.showcase.geckolib3.geo.NativeModelRenderer;
 import org.openysm.showcase.geckolib3.geo.animated.AnimatedGeoModel;
 import com.mojang.blaze3d.vertex.PoseStack;
-import com.mojang.math.Axis;
-import net.minecraft.client.Minecraft;
-import net.minecraft.world.InteractionHand;
-import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.item.ItemDisplayContext;
-import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.Nullable;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.HumanoidArm;
 
 public class HandItemRenderer {
 
-    private PlayerGeoEntity geoModel = null;
+    private PlayerGeoEntity geoModel;
+    private boolean handPass;
+    private boolean posePrepared;
+    private PreparedPose handPose;
+    private int animatedArms;
 
-    public static boolean submitAuthoredItem(LivingEntity entity, ItemStack stack, ItemDisplayContext context,
-                                             PoseStack poses, SubmitNodeCollector collector, int light) {
-        var client = Minecraft.getInstance();
-        if (!OpenYsmShowcase.isAvailable() || !(entity instanceof LocalPlayer player) || player != client.player
-                || !context.firstPerson() || stack.isEmpty() || player.isSpectator() || ShowcaseClient.isLocalVanilla()
-                || GeneralConfig.DISABLE_SELF_MODEL.get() || GeneralConfig.DISABLE_SELF_HANDS.get()
-                || SWarfareCompat.isGunItem(stack) || SlashBladeCompat.isSlashBladeItem(stack)) return false;
-        boolean left = context == ItemDisplayContext.FIRST_PERSON_LEFT_HAND;
-        InteractionHand hand = left == (player.getMainArm() == HumanoidArm.LEFT) ? InteractionHand.MAIN_HAND : InteractionHand.OFF_HAND;
-        if (!ItemStack.matches(stack, player.getItemInHand(hand))) return false;
-        var cap = PlayerCapability.get(player).orElse(null);
-        if (cap == null || !cap.isModelActive() || !cap.isModelReady()) return false;
-        var bundle = cap.getModelAssembly().getAnimationBundle();
-        var binding = bundle.firstPersonHeldItems().get(hand);
-        var main = cap.getCurrentModel();
-        if (binding == null || main == null || main.getGeoModel() != bundle.getMainModel()) return false;
-        var conditions = bundle.getConditionManager();
-        var hold = hand == InteractionHand.MAIN_HAND ? conditions.getHoldMainhand() : conditions.getHoldOffhand();
-        if (hold == null) return false;
-        float[] pose = binding.select(main.getMatrixData(), hold.doTest(player, hand));
+    public void beginHandPass() {
+        handPass = true;
+    }
+
+    public void endHandPass() {
+        handPass = false;
+        posePrepared = false;
+        handPose = null;
+    }
+
+    public @Nullable PreparedPose prepareHandPose(LocalPlayer player, PlayerCapability capability, float partialTick) {
+        if (handPass && posePrepared) return handPose;
+        var result = evaluateHandPose(player, capability, partialTick);
+        if (handPass) {
+            handPose = result;
+            posePrepared = true;
+        }
+        return result;
+    }
+
+    private @Nullable PreparedPose evaluateHandPose(LocalPlayer player, PlayerCapability capability, float partialTick) {
+        if (this.geoModel == null || this.geoModel.getEntity() != player || this.geoModel.getPlayerCapability() != capability) {
+            this.geoModel = new PlayerGeoEntity(player, capability);
+        }
+        this.geoModel.tickModel();
+        var model = this.geoModel.getCurrentModel();
+        if (model == null || this.geoModel.getModelAssembly() != capability.getModelAssembly()) return null;
+        var event = new SpecialPlayerRenderEvent(player, capability, capability.getModelId());
+        if (SpecialPlayerRenderEvent.post(event).isFalse() || this.geoModel.processAnimationImpl(partialTick, true) == null) return null;
+        var bundle = capability.getModelAssembly().getAnimationBundle();
+        animatedArms = 0;
+        if (bundle.getArmModel() != bundle.getMainModel()) {
+            for (IAnimationController<?> controller : this.geoModel.getAnimationData().getAnimationControllers()) {
+                controller.forEachTransform(transform -> animatedArms |= bundle.getDedicatedArmParts(transform.getBoneTarget().bone.getBoneId()));
+            }
+        }
+        Identifier texture = event.getTextureLocation() == null ? capability.getTextureLocation() : event.getTextureLocation();
+        return new PreparedPose(model, texture, CustomEntityTranslucentRenderType.get(texture), animatedArms);
+    }
+
+    public boolean renderHandItem(LocalPlayer player, PlayerCapability capability, HumanoidArm arm, PoseStack poses,
+                                  SubmitNodeCollector collector, int light, float partialTick) {
+        var pose = prepareHandPose(player, capability, partialTick);
         if (pose == null) return false;
-        var event = new SpecialPlayerRenderEvent(player, cap, cap.getModelId());
-        if (SpecialPlayerRenderEvent.post(event).isFalse()) return false;
-        Identifier texture = event.getTextureLocation() == null ? cap.getTextureLocation() : event.getTextureLocation();
         poses.pushPose();
         try {
-            // The enclosing vanilla hand pass already supplies swing, equip and handed translation.
-            poses.mulPose(Axis.XP.rotationDegrees(90f));
-            float scale = binding.displayScale();
-            poses.scale(scale, scale, scale);
-            poses.translate(-binding.gripX(), -binding.gripY(), -binding.gripZ());
-            NativeModelRenderer.submitMesh(collector, poses, CustomEntityTranslucentRenderType.get(texture), texture,
-                    binding.mesh(), pose, null, 0, light, OverlayTexture.NO_OVERLAY, 1, 1, 1, 1);
+            poses.translate(arm == HumanoidArm.LEFT ? 0.25d : -0.25d, 1.8d, 0.0d);
+            poses.scale(-1.0f, -1.0f, 1.0f);
+            pose.submit(poses, collector, light, part(arm));
         } finally {
             poses.popPose();
         }
         return true;
     }
 
-    public @Nullable AnimatedGeoModel prepareHandPose(LocalPlayer player, PlayerCapability capability, float partialTick) {
-        if (this.geoModel == null || this.geoModel.getEntity() != player || this.geoModel.getPlayerCapability() != capability) {
-            this.geoModel = new PlayerGeoEntity(player, capability);
-        }
-        this.geoModel.tickModel();
-        return this.geoModel.processAnimationImpl(partialTick, true) == null ? null : this.geoModel.getCurrentModel();
+    private static int part(HumanoidArm arm) {
+        return arm == HumanoidArm.LEFT ? LayerTypeConstants.TYPE_LEFT : LayerTypeConstants.TYPE_RIGHT;
     }
 
-    public void renderHandItem(LocalPlayer localPlayer, ModelAssembly modelAssembly, PlayerCapability capability, HumanoidArm arm, PoseStack poseStack, SubmitNodeCollector bufferSource, int packedLight, float partialTick) {
-        AnimatedGeoModel model = prepareHandPose(localPlayer, capability, partialTick);
-        if (model == null) return;
-        SpecialPlayerRenderEvent event = new SpecialPlayerRenderEvent(localPlayer, capability, capability.getModelId());
-        if (SpecialPlayerRenderEvent.post(event).isFalse()) {
-            return;
+    public record PreparedPose(AnimatedGeoModel model, Identifier texture, RenderType material, int animatedArms) {
+        public boolean animates(HumanoidArm arm) {
+            return (animatedArms & part(arm)) != 0;
         }
-        Identifier texture = event.getTextureLocation() == null ? capability.getTextureLocation() : event.getTextureLocation();
-        int renderPartMask = arm == HumanoidArm.LEFT ? LayerTypeConstants.TYPE_LEFT : LayerTypeConstants.TYPE_RIGHT;
-        poseStack.pushPose();
-        if (arm == HumanoidArm.LEFT) {
-            poseStack.translate(0.25d, 1.8d, 0.0d);
-        } else {
-            poseStack.translate(-0.25d, 1.8d, 0.0d);
+
+        public void submit(PoseStack poses, SubmitNodeCollector collector, int light, int part) {
+            NativeModelRenderer.submitMesh(collector, poses, material, texture, model.getGeoModel(), model.getMatrixData(),
+                    model.getAbsPivotData(), part, light, OverlayTexture.NO_OVERLAY, 1, 1, 1, 1);
         }
-        poseStack.scale(-1.0f, -1.0f, 1.0f);
-        NativeModelRenderer.submitMesh(bufferSource, poseStack, CustomEntityTranslucentRenderType.get(texture), texture, model.getGeoModel(), model.getMatrixData(), model.getAbsPivotData(), renderPartMask, packedLight, OverlayTexture.NO_OVERLAY, 1.0f, 1.0f, 1.0f, 1.0f);
-        poseStack.popPose();
     }
 }

@@ -9,7 +9,6 @@ import org.openysm.showcase.geckolib3.core.enums.PlayState;
 import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
 import org.openysm.showcase.geckolib3.core.keyframe.AnimationPoint;
 import org.openysm.showcase.geckolib3.core.keyframe.BoneAnimationQueue;
-import org.openysm.showcase.geckolib3.core.keyframe.bone.BoneKeyFrame;
 import org.openysm.showcase.geckolib3.core.keyframe.ConstantPoint;
 import org.openysm.showcase.geckolib3.core.keyframe.TransitionPoint;
 import org.openysm.showcase.geckolib3.core.molang.context.AnimationContext;
@@ -28,7 +27,6 @@ import org.joml.Vector3f;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
 
 public class PredicateBasedController<T extends AnimatableEntity<?>> implements IAnimationController<T> {
 
@@ -253,11 +251,6 @@ public class PredicateBasedController<T extends AnimatableEntity<?>> implements 
         @Override
         public BoneTopLevelSnapshot getBoneTarget() {
             return this.data.topLevelSnapshot;
-        }
-
-        @Override
-        public boolean hasActiveScaleTrack(Predicate<List<BoneKeyFrame>> filter) {
-            return this.data.hasActiveScaleTrack(filter);
         }
 
         final TransitionVector3f mutableVector = new TransitionVector3f(0, 0, 0);

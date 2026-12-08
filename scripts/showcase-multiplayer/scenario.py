@@ -349,6 +349,7 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
                 "A directory preview used a Showcase upload or body transfer")
         client(private, "model-menu bundled")
         client(private, "misc-folder")
+        wait("bundled card's asynchronous assembly is loaded", lambda: get(private, "bundledBoyReady") == "true")
         client(private, "misc-pick")
         builtin = "//openysm-builtin/misc/3_default_boy"
         wait("all clients receive the bundled model identity", lambda: all(

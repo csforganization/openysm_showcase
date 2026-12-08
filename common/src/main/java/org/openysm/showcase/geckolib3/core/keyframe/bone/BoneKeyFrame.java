@@ -23,12 +23,6 @@ public abstract class BoneKeyFrame {
 
     public abstract Vector3f evaluate(ExpressionEvaluator<?> evaluator, float percentCompleted, Vector3f target);
 
-    /** Value authored on the incoming side of the key at {@link #endTick}. */
-    public abstract Vector3v declaredPrePoint();
-
-    /** Value authored on the outgoing side of the key at {@link #endTick}. */
-    public abstract Vector3v declaredPostPoint();
-
     public float getStartTick() {
         return this.startTick;
     }

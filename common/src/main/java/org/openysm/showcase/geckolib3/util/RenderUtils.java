@@ -49,6 +49,15 @@ public final class RenderUtils {
         return scaleMatrixForBone;
     }
 
+    public static boolean isLocatorHidden(List<? extends IBone> locatorHierarchy) {
+        for (int i = 0; i < locatorHierarchy.size(); i++) {
+            IBone bone = locatorHierarchy.get(i);
+            if ((bone.getScaleX() == 0f && bone.getScaleY() == 0f && bone.getScaleZ() == 0f)
+                    || (i + 1 == locatorHierarchy.size() ? bone.isHidden() : bone.childBonesAreHiddenToo())) return true;
+        }
+        return false;
+    }
+
     public static boolean prepMatrixForLocator(PoseStack poseStack, List<? extends IBone> locatorHierarchy) {
         boolean scaleCheck = false;
         for (int i = 0; i < locatorHierarchy.size() - 1; i++) {

@@ -5,7 +5,7 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 ## 安装与试用
 
 1. 在 Minecraft 26.2 实例中安装 Fabric Loader 0.19.3 或更新的兼容版本，以及 Fabric API 0.154.0+26.2 或更新的 26.2 版本。客户端和专服安装同一版 Showcase。随包已提供 Architectury API、Forge Config API Port 和所需的 Cardinal Components 模块。
-2. 把 `openysm-showcase-fabric-1.2.0-dev.29+mc26.2.jar` 放进实例的 `mods`。更新时用新版替换原 JAR，保留原实例的 `config/`。旧 OpenYSM 或 Yes Steve Model 可保留在另一实例。若同一实例装了两个模组，Fabric 会在启动时报告冲突。
+2. 把 `openysm-showcase-fabric-1.2.0-dev.30+mc26.2.jar` 放进实例的 `mods`。更新时用新版替换原 JAR，保留原实例的 `config/`。旧 OpenYSM 或 Yes Steve Model 可保留在另一实例。若同一实例装了两个模组，Fabric 会在启动时报告冲突。
 3. 将 `.ysm`、`.mxc`、模型目录、ZIP 或 7z 复制到本实例的 `config/openysm_showcase/custom/`。归档可直接包含模型文件，也可用子目录包裹或组织多个模型。按 **Y → 刷新模型** 可以重新扫描本机文件和更新列表。专服的目录由服主使用 `/openysm_showcase model reload` 更新。
 4. 游戏里按 **Y → 外观模式** 选择原版、本地或公开。Android 也可从暂停菜单打开选模。没有保存偏好时，进服应用服务器设置的默认模式。默认为本地，可恢复本机的模型和贴图。进入公开模式先显示服务器默认模型，选择本机模型时才会准备发布。重连同一服务器时恢复该账号上次选择的模式、模型和贴图，无需重新打包或上传。同一连接内死亡重生和跨维度也保留外观。按 **Y → 设置 → HUD** 或默认快捷键 **P**，可拖动、缩放、隐藏和保存 HUD 人偶。
 
@@ -13,7 +13,7 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 
 选模列表按模型原有路径展示。本机根目录的模型直接显示在首页，作者自建的文件夹保留。同名本机和服端模型各有一张卡片，可在提示中看来源。原有本机选择和收藏可以继续读取。 模组随包的四款杂项模型各显示一次。公开使用时仅同步模型标识和贴图，不上传或下载这些模型的正文。 艾力克斯和史蒂夫分别使用所选模型的细手臂和宽手臂。玩家有布局匹配的自定义皮肤时使用该皮肤，否则使用对应的原版贴图。普通玩家可直接选择服务端目录里的公开模型；这一操作不受玩家上传开关影响，仍遵守服主的换模及单独授权规则。
 
-如果外观模式提示找不到匹配的频道，请核对服务端和客户端实际加载的 OpenYSM Showcase 版本。频道已匹配但尚未收到回复时，客户端会继续低频重试。服务器要求登录时，正常完成登录后可以留在当前连接等待。dev.29 使用 `appearance_v15` 和 LOOK v5。公开模式需要服务端和客户端协商到同一协议。如果日志提示 Zstandard 加载故障，查看第一条 Showcase 异常的 `Caused by`，可区分缺失本地库和接口版本冲突。
+如果外观模式提示找不到匹配的频道，请核对服务端和客户端实际加载的 OpenYSM Showcase 版本。频道已匹配但尚未收到回复时，客户端会继续低频重试。服务器要求登录时，正常完成登录后可以留在当前连接等待。dev.30 使用 `appearance_v15` 和 LOOK v5。公开模式需要服务端和客户端协商到同一协议。如果日志提示 Zstandard 加载故障，查看第一条 Showcase 异常的 `Caused by`，可区分缺失本地库和接口版本冲突。
 
 ## 车万女仆
 
@@ -43,7 +43,7 @@ OP 从 **Y → 服务器管理** 查看这个世界已保存公开模型的玩�
 
 ## 渲染与构建
 
-第一人称支持模型专用手部动画，也可以显示主模型中由挥击控制的独立发光或按动画显隐的普通材质几何。匹配作者持物条件且模型用定位骨骼隐藏原版物品时，第一人称可以使用对应的模型网格和贴图。实模和兼容样本见 [第一人称攻击特效与持物验收](<docs/verification/first-person-attack.md>)。
+第一人称从玩家主模型的完整已求值姿势绘制几何、材质和攻击特效，并播放作者提供的专用手部动画。持物定位骨骼控制原版物品的显隐。模型可用自己的网格和贴图表现武器，普通物品保留原版第一人称显示。旧版 ZIP 可使用 UTF-8 或 GB18030 条目名称。 [第一人称模型渲染验收](<docs/verification/first-person-model-rendering.md>)
 
 C++ 库用 x64 SSE2 或 ARM64 NEON 计算模型骨骼和顶点，Blaze3D 负责绘制。完整 JAR 内置 Windows x64、Linux x64 和 ARM64（glibc ≥ 2.28）、macOS Intel 和 Apple Silicon（macOS 11 及更新），以及 Android 8.0 及以上的 ARM64 和 x86_64 渲染库。Android 启动器需提供能运行 Minecraft 26.2 的 64 位 Java 25。日志中 `OpenYSM renderer: openysm.cpp SIMD (android-arm64)` 表示 ARM64 库已加载，`OpenYSM SIMD first geometry submission` 表示游戏已提交原生计算的顶点。
 

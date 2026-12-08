@@ -9,9 +9,6 @@ import org.openysm.showcase.geckolib3.util.InterpolationLookup;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3f;
 
-import java.util.List;
-import java.util.function.Predicate;
-
 public class BoneAnimationQueue {
 
     public final BoneTopLevelSnapshot topLevelSnapshot;
@@ -26,8 +23,6 @@ public class BoneAnimationQueue {
 
     @Nullable
     public InterpolationLookup<BoneKeyFrame> scaleTimeline;
-
-    private List<BoneKeyFrame> scaleKeyFrames = List.of();
 
     private boolean animationActive = false;
 
@@ -70,9 +65,8 @@ public class BoneAnimationQueue {
         } else {
             this.positionTimeline = null;
         }
-        this.scaleKeyFrames = animation.scaleKeyFrames;
-        if (!this.scaleKeyFrames.isEmpty()) {
-            this.scaleTimeline = new InterpolationLookup<>(this.scaleKeyFrames, 0.0f, BoneKeyFrame::getEndTick);
+        if (!animation.scaleKeyFrames.isEmpty()) {
+            this.scaleTimeline = new InterpolationLookup<>(animation.scaleKeyFrames, 0.0f, BoneKeyFrame::getEndTick);
         } else {
             this.scaleTimeline = null;
         }
@@ -102,17 +96,10 @@ public class BoneAnimationQueue {
         return this.animationActive;
     }
 
-    public boolean hasActiveScaleTrack(Predicate<List<BoneKeyFrame>> filter) {
-        return animationActive && scaleQueue != null && blendWeight > 0.0f
-                && (!(scaleQueue instanceof ConstantPoint) || scaleQueue.getPercentCompleted() < 1.0f)
-                && filter.test(scaleKeyFrames);
-    }
-
     public void clear() {
         this.rotationTimeline = null;
         this.positionTimeline = null;
         this.scaleTimeline = null;
-        this.scaleKeyFrames = List.of();
         this.positionOutput = null;
         this.rotationOutput = null;
         this.scaleOutput = null;

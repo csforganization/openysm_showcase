@@ -65,6 +65,7 @@ public class ModelAssemblyFactory {
                 object2ReferenceOpenHashMap.putAll(animationFile.getAnimations());
             }
         }
+        var authoredArmAnimations = List.copyOf(armAnimations.values());
         if (!isPrimary) {
             ObjectIterator<Map.Entry<String, Animation>> it = primaryAssembly.getAnimationBundle().getMainAnimations().entrySet().iterator();
             while (it.hasNext()) {
@@ -103,6 +104,7 @@ public class ModelAssemblyFactory {
                 armModel,
                 object2ReferenceOpenHashMap,
                 armAnimations,
+                authoredArmAnimations,
                 conditionManager,
                 armorRegistry,
                 animationControllers,

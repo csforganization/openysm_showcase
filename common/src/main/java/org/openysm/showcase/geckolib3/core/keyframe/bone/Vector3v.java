@@ -51,13 +51,6 @@ public class Vector3v {
 
     }
 
-    /** Copies a literal vector without evaluating any MoLang expressions. */
-    public boolean copyConstant(Vector3f target) {
-        if (expressions != null) return false;
-        target.set(x, y, z);
-        return true;
-    }
-
     public Vector3f eval(ExpressionEvaluator<?> evaluator) {
         return eval(evaluator, new Vector3f());
     }

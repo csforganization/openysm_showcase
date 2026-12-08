@@ -72,6 +72,7 @@ import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 import java.util.stream.Stream;
+import java.util.zip.ZipException;
 
 public final class ServerModelManager {
     /**
@@ -663,8 +664,25 @@ public final class ServerModelManager {
         }
     }
 
+    private static FileSystem openModelZip(Path zipFile) throws IOException {
+        try {
+            return FileSystems.newFileSystem(zipFile);
+        } catch (ZipException utf8) {
+            // Older authoring tools can write unflagged GB18030 entry names.
+            String message = utf8.getMessage();
+            if (!"invalid CEN header (bad entry name)".equals(message)
+                    && !"invalid CEN header (bad entry name or comment)".equals(message)) throw utf8;
+            try {
+                return FileSystems.newFileSystem(zipFile, Map.of("encoding", "GB18030"));
+            } catch (IOException legacy) {
+                legacy.addSuppressed(utf8);
+                throw legacy;
+            }
+        }
+    }
+
     private static void processZip(Path zipFile, Path baseDir, ModelScan scan, boolean isAuth, String sourceGroup) {
-        try (FileSystem fs = FileSystems.newFileSystem(zipFile)) {
+        try (FileSystem fs = openModelZip(zipFile)) {
             scanArchiveRoot(fs.getPath("/"), zipFile, baseDir, scan, isAuth, sourceGroup);
         } catch (Exception e) {
             scan.failures.incrementAndGet();

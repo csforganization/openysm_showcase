@@ -1,12 +1,12 @@
 package org.openysm.showcase.client.renderer.layer;
 
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
-import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
 import org.openysm.showcase.internal.compat.slashblade.SlashBladeRenderer;
 import org.openysm.showcase.internal.compat.slashblade.SlashBladeCompat;
 import org.openysm.showcase.internal.compat.gun.swarfare.SWarfareCompat;
 import org.openysm.showcase.client.entity.CustomPlayerEntity;
+import org.openysm.showcase.client.renderer.FirstPersonBody;
 import org.openysm.showcase.client.renderer.RenderContext;
 import org.openysm.showcase.geckolib3.geo.GeoLayerRenderer;
 import org.openysm.showcase.geckolib3.geo.animated.AnimatedGeoModel;
@@ -38,9 +38,13 @@ public class CustomPlayerItemInHandLayer extends GeoLayerRenderer<CustomPlayerEn
         }
         ItemStack offhandItem = entity.getOffhandItem();
         ItemStack mainHandItem = entity.getMainHandItem();
+        boolean cameraBody = RenderContext.isFirstPersonBody(entity);
+        boolean main = !cameraBody || FirstPersonBody.usesWorldItem(animatedGeoModel, InteractionHand.MAIN_HAND, mainHandItem);
+        boolean off = !cameraBody || FirstPersonBody.usesWorldItem(animatedGeoModel, InteractionHand.OFF_HAND, offhandItem);
         if (!offhandItem.isEmpty() || !mainHandItem.isEmpty()) {
             poseStack.pushPose();
-            if (!animatedGeoModel.rightHandBones().isEmpty()) {
+            if (main && (!animatedGeoModel.rightHandBones().isEmpty()
+                    || cameraBody && !animatedGeoModel.leftHandChains().isEmpty())) {
                 if (SlashBladeCompat.isSlashBladeItem(mainHandItem)) {
                     SlashBladeRenderer.renderOnEntity(entity, animatedGeoModel, poseStack, bufferSource, packedLightIn, mainHandItem, partialTick);
                 } else {
@@ -49,7 +53,8 @@ public class CustomPlayerItemInHandLayer extends GeoLayerRenderer<CustomPlayerEn
                     TacCompat.handleItemSound(mainHandItem);
                 }
             }
-            if (!animatedGeoModel.leftHandBones().isEmpty()) {
+            if (off && (!animatedGeoModel.leftHandBones().isEmpty()
+                    || cameraBody && !animatedGeoModel.rightHandChain().isEmpty())) {
                 if (SlashBladeCompat.isSlashBladeItem(offhandItem)) {
                     SlashBladeRenderer.renderRightWaist(animatedGeoModel, poseStack, bufferSource, packedLightIn, offhandItem);
                 } else {
@@ -59,8 +64,10 @@ public class CustomPlayerItemInHandLayer extends GeoLayerRenderer<CustomPlayerEn
                 }
             }
             poseStack.popPose();
-            TacCompat.applyItemTransform(offhandItem, animatedGeoModel, entity, poseStack, packedLightIn, partialTick);
-            SWarfareCompat.applyGunTransform(offhandItem, animatedGeoModel, entity, poseStack, packedLightIn, partialTick);
+            if (off) {
+                TacCompat.applyItemTransform(offhandItem, animatedGeoModel, entity, poseStack, packedLightIn, partialTick);
+                SWarfareCompat.applyGunTransform(offhandItem, animatedGeoModel, entity, poseStack, packedLightIn, partialTick);
+            }
         }
     }
 
@@ -84,7 +91,7 @@ public class CustomPlayerItemInHandLayer extends GeoLayerRenderer<CustomPlayerEn
             poseStack.popPose();
             (isLeftHand ? model.rightHandChain() : model.leftHandChains()).forEach(list -> {
                 poseStack.pushPose();
-                if (!RenderUtils.prepMatrixForLocator(poseStack, list)) {
+                if (!RenderUtils.isLocatorHidden(list) && !RenderUtils.prepMatrixForLocator(poseStack, list)) {
                     poseStack.translate(0.0d, -0.0625d, -0.1d);
                     poseStack.mulPose(Axis.XP.rotationDegrees(-90.0f));
                     if (SWarfareCompat.isGunItem(itemStack)) {
@@ -98,9 +105,7 @@ public class CustomPlayerItemInHandLayer extends GeoLayerRenderer<CustomPlayerEn
     }
 
     public boolean applyItemBoneTransform(HumanoidArm humanoidArm, PoseStack poseStack, AnimatedGeoModel model) {
-        if (humanoidArm == HumanoidArm.LEFT) {
-            return RenderUtils.prepMatrixForLocator(poseStack, model.leftHandBones());
-        }
-        return RenderUtils.prepMatrixForLocator(poseStack, model.rightHandBones());
+        var locator = humanoidArm == HumanoidArm.LEFT ? model.leftHandBones() : model.rightHandBones();
+        return locator.isEmpty() || RenderUtils.isLocatorHidden(locator) || RenderUtils.prepMatrixForLocator(poseStack, locator);
     }
 }

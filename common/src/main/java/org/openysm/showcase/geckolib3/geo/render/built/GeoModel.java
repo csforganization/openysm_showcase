@@ -89,12 +89,16 @@ public class GeoModel {
     private List<BakedBone> bakedBones = List.of();
     private int[] evaluationOrder = new int[0];
     private int surfaceKinds;
+    private int firstPersonHead = -1;
+    private int firstPersonBackground = -1;
     public static final int CULLABLE = 0x10;
     public static final int TWO_SIDED = 0x20;
     public boolean hasSurfaceKind(int kind) { return (surfaceKinds & kind) != 0; }
 
     public List<BakedBone> bakedBones() { return bakedBones; }
     public int boneAtEvaluationStep(int step) { return evaluationOrder[step]; }
+    public int firstPersonHead() { return firstPersonHead; }
+    public int firstPersonBackground() { return firstPersonBackground; }
 
     public void setBakedBones(List<BakedBone> bones) {
         if (!bakedBones.isEmpty()) throw new IllegalStateException("Geometry is already baked");
@@ -119,13 +123,18 @@ public class GeoModel {
                 order[count++] = bone;
             }
         }
+        int head = -1;
         for (int index : order) {
             BakedBone bone = bones.get(index);
+            if ("AllHead".equals(bone.name)) firstPersonHead = index;
+            else if ("Head".equals(bone.name)) head = index;
+            else if ("Background".equals(bone.name)) firstPersonBackground = index;
             if (bone.partMask == 0 && bone.parentIdx >= 0) bone.partMask = bones.get(bone.parentIdx).partMask;
             for (BakedCube cube : bone.cubes) {
                 if (!cube.quads.isEmpty()) surfaceKinds |= cube.cullable ? CULLABLE : TWO_SIDED;
             }
         }
+        if (firstPersonHead < 0) firstPersonHead = head;
         evaluationOrder = order;
         bakedBones = List.copyOf(bones);
     }

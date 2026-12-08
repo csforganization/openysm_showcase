@@ -37,15 +37,21 @@ public class PlayerGeoEntity extends GeoEntity<LocalPlayer> {
 
     @Override
     public void tickModel() {
-        if (this.playerCapability.getModelAssembly() != getModelAssembly()) {
+        if (this.playerCapability.getModelAssembly() != getModelAssembly()
+                || !this.playerCapability.getModelId().equals(getModelId())) {
             setModelId(this.playerCapability.getModelId());
         }
     }
 
     @Override
     @Nullable
+    protected ModelAssembly activeModelOverride() {
+        return this.playerCapability.getModelAssembly();
+    }
+
+    @Override
     public GeoEntity.ModelWrapper buildRenderShape(ModelAssembly modelAssembly, boolean isDefault) {
-        return this.playerCapability.getRenderShape();
+        return new GeoEntity.ModelWrapper(modelAssembly, isDefault);
     }
 
     @Override
