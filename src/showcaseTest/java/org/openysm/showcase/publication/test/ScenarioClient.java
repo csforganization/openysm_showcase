@@ -276,6 +276,7 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("defaultModel=").append(policy.defaultModel()).append('\n')
                 .append("defaultTexture=").append(policy.defaultTexture()).append('\n')
                 .append("policyDefaultMode=").append(policy.defaultMode()).append('\n')
+                .append("policyDefaultMaidMode=").append(policy.defaultMaidMode()).append('\n')
                 .append("publicSelects=").append(WireTap.PUBLIC_SELECTS.get()).append('\n')
                 .append("offers=").append(WireTap.OFFERS.get()).append('\n')
                 .append("up=").append(WireTap.UP_BYTES.get()).append('\n')
@@ -591,7 +592,7 @@ public final class ScenarioClient implements ClientModInitializer {
         }
     }
 
-    private static void chooseTexture(ModernPlayerTextureScreen screen, String name) {
+    static void chooseTexture(ModernPlayerTextureScreen screen, String name) {
         try {
             var rows = OptionScreen.class.getDeclaredField("activeRows");
             rows.setAccessible(true);

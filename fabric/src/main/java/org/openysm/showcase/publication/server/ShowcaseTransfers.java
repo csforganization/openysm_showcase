@@ -24,11 +24,16 @@ import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 import static org.openysm.showcase.publication.LookProtocol.CHUNK_BYTES;
+import static org.openysm.showcase.publication.LookProtocol.MAX_PULLS_GLOBAL;
 import static org.openysm.showcase.publication.LookProtocol.MAX_UNPACKED;
+import static org.openysm.showcase.publication.LookProtocol.MAX_UPLOADS_GLOBAL;
 import static org.openysm.showcase.publication.LookProtocol.PULL_WINDOW;
 
 /** Runs on the server thread. Workers hold their own read references. */
 final class ShowcaseTransfers {
+    private static final int MAX_TEXTURE_CHECKS = 4;
+    private static final int MAX_SAVED_VERIFICATION_WAITERS = MAX_UPLOADS_GLOBAL + MAX_PULLS_GLOBAL + MAX_TEXTURE_CHECKS;
+    private static final long TEXTURE_CACHE_BYTES = 32L * 1024 * 1024;
     private static final long TIMEOUT = TimeUnit.SECONDS.toNanos(30);
     private static final int MAX_SENDS_PER_TICK = 256;
     private static final int MAX_BUFFERED_CHUNKS = 8 * PULL_WINDOW; // 1.5 MiB maximum
@@ -67,6 +72,10 @@ final class ShowcaseTransfers {
     private final Map<String, Content> contents = new HashMap<>();
     // Pending validation keeps the exact saved body on disk until its worker completes.
     private final Map<Path, Integer> savedReads = new HashMap<>();
+    private final Map<SavedBodyKey, List<Consumer<ShowcaseFiles.Validation>>> savedVerifications = new HashMap<>();
+    private final Map<Path, LookPackage.VerifiedBody> savedTextures = new LinkedHashMap<>(16, 0.75f, true);
+    private long textureCacheBytes;
+    private int checkingTextures;
     private final Set<Upload> uploads = new LinkedHashSet<>();
     private final Set<Download> downloads = new LinkedHashSet<>();
     private final LinkedHashSet<Download> ready = new LinkedHashSet<>();
@@ -298,6 +307,7 @@ final class ShowcaseTransfers {
             }
             peer.upload = null;
             server.publish(peer, upload.offer, content);
+            if (result.verified() != null) rememberTextures(content.path, result.verified());
         }
     }
 
@@ -428,11 +438,19 @@ final class ShowcaseTransfers {
         if (download.saved != null) {
             String block = savedPullBlockReason(download.viewer, download.request);
             if (block != null) return block;
-            return savedPullEntry(download.viewer, download.request) == download.saved ? null : "stale";
+            var current = savedPullEntry(download.viewer, download.request);
+            return current == download.saved || download.request.maid() && sameMaidBody(current, download.saved)
+                    ? null : "stale";
         }
         Peer owner = download.owner;
         if (owner.content != download.content || server.hasLegacyOverride(owner)) return "stale";
         return pullBlockReason(download.viewer, owner, download.request, checkTracking);
+    }
+
+    // The maid pull guard above has already checked tracking, visibility, public mode and live revision.
+    private static boolean sameMaidBody(ShowcaseSavedLooks.Entry current, ShowcaseSavedLooks.Entry saved) {
+        return current != null && saved.model().equals(current.model()) && saved.blob().equals(current.blob())
+                && saved.body().equals(current.body());
     }
 
     /** The caller has checked this viewer independently before requesting a window. */
@@ -658,8 +676,6 @@ final class ShowcaseTransfers {
         files.close();
     }
 
-    private enum SavedValidation { VALID, INVALID, CODEC_UNAVAILABLE }
-
     record SavedRestore(Content content, boolean codecUnavailable) {
         String failureStatus(String missingStatus) {
             return codecUnavailable ? "server_codec_unavailable" : missingStatus;
@@ -677,33 +693,111 @@ final class ShowcaseTransfers {
             completeRestore(new SavedRestore(known.descriptor.equals(entry.body()) ? known : null, false), completion);
             return;
         }
-        savedReads.merge(path, 1, Integer::sum);
-        if (!files.readAsync(() -> {
-            SavedValidation checked = validateSaved(path, entry.body());
-            files.complete(() -> completeValidation(path, entry, checked, completion));
-        })) completeValidation(path, entry, SavedValidation.INVALID, completion);
+        verifySaved(entry, checked -> {
+            var body = entry.body();
+            Content content = checked.verified() == null ? null
+                    : contents.computeIfAbsent(body.sha256(), ignored -> new Content(path, body));
+            completeRestore(new SavedRestore(content != null && content.descriptor.equals(body) ? content : null,
+                    checked.status().equals("server_codec_unavailable")), completion);
+        });
     }
 
-    private static SavedValidation validateSaved(Path path, LookPackage.Descriptor body) {
+    /** Null means the requested texture is a member of this exact saved body. */
+    void checkMaidTexture(ShowcaseSavedLooks.Entry entry, String texture, Consumer<String> completion) {
+        Path path = files.saved.packagePath(entry.blob());
+        if (!files.usableSavedPath(path)) {
+            completion.accept("unavailable");
+            return;
+        }
+        var known = savedTextures.get(path);
+        if (known != null && known.descriptor().equals(entry.body())) {
+            completion.accept(known.textures().contains(texture) ? null : "invalid_texture");
+            return;
+        }
+        if (checkingTextures >= MAX_TEXTURE_CHECKS) {
+            completion.accept("busy");
+            return;
+        }
+        checkingTextures++;
+        verifySaved(entry, checked -> {
+            checkingTextures--;
+            var verified = checked.verified();
+            completion.accept(verified == null ? checked.status() : verified.textures().contains(texture) ? null : "invalid_texture");
+        });
+    }
+
+    private void verifySaved(ShowcaseSavedLooks.Entry entry, Consumer<ShowcaseFiles.Validation> completion) {
+        Path path = files.saved.packagePath(entry.blob());
+        var key = new SavedBodyKey(path, entry.body());
+        var waiting = savedVerifications.get(key);
+        if (waiting != null) {
+            // A canceled pull can release its transfer slot before the shared worker returns.
+            if (waiting.size() >= MAX_SAVED_VERIFICATION_WAITERS) {
+                completion.accept(new ShowcaseFiles.Validation(null, "busy"));
+            } else {
+                waiting.add(completion);
+            }
+            return;
+        }
+        var callbacks = new ArrayList<Consumer<ShowcaseFiles.Validation>>();
+        callbacks.add(completion);
+        savedVerifications.put(key, callbacks);
+        savedReads.merge(path, 1, Integer::sum);
+        if (!files.readAsync(() -> {
+            var checked = validateSaved(path, key.body());
+            files.complete(() -> finishSavedVerification(key, entry, checked));
+        })) finishSavedVerification(key, entry, new ShowcaseFiles.Validation(null, "busy"));
+    }
+
+    private record SavedBodyKey(Path path, LookPackage.Descriptor body) {}
+
+    private static ShowcaseFiles.Validation validateSaved(Path path, LookPackage.Descriptor body) {
         try {
-            return LookPackage.validate(path, body.packedBytes(), body.unpackedBytes()).equals(body)
-                    ? SavedValidation.VALID : SavedValidation.INVALID;
+            var verified = LookPackage.verifyBody(path, body.packedBytes(), body.unpackedBytes());
+            if (verified.descriptor().equals(body)) return new ShowcaseFiles.Validation(body, "verified", "", verified);
         } catch (LookPackage.CodecUnavailable unavailable) {
             ShowcaseFiles.logCodecUnavailable(unavailable);
-            return SavedValidation.CODEC_UNAVAILABLE;
+            return new ShowcaseFiles.Validation(null, "server_codec_unavailable");
         } catch (IOException | RuntimeException failure) {
-            return SavedValidation.INVALID;
+            return new ShowcaseFiles.Validation(null, "unavailable");
+        }
+        return new ShowcaseFiles.Validation(null, "unavailable");
+    }
+
+    private void finishSavedVerification(SavedBodyKey key, ShowcaseSavedLooks.Entry entry, ShowcaseFiles.Validation checked) {
+        var callbacks = savedVerifications.remove(key);
+        Path path = key.path();
+        try {
+            if (checked.verified() != null && !rememberTextures(path, checked.verified())) {
+                checked = new ShowcaseFiles.Validation(null, "unavailable");
+            }
+            for (var callback : callbacks) callback.accept(checked);
+        } finally {
+            savedReads.computeIfPresent(path, (ignored, readers) -> readers == 1 ? null : readers - 1);
+            retireSaved(entry);
         }
     }
 
-    private void completeValidation(Path path, ShowcaseSavedLooks.Entry entry, SavedValidation checked, Consumer<SavedRestore> completion) {
-        savedReads.computeIfPresent(path, (ignored, readers) -> readers == 1 ? null : readers - 1);
-        var body = entry.body();
-        Content content = checked == SavedValidation.VALID && files.retained(path) && files.usableSavedPath(path)
-                ? contents.computeIfAbsent(body.sha256(), ignored -> new Content(path, body)) : null;
-        completeRestore(new SavedRestore(content != null && content.descriptor.equals(body) ? content : null,
-                checked == SavedValidation.CODEC_UNAVAILABLE), completion);
-        retireSaved(entry);
+    private boolean rememberTextures(Path path, LookPackage.VerifiedBody verified) {
+        if (!files.retained(path) || !files.usableSavedPath(path)) return false;
+        forgetTextures(path);
+        savedTextures.put(path, verified);
+        textureCacheBytes += textureWeight(verified);
+        // Keep one exceptionally large package under its existing LOOK resource bound.
+        while (textureCacheBytes > TEXTURE_CACHE_BYTES && savedTextures.size() > 1) {
+            forgetTextures(savedTextures.keySet().iterator().next());
+        }
+        return true;
+    }
+
+    private void forgetTextures(Path path) {
+        var removed = savedTextures.remove(path);
+        if (removed != null) textureCacheBytes -= textureWeight(removed);
+    }
+
+    private static long textureWeight(LookPackage.VerifiedBody verified) {
+        // Charge every name as the maximum 256-byte LOOK name, plus string and hash entry overhead.
+        return 128L + 576L * verified.textures().size();
     }
 
     private void completeRestore(SavedRestore restored, Consumer<SavedRestore> completion) {
@@ -720,6 +814,7 @@ final class ShowcaseTransfers {
         if (entry == null || entry.blob() == null) return;
         Path path = files.saved.packagePath(entry.blob());
         if (files.retained(path) || !files.usableSavedPath(path) || savedReads.containsKey(path)) return;
+        forgetTextures(path);
         Content content = contents.get(entry.body().sha256());
         if (content != null && content.path.equals(path)) {
             if (content.references == 0) retireContent(content);

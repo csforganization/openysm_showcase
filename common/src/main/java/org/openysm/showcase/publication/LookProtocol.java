@@ -17,7 +17,7 @@ import java.util.UUID;
 
 /** Versioned independently of Showcase’s directory transport and runtime package. */
 public final class LookProtocol {
-    public static final int VERSION = 11;
+    public static final int VERSION = 12;
     public static final int CHUNK_BYTES = 24 * 1024;
     public static final int PULL_WINDOW = 8;
     public static final int BYTES_PER_MB = 1 << 20;
@@ -62,13 +62,14 @@ public final class LookProtocol {
 
     public sealed interface Request permits Hello, Select, Offer, UploadPart, Pull, PullAck, CancelPull,
             Cosmetics, Manager, ChangeLimits, Revoke, RunModelEvent, RunFormAction, Inspect, Restore,
-            MaidSelect, MaidAct, MaidValues, MaidForm, MaidEvent {}
+            MaidSelect, MaidAct, MaidValues, MaidForm, MaidEvent, MaidTexture {}
     public record Hello(boolean localOnly, boolean maidModels) implements Request {}
     public record Select(long intent, Mode mode, String directory, String texture) implements Request {}
     public enum MaidAction { DIRECTORY, UPLOAD, RESET, CANCEL, VANILLA, LOCAL, PUBLIC }
     /** Positive edit IDs use the corresponding negative intent for the shared upload lane. */
     public record MaidSelect(long requestId, int entityId, UUID maid, MaidAction action,
                              String model, String texture) implements Request {}
+    public record MaidTexture(long requestId, UUID maid, long revision, String texture) implements Request {}
     public record MaidAct(UUID maid, long revision, boolean setAction, String action, int ticks,
                           boolean locked) implements Request {}
     public record MaidValues(UUID maid, long revision, Map<String, Float> values) implements Request {}
@@ -222,6 +223,10 @@ public final class LookProtocol {
             case MaidEvent m -> {
                 b.writeByte(19); b.writeUUID(m.maid); b.writeVarLong(m.revision); arguments(b, m.arguments);
             }
+            case MaidTexture m -> {
+                b.writeByte(20); b.writeVarLong(m.requestId); b.writeUUID(m.maid); b.writeVarLong(m.revision);
+                text(b, m.texture);
+            }
         }
     }
 
@@ -248,6 +253,7 @@ public final class LookProtocol {
             case 17 -> new MaidValues(b.readUUID(), b.readVarLong(), values(b));
             case 18 -> new MaidForm(b.readUUID(), b.readVarLong(), form(b));
             case 19 -> new MaidEvent(b.readUUID(), b.readVarLong(), arguments(b));
+            case 20 -> new MaidTexture(b.readVarLong(), b.readUUID(), b.readVarLong(), text(b));
             default -> throw new IllegalArgumentException("Unknown showcase request");
         };
         exact(b);

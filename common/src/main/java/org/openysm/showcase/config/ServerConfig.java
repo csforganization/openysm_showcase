@@ -57,7 +57,7 @@ public class ServerConfig {
         showcaseDefaultMode = builder.comment("Initial appearance mode for players without a saved choice (VANILLA, LOCAL, PUBLIC)")
                 .defineEnum("DefaultAppearanceMode", Mode.LOCAL);
         showcaseDefaultMaidMode = builder.comment("Initial appearance mode for Touhou maids without a saved choice")
-                .defineEnum("DefaultMaidAppearanceMode", Mode.LOCAL);
+                .defineEnum("DefaultMaidAppearanceMode", Mode.VANILLA);
         showcaseUploads = builder.comment("Allow players to upload new public model packages")
                 .define("AllowUploads", DEFAULT_LIMITS.uploads());
         showcaseUploadMb = builder.comment(UPLOAD_COMMENT).defineInRange(UPLOAD_KEY,
@@ -88,7 +88,7 @@ public class ServerConfig {
     }
 
     public static Mode getShowcaseDefaultMaidMode() {
-        return showcaseSpec == null || !showcaseSpec.isLoaded() ? Mode.LOCAL : showcaseDefaultMaidMode.get();
+        return showcaseSpec == null || !showcaseSpec.isLoaded() ? Mode.VANILLA : showcaseDefaultMaidMode.get();
     }
 
     public static void saveShowcaseSettings(LookProtocol.Limits limits, Mode defaultMode, Mode defaultMaidMode) {

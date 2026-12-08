@@ -243,7 +243,7 @@ final class ShowcaseFiles {
 
     static Validation validate(Path path, Offer offer) {
         try {
-            return verifyDescriptor(LookPackage.validate(path, offer.packedBytes(), offer.unpackedBytes()), offer);
+            return verifyDescriptor(LookPackage.verifyBody(path, offer.packedBytes(), offer.unpackedBytes()), offer);
         } catch (IOException | RuntimeException e) {
             return invalidPackage(e);
         }
@@ -252,7 +252,7 @@ final class ShowcaseFiles {
     /** The network decoder already allocated these chunks. Validate the same bytes without staging a copy. */
     static Validation validate(List<byte[]> chunks, Offer offer) {
         try (var source = new ChunkInput(chunks)) {
-            return verifyDescriptor(LookPackage.validate(source, offer.packedBytes(), offer.unpackedBytes()), offer);
+            return verifyDescriptor(LookPackage.verifyBody(source, offer.packedBytes(), offer.unpackedBytes()), offer);
         } catch (IOException | RuntimeException e) {
             return invalidPackage(e);
         }
@@ -275,12 +275,13 @@ final class ShowcaseFiles {
         }
     }
 
-    private static Validation verifyDescriptor(LookPackage.Descriptor descriptor, Offer offer) {
+    private static Validation verifyDescriptor(LookPackage.VerifiedBody verified, Offer offer) {
+        var descriptor = verified.descriptor();
         if (descriptor.packedBytes() != offer.packedBytes() || descriptor.unpackedBytes() != offer.unpackedBytes()) {
             return new Validation(null, "invalid_package", "declared size differs from decoded body");
         }
         if (!descriptor.sha256().equals(offer.sha256())) return new Validation(null, "hash_mismatch");
-        return new Validation(descriptor, "published");
+        return new Validation(descriptor, "published", "", verified);
     }
 
     private static final class ChunkInput extends InputStream {
@@ -317,7 +318,11 @@ final class ShowcaseFiles {
         }
     }
 
-    record Validation(LookPackage.Descriptor descriptor, String status, String detail) {
+    record Validation(LookPackage.Descriptor descriptor, String status, String detail, LookPackage.VerifiedBody verified) {
+        Validation(LookPackage.Descriptor descriptor, String status, String detail) {
+            this(descriptor, status, detail, null);
+        }
+
         Validation(LookPackage.Descriptor descriptor, String status) {
             this(descriptor, status, "");
         }

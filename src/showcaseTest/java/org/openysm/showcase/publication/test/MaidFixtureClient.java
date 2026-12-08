@@ -25,6 +25,8 @@ import org.openysm.showcase.capability.ProjectileCapability;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.network.chat.contents.TranslatableContents;
+import org.openysm.showcase.client.ClientModelCatalog;
+import org.openysm.showcase.client.ClientModelManager;
 import org.openysm.showcase.client.gui.AnimationRouletteScreen;
 import org.openysm.showcase.client.gui.PlayerModelScreen;
 import org.openysm.showcase.client.gui.ShowcaseModeScreen;
@@ -57,6 +59,8 @@ import java.util.function.Predicate;
 public final class MaidFixtureClient implements ClientModInitializer {
     private static final String SHOWCASE = "gui.openysm_showcase.showcase.";
     private static final String PREFIX = SHOWCASE + "maid.";
+    private static final String TEXTURE = "gui.openysm_showcase.model.texture";
+    private static final String DONE = "gui.openysm_showcase.config.done";
     private static final int TARGET_OUTLINE = 0xFFFFCC55;
     private static final Map<UUID, Draw> DRAWS = new HashMap<>();
     private static final AtomicLong REQUESTS = new AtomicLong();
@@ -65,6 +69,7 @@ public final class MaidFixtureClient implements ClientModInitializer {
     private static final Map<UUID, LookProtocol.MaidAppearance> APPEARANCES = new ConcurrentHashMap<>();
     private static final Map<UUID, LookProtocol.MaidState> PLAYBACK = new ConcurrentHashMap<>();
     private static final Map<UUID, LookProtocol.MaidFormApplied> FORMS = new ConcurrentHashMap<>();
+    private static final Map<UUID, Long> APPEARANCE_PACKETS = new ConcurrentHashMap<>();
     private static final Map<UUID, Long> STATE_PACKETS = new ConcurrentHashMap<>();
     private record Draw(String body, long count, int cubes, String texture, float roll, float syncPitch, boolean sitting, float walkSpeed,
                         float footWorldY, float footLift, String clip) {}
@@ -90,6 +95,7 @@ public final class MaidFixtureClient implements ClientModInitializer {
 
     public static void observeAppearance(LookProtocol.MaidAppearance appearance) {
         APPEARANCES.put(appearance.maid(), appearance);
+        APPEARANCE_PACKETS.merge(appearance.maid(), 1L, Long::sum);
         PLAYBACK.put(appearance.maid(), new LookProtocol.MaidState(appearance.maid(), appearance.revision(), appearance.playback()));
     }
 
@@ -161,6 +167,13 @@ public final class MaidFixtureClient implements ClientModInitializer {
                 }
             }
         }
+        if (screen instanceof MaidModelScreen) {
+            state.append("canClearLocal=").append(widget(screen, buttonKey(PREFIX + "clear_local")) != null).append('\n');
+            state.append("textureButton=").append(widget(screen, buttonKey(TEXTURE)) != null).append('\n');
+        } else if (screen instanceof ModernPlayerTextureScreen textures) {
+            state.append("textureModel=").append(ClientModelCatalog.displayPath(textures.modelId)).append('\n');
+            state.append("selectedTexture=").append(textures.currentTextureName()).append('\n');
+        }
         var pos = client.player.position();
         state.append("playerPos=").append(pos).append('\n');
         double expectedZ = role.equals("Publisher") ? 5.7 : 4.7;
@@ -171,6 +184,7 @@ public final class MaidFixtureClient implements ClientModInitializer {
         state.append("requests=").append(REQUESTS.get()).append('\n');
         state.append("width=").append(client.getWindow().getGuiScaledWidth()).append('\n');
         state.append("height=").append(client.getWindow().getGuiScaledHeight()).append('\n');
+        state.append("packs=").append(WireTap.PACK_CALLS.get()).append('\n');
         state.append("offers=").append(WireTap.OFFERS.get()).append('\n');
         state.append("up=").append(WireTap.UP_BYTES.get()).append('\n');
         state.append("pulls=").append(WireTap.PULLS.get()).append('\n');
@@ -196,12 +210,19 @@ public final class MaidFixtureClient implements ClientModInitializer {
             if (appearance != null) {
                 state.append("mode").append(i).append('=').append(appearance.mode()).append('\n');
                 state.append("revision").append(i).append('=').append(appearance.revision()).append('\n');
+                state.append("wireModel").append(i).append('=').append(appearance.model()).append('\n');
+                state.append("wireTexture").append(i).append('=').append(appearance.texture()).append('\n');
+                state.append("sha").append(i).append('=').append(appearance.sha256()).append('\n');
+                state.append("packed").append(i).append('=').append(appearance.packedBytes()).append('\n');
+                state.append("unpacked").append(i).append('=').append(appearance.unpackedBytes()).append('\n');
+                state.append("appearancePackets").append(i).append('=').append(APPEARANCE_PACKETS.get(uuid)).append('\n');
             }
             var packet = PLAYBACK.get(uuid);
             if (packet != null) {
                 state.append("playRevision").append(i).append('=').append(packet.revision()).append('\n');
                 state.append("action").append(i).append('=').append(packet.playback().action()).append('\n');
                 state.append("start").append(i).append('=').append(packet.playback().start()).append('\n');
+                state.append("end").append(i).append('=').append(packet.playback().end()).append('\n');
                 state.append("locked").append(i).append('=').append(packet.playback().locked()).append('\n');
                 state.append("statePackets").append(i).append('=').append(STATE_PACKETS.getOrDefault(uuid, 0L)).append('\n');
             }
@@ -293,7 +314,7 @@ public final class MaidFixtureClient implements ClientModInitializer {
                     check(client.gui.screen() instanceof MaidModelScreen, "Showcase icon failed to open the maid picker");
                 }
             }
-            case "choose" -> {
+            case "card", "current-card" -> {
                 check(screen instanceof MaidModelScreen, "Expected the maid model picker");
                 var search = screen.children().stream().filter(EditBox.class::isInstance)
                         .map(EditBox.class::cast).findFirst().orElseThrow();
@@ -305,19 +326,48 @@ public final class MaidFixtureClient implements ClientModInitializer {
                             check(screen.charTyped(new CharacterEvent(codepoint)), "Picker did not accept search input"));
                     screen.mouseClicked(new MouseButtonEvent(0, 0, new MouseButtonInfo(0, 0)), false);
                 }
-                var card = widget(screen, candidate -> candidate instanceof ModelButton model
+                var card = (ModelButton) widget(screen, candidate -> candidate instanceof ModelButton model
                         && model.targetModelId().endsWith(action[1]));
                 if (card == null) return false;
+                boolean currentCard = action[0].equals("current-card");
+                if (currentCard && ClientModelManager.getModelContext(card.targetModelId()).isEmpty()) return false;
                 click(screen, card);
-                check(client.gui.screen() instanceof ModernPlayerTextureScreen, "Model card did not open the real preview");
+                if (currentCard) {
+                    check(client.gui.screen() == screen, "Pressing the current Public card opened consent or left the picker");
+                } else {
+                    check(client.gui.screen() == screen || client.gui.screen() instanceof ConfirmScreen,
+                            "Model card did not act directly from the picker");
+                }
             }
-            case "preview" -> {
-                check(screen instanceof ModernPlayerTextureScreen, "Expected the shared texture and animation preview");
-                var preview = (ModernPlayerTextureScreen) screen;
-                preview.selectTexture(action[1]);
-                preview.selectAnimation(action[2]);
-                check(preview.currentTextureName().equals(action[1]) && preview.currentAnimation().equals(action[2]),
-                        "Preview did not retain selected texture and animation");
+            case "textures" -> {
+                check(screen instanceof MaidModelScreen, "Expected the maid picker with the applied model");
+                var button = widget(screen, buttonKey(TEXTURE));
+                if (button == null) return false;
+                var search = screen.children().stream().filter(EditBox.class::isInstance)
+                        .map(EditBox.class::cast).findFirst().orElseThrow();
+                check(button.getX() + button.getWidth() <= search.getX(), "Texture button was not in the left panel");
+                click(screen, button);
+                check(client.gui.screen() instanceof ModernPlayerTextureScreen, "Left texture button did not open the current look");
+                var textures = (ModernPlayerTextureScreen) client.gui.screen();
+                check(ClientModelCatalog.displayPath(textures.modelId).equals(action[1])
+                                && textures.currentTextureName().equals(action[2]),
+                        "Texture screen opened for a look other than the applied model and texture");
+                if (textures.modelId.startsWith("showcase:")) {
+                    check(!ClientModelManager.getModelAssemblyMap().containsKey(textures.modelId),
+                            "The approved runtime unexpectedly resolved as a model catalog card");
+                }
+                check(widget(textures, buttonKey(PREFIX + "apply"), false) == null
+                                && widget(textures, buttonKey(PREFIX + "share"), false) == null,
+                        "Texture picker still showed a separate Apply or Share action");
+            }
+            case "texture" -> {
+                check(screen instanceof ModernPlayerTextureScreen, "Expected the current model's texture grid");
+                ScenarioClient.chooseTexture((ModernPlayerTextureScreen) screen, action[1]);
+            }
+            case "texture-back" -> {
+                check(screen instanceof ModernPlayerTextureScreen, "Expected the current model's texture grid before Back");
+                click(screen, requiredWidget(screen, DONE));
+                check(client.gui.screen() instanceof MaidModelScreen, "Texture Back did not return to the picker");
             }
             case "mode" -> {
                 check(screen instanceof MaidModelScreen, "Expected mode controls on the real maid picker");
@@ -436,29 +486,15 @@ public final class MaidFixtureClient implements ClientModInitializer {
                 check(cycle.getValue() == mode, "Could not choose maid default " + mode);
                 click(screen, requiredWidget(screen, "gui.openysm_showcase.config.save"));
             }
-            case "preview-back", "picker-back" -> {
-                boolean preview = action[0].equals("preview-back");
-                check(preview ? screen instanceof ModernPlayerTextureScreen : screen instanceof MaidModelScreen,
-                        "Unexpected screen for " + action[0]);
-                screen.onClose();
-                if (preview) check(client.gui.screen() instanceof MaidModelScreen, "Preview Back did not return to picker");
-                else if (action[1].equals("world")) check(client.gui.screen() == null, "Out-of-reach picker did not close to world");
+            case "picker-back" -> {
+                check(screen instanceof MaidModelScreen, "Expected the maid picker before Back");
+                click(screen, requiredWidget(screen, "gui.back"));
+                if (action[1].equals("world")) check(client.gui.screen() == null, "Out-of-reach picker did not close to world");
             }
-            case "apply", "share", "clear_local", "restore", "confirm", "cancel" -> {
-                boolean confirm = action[0].equals("confirm") || action[0].equals("cancel");
-                check(confirm ? screen instanceof ConfirmScreen : screen instanceof ModernPlayerTextureScreen,
-                        "Unexpected preview screen for " + action[0]);
-                String key = switch (action[0]) {
-                    case "confirm" -> PREFIX + "share";
-                    case "cancel" -> "gui.cancel";
-                    default -> PREFIX + action[0];
-                };
-                var button = widget(screen, buttonKey(key));
-                if (button == null) return false;
-                click(screen, button);
-                if (action[0].equals("share")) {
-                    check(client.gui.screen() instanceof ConfirmScreen, "Server upload skipped confirmation");
-                }
+            case "confirm", "cancel" -> {
+                if (!(screen instanceof ConfirmScreen)) return false;
+                click(screen, requiredWidget(screen, action[0].equals("confirm") ? PREFIX + "confirm_upload" : "gui.cancel"));
+                check(client.gui.screen() instanceof MaidModelScreen, "Consent did not return to the maid picker");
             }
             case "window" -> client.getWindow().setWindowed(Integer.parseInt(action[1]), Integer.parseInt(action[2]));
             case "close-native" -> {
@@ -481,6 +517,24 @@ public final class MaidFixtureClient implements ClientModInitializer {
                     ClientPlayNetworking.send(new LookProtocol.ToServer(new LookProtocol.MaidAct(maid.getUUID(),
                             appearance.revision(), true, "extra2", 40, true)));
                 }
+            }
+            case "deny-texture", "stale-texture" -> {
+                var maid = maids[Integer.parseInt(action[1])];
+                if (maid == null) return false;
+                boolean stale = action[0].equals("stale-texture");
+                check(ShowcaseMaidClient.canEdit(maid) == stale && client.player.distanceToSqr(maid) < 25,
+                        "Texture probe must be sent in range by the intended owner or ordinary observer");
+                var appearance = APPEARANCES.get(maid.getUUID());
+                check(appearance != null && appearance.mode() == LookProtocol.Mode.PUBLIC
+                                && !appearance.texture().equals(action[2]),
+                        "Texture probe needs the confirmed Public appearance and a different texture");
+                long revision = appearance.revision();
+                if (stale) {
+                    revision = Long.parseLong(action[3]);
+                    check(revision > 0 && revision != appearance.revision(), "Texture probe needs an earlier Public revision");
+                }
+                ClientPlayNetworking.send(new LookProtocol.ToServer(new LookProtocol.MaidTexture(90_002,
+                        maid.getUUID(), revision, action[2])));
             }
             case "screenshot" -> Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
                 try (image) {

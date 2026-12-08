@@ -19,8 +19,11 @@ import java.security.DigestInputStream;
 import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Objects;
+import java.util.Set;
 
 /** Versioned, render-only player assets. No legacy serialization or client assembly runs here. */
 public final class LookPackage {
@@ -36,6 +39,9 @@ public final class LookPackage {
     private LookPackage() {}
 
     public record Descriptor(String sha256, int packedBytes, int unpackedBytes) {}
+
+    /** The descriptor and main-entity texture names verified from the same frame. */
+    public record VerifiedBody(Descriptor descriptor, Set<String> textures) {}
 
     /** Stable diagnostic categories; they do not change the runtime package format. */
     public enum Problem { AUDIO, EXPRESSION, RESOURCE, TEXTURE, SIZE, PACKED_SIZE }
@@ -108,20 +114,37 @@ public final class LookPackage {
 
     /** Streams the file once to check its schema and hash, discarding pixel and sound bytes using a fixed buffer. */
     public static Descriptor validate(Path source, int maxPacked, int maxUnpacked) throws IOException {
-        checkLimits(maxPacked, maxUnpacked);
-        try (var channel = FileChannel.open(source, java.nio.file.StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-            long length = channel.size();
-            if (length > maxPacked) throw invalid("packed size limit exceeded");
-            return validate(Channels.newInputStream(channel), (int) length, maxUnpacked);
-        }
+        return validate(source, maxPacked, maxUnpacked, false).descriptor();
     }
 
     /** Validates the exact finite body without closing the caller's stream. */
     public static Descriptor validate(InputStream source, int packedBytes, int maxUnpacked) throws IOException {
+        return validate(source, packedBytes, maxUnpacked, false).descriptor();
+    }
+
+    public static VerifiedBody verifyBody(Path source, int maxPacked, int maxUnpacked) throws IOException {
+        return validate(source, maxPacked, maxUnpacked, true);
+    }
+
+    public static VerifiedBody verifyBody(InputStream source, int packedBytes, int maxUnpacked) throws IOException {
+        return validate(source, packedBytes, maxUnpacked, true);
+    }
+
+    private static VerifiedBody validate(Path source, int maxPacked, int maxUnpacked, boolean textures) throws IOException {
+        checkLimits(maxPacked, maxUnpacked);
+        try (var channel = FileChannel.open(source, java.nio.file.StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            long length = channel.size();
+            if (length > maxPacked) throw invalid("packed size limit exceeded");
+            return validate(Channels.newInputStream(channel), (int) length, maxUnpacked, textures);
+        }
+    }
+
+    private static VerifiedBody validate(InputStream source, int packedBytes, int maxUnpacked, boolean textures) throws IOException {
         MessageDigest sha256 = digest();
-        int unpacked = decode(new DigestInputStream(source, sha256), packedBytes, maxUnpacked, false).unpackedBytes();
+        Decoded decoded = decode(new DigestInputStream(source, sha256), packedBytes, maxUnpacked, false);
         if (source.read() != -1) throw invalid("trailing packed bytes");
-        return descriptor(sha256, packedBytes, unpacked);
+        return new VerifiedBody(descriptor(sha256, packedBytes, decoded.unpackedBytes()),
+                textures ? Collections.unmodifiableSet(new HashSet<>(decoded.model().mainEntity.textures.keySet())) : Set.of());
     }
 
     static boolean validFormId(String id) {

@@ -17,6 +17,8 @@ import org.openysm.showcase.client.ClientModelManager;
 import org.openysm.showcase.client.entity.PlayerPreviewEntity;
 import org.openysm.showcase.client.gui.PlayerModelScreen;
 import org.openysm.showcase.client.gui.ShowcaseModeScreen.ModeButton;
+import org.openysm.showcase.client.gui.button.FlatColorButton;
+import org.openysm.showcase.client.gui.button.IconButton;
 import org.openysm.showcase.client.gui.button.ModIconButton;
 import org.openysm.showcase.client.gui.button.ModelButton;
 import org.openysm.showcase.client.model.ModelAssembly;
@@ -25,6 +27,7 @@ import org.openysm.showcase.internal.gui.ModernPlayerTextureScreen;
 import org.openysm.showcase.model.BundledModels;
 import org.openysm.showcase.publication.LookProtocol.Mode;
 import org.openysm.showcase.publication.client.ShowcaseMaidClient;
+import org.openysm.showcase.publication.client.ShowcaseMaidClient.RenderLook;
 
 import java.util.EnumMap;
 import java.util.Locale;
@@ -37,16 +40,19 @@ public final class MaidModelScreen extends PlayerModelScreen {
     private final @Nullable ShowcaseMaidClient.Target target;
     private final PlayerPreviewEntity currentPreview = new PlayerPreviewEntity();
     private final EnumMap<Mode, ModeButton> modeButtons = new EnumMap<>(Mode.class);
+    private Button textureButton;
     private Button clearLocal;
     private Button forgetSaved;
     private @Nullable Component publicModeTooltip;
     private @Nullable Component forgetTooltip;
     private ModIconButton favorite;
-    private @Nullable String waitingModel;
+    private @Nullable PendingSelection pendingSelection;
     private long modelWaitUntil;
     private long nextDirectoryAttempt;
     private @Nullable Component notice;
     private long request;
+
+    private record PendingSelection(String model, Mode mode) {}
 
     public MaidModelScreen(TamableAnimal maid) {
         super(text("title"), false);
@@ -70,10 +76,15 @@ public final class MaidModelScreen extends PlayerModelScreen {
             modeButtons.put(mode, control);
             modeY += 15;
         }
+        moveFolderBackButton();
         favorite = addRenderableWidget(new ModIconButton(guiLeft + 5, guiTop + 65, this::currentModel));
         favorite.setTooltip(Tooltip.create(text("favorite")));
         updateFavorite();
         addRenderableWidget(button(CommonComponents.GUI_BACK, guiLeft + 5, pageY - 1, buttonWidth, this::onClose));
+        Component textureLabel = Component.translatable("gui.openysm_showcase.model.texture");
+        textureButton = addRenderableWidget(new FlatColorButton(guiLeft + 5, pageY + 18, buttonWidth, 14,
+                textureLabel, ignored -> openCurrentTextures()));
+        textureButton.setTooltip(Tooltip.create(textureLabel));
 
         int gridLeft = guiLeft + previewWidth + 8;
         int gridRight = guiLeft + panelWidth - 4;
@@ -90,57 +101,150 @@ public final class MaidModelScreen extends PlayerModelScreen {
         updatePickerControls();
     }
 
+    private void moveFolderBackButton() {
+        // The shared picker puts the folder arrow where this picker has its mode controls.
+        for (var child : children()) {
+            if (child instanceof IconButton folderBack && folderBack.getX() == guiLeft + previewWidth - 25
+                    && folderBack.getY() == guiTop + 27) {
+                folderBack.setY(guiTop + 65);
+                break;
+            }
+        }
+    }
+
     @Override
     public ModelButton createModelButton(int x, int y, boolean locked, PlayerPreviewEntity preview,
                                          ModelAssembly assembly, String modelId) {
         return new ModelButton(x, y, locked, preview, assembly, modelId) {
             @Override
             public void onPress(InputWithModifiers input) {
-                if (!locked && activeTarget()) openDraft(modelId);
+                if (!locked) selectCard(modelId);
+            }
+
+            @Override
+            protected void extractContents(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+                super.extractContents(g, mouseX, mouseY, partialTick);
+                if (activeTarget() && target.isCurrentModel(modelId)) {
+                    int left = getX(), top = getY();
+                    int right = left + getWidth() - 1, bottom = top + getHeight() - 1;
+                    int color = 0xFFF3EEE0;
+                    g.horizontalLine(left, right, top, color);
+                    g.horizontalLine(left, right, bottom, color);
+                    g.verticalLine(left, top + 1, bottom, color);
+                    g.verticalLine(right, top + 1, bottom, color);
+                }
             }
         };
     }
 
-    private void openDraft(String modelId) {
+    private void selectCard(String model) {
+        if (!canChoose()) return;
+        Mode mode = target.mode();
+        if (mode == Mode.PUBLIC && !target.canShare()) return;
+        if (target.isCurrentModel(model) && (mode != Mode.LOCAL || !target.inheritsDefaultMode())) return;
         notice = null;
-        waitingModel = modelId;
-        modelWaitUntil = Util.getMillis() + MODEL_WAIT_MILLIS;
-        nextDirectoryAttempt = 0;
-        openDraftWhenReady();
+        request = 0;
+        if (mode == Mode.PUBLIC && isDirectory(model)) {
+            String texture = ClientModelManager.getModelContext(model).map(MaidModelScreen::defaultTexture).orElse("");
+            record(target.selectModel(model, texture, null));
+        } else {
+            pendingSelection = new PendingSelection(model, mode);
+            modelWaitUntil = Util.getMillis() + MODEL_WAIT_MILLIS;
+            nextDirectoryAttempt = 0;
+            selectWhenReady();
+        }
+        updatePickerControls();
     }
 
-    private void openDraftWhenReady() {
-        String modelId = waitingModel;
-        if (modelId == null) return;
+    private static boolean isDirectory(String model) {
+        return ClientModelManager.isServerDirectoryModel(model) || BundledModels.contains(model);
+    }
+
+    private void selectWhenReady() {
+        var selection = pendingSelection;
+        if (selection == null) return;
+        String model = selection.model();
         long now = Util.getMillis();
-        if (!activeTarget() || now >= modelWaitUntil || !ClientModelManager.getModelAssemblyMap().containsKey(modelId)) {
-            waitingModel = null;
+        if (!activeTarget() || !target.canLocalEdit() || target.mode() != selection.mode()) {
+            pendingSelection = null;
+            notice = text("selection_cancelled");
+            return;
+        }
+        if (now >= modelWaitUntil || !ClientModelManager.getModelAssemblyMap().containsKey(model)) {
+            pendingSelection = null;
             notice = text("model_missing");
             return;
         }
-        if (now >= nextDirectoryAttempt && ClientModelManager.isDirectoryModelDeferred(modelId)) {
-            ClientModelManager.requestDirectoryModel(modelId);
+        if (now >= nextDirectoryAttempt && ClientModelManager.isDirectoryModelDeferred(model)) {
+            ClientModelManager.requestDirectoryModel(model);
             nextDirectoryAttempt = now + DIRECTORY_RETRY_MILLIS;
         }
-        var model = ClientModelManager.getModelContext(modelId).orElse(null);
-        if (model != null) {
-            waitingModel = null;
-            if (model.getAnimationBundle().getTextures().isEmpty()) notice = text("model_missing");
-            else minecraft.gui.setScreen(new MaidTextureScreen(modelId, model));
+        var assembly = ClientModelManager.getModelContext(model).orElse(null);
+        if (assembly == null) return;
+        pendingSelection = null;
+        String texture = defaultTexture(assembly);
+        if (texture == null) {
+            notice = text("model_missing");
+            return;
+        }
+        if (selection.mode() == Mode.PUBLIC) confirmShare(model, texture);
+        else record(target.selectModel(model, texture, null));
+    }
+
+    private static @Nullable String defaultTexture(ModelAssembly assembly) {
+        var bundle = assembly.getAnimationBundle();
+        var textures = bundle.getTextures();
+        if (textures.isEmpty()) return null;
+        String preferred = bundle.getDefaultTextureName();
+        return preferred != null && textures.containsKey(preferred) ? preferred : textures.getKeyAt(0);
+    }
+
+    private void confirmShare(String model, String texture) {
+        if (!target.canShare()) {
+            notice = shareGate();
+            return;
+        }
+        String hash = ClientModelManager.localShowcaseSourceHash(model);
+        if (hash == null) {
+            notice = text("local_source_required");
+            return;
+        }
+        minecraft.gui.setScreen(new ConfirmScreen(confirmed -> {
+            if (confirmed) {
+                if (!activeTarget() || !target.canShare()) notice = shareGate();
+                else if (target.mode() != Mode.PUBLIC) notice = text("selection_cancelled");
+                else if (isDirectory(model) || !hash.equals(ClientModelManager.localShowcaseSourceHash(model))) {
+                    notice = text("source_changed");
+                } else if (!busy()) record(target.selectModel(model, texture, hash));
+            }
+            minecraft.gui.setScreen(this);
+        }, text("confirm"), text("confirm_body", ClientModelCatalog.displayPath(model), texture),
+                text("confirm_upload"), CommonComponents.GUI_CANCEL));
+    }
+
+    private void openCurrentTextures() {
+        if (!textureButton.active || !canChoose()) return;
+        Mode mode = target.mode();
+        if (mode == Mode.PUBLIC && !target.canShare()) return;
+        var look = target.currentLook();
+        if (look != null && !look.assembly().getAnimationBundle().getTextures().isEmpty()) {
+            notice = null;
+            request = 0;
+            minecraft.gui.setScreen(new MaidTextureScreen(look, mode));
         }
     }
 
     @Override
     public void tick() {
         super.tick();
+        selectWhenReady();
         updatePickerControls();
         updateFavorite();
-        openDraftWhenReady();
     }
 
     @Override
     public void removed() {
-        waitingModel = null;
+        pendingSelection = null;
         currentPreview.resetModel();
         super.removed();
     }
@@ -179,8 +283,8 @@ public final class MaidModelScreen extends PlayerModelScreen {
                         0.0625f, mouseX, mouseY, living);
             }
         }
-        centered(g, feedback(null), guiLeft + previewWidth + 3 + (panelWidth - previewWidth - 3) / 2,
-                feedbackY(), panelWidth - previewWidth - 11);
+        renderFeedback(g, feedback(chooseHint()), mouseX, mouseY, guiLeft + previewWidth + 8,
+                guiLeft + panelWidth - 4, feedbackY());
     }
 
     private int feedbackY() {
@@ -203,6 +307,10 @@ public final class MaidModelScreen extends PlayerModelScreen {
         return request != 0 && ShowcaseMaidClient.pending(request);
     }
 
+    private boolean canChoose() {
+        return activeTarget() && target.canLocalEdit() && !busy() && pendingSelection == null;
+    }
+
     private static String modeKey(Mode mode) {
         return "mode." + mode.name().toLowerCase(Locale.ROOT);
     }
@@ -211,6 +319,7 @@ public final class MaidModelScreen extends PlayerModelScreen {
         if (!activeTarget() || !target.canLocalEdit() || busy()
                 || target.mode() == mode && !target.inheritsDefaultMode()) return;
         if (mode == Mode.PUBLIC && !target.canShare()) return;
+        pendingSelection = null;
         record(target.setMode(mode));
         updatePickerControls();
     }
@@ -230,9 +339,12 @@ public final class MaidModelScreen extends PlayerModelScreen {
             publicModeTooltip = publicHint;
             modeButtons.get(Mode.PUBLIC).setTooltip(Tooltip.create(publicHint));
         }
-        clearLocal.active = editable && target.hasLocalOverride();
+        var look = editable && pendingSelection == null && (selection != Mode.PUBLIC || canShare)
+                ? target.currentLook() : null;
+        textureButton.active = look != null && !look.assembly().getAnimationBundle().getTextures().isEmpty();
+        clearLocal.active = editable && pendingSelection == null && target.hasLocalOverride();
         // Forget selects an empty PUBLIC appearance. Only offer it while already in PUBLIC.
-        forgetSaved.active = editable && canShare && selection == Mode.PUBLIC && target.hasSavedLook();
+        forgetSaved.active = editable && pendingSelection == null && canShare && selection == Mode.PUBLIC && target.hasSavedLook();
         Component forgetHint = !canShare ? shareGate() : selection == Mode.PUBLIC
                 ? text("forget_saved_hint") : text("forget_saved_public_hint");
         if (!forgetHint.equals(forgetTooltip)) {
@@ -250,7 +362,7 @@ public final class MaidModelScreen extends PlayerModelScreen {
 
     private void forgetSaved() {
         if (forgetSaved.active) {
-            record(target.apply("", "", true));
+            record(target.forgetPublic());
             updatePickerControls();
         }
     }
@@ -266,9 +378,18 @@ public final class MaidModelScreen extends PlayerModelScreen {
         return text("share_unavailable");
     }
 
-    private Component feedback(@Nullable Component nextStep) {
+    private Component chooseHint() {
+        if (!activeTarget() || !target.canLocalEdit() || target.mode() == Mode.PUBLIC && !target.canShare()) return shareGate();
+        return text(switch (target.mode()) {
+            case VANILLA -> "choose_model_vanilla";
+            case LOCAL -> "choose_model_local";
+            case PUBLIC -> "choose_model_public";
+        });
+    }
+
+    private Component feedback(Component nextStep) {
         if (!activeTarget()) return text("unavailable");
-        if (waitingModel != null) return text("loading");
+        if (pendingSelection != null) return text("loading");
         if (notice != null) return notice;
         if (request != 0) {
             String status = ShowcaseMaidClient.status(request);
@@ -276,16 +397,24 @@ public final class MaidModelScreen extends PlayerModelScreen {
                 if ("unavailable".equals(status)) return text("server_untracked");
                 if ("denied".equals(status)) return text("share_owner");
                 if ("published".equals(status)) return text("published");
+                if ("source_changed".equals(status)) return text("source_changed");
                 String key = PREFIX + "status." + status;
                 return Language.getInstance().has(key) ? Component.translatable(key)
                         : Component.translatable(PREFIX + "status.unknown_code", status);
             }
         }
         if (busy()) return Component.translatable(PREFIX + "status.waiting");
-        if (!target.canLocalEdit() || (!target.sharedAvailable() && (nextStep == null || target.mode() == Mode.PUBLIC))) {
-            return shareGate();
+        return nextStep;
+    }
+
+    private void renderFeedback(GuiGraphicsExtractor g, Component message, int mouseX, int mouseY,
+                                int left, int right, int y) {
+        int maxWidth = right - left;
+        centered(g, message, (left + right) / 2, y, maxWidth);
+        if (mouseX >= left && mouseX < right && mouseY >= y && mouseY < y + font.lineHeight
+                && font.width(message) > maxWidth) {
+            g.setTooltipForNextFrame(font, message, mouseX, mouseY);
         }
-        return nextStep == null ? text("choose_model") : nextStep;
     }
 
     private void centered(GuiGraphicsExtractor g, Component message, int center, int y, int maxWidth) {
@@ -298,159 +427,72 @@ public final class MaidModelScreen extends PlayerModelScreen {
         return Button.builder(label, ignored -> action.run()).bounds(x, y, width, 18).build();
     }
 
-    /** Uses the shared compact-capable preview without borrowing or changing a player's appearance. */
+    /** Edits the resolved current look, including uploaded assemblies outside the card catalog. */
     private final class MaidTextureScreen extends ModernPlayerTextureScreen {
-        private String texture;
-        private Button apply;
-        private Button back;
-        private @Nullable Component lastApplyHint;
+        private final Mode mode;
+        private RenderLook expected;
+        private @Nullable String requestedTexture;
 
-        private MaidTextureScreen(String modelId, ModelAssembly model) {
-            super(MaidModelScreen.this, modelId, model, text("draft"), true);
-            String current = modelId.equals(target.currentModel()) ? target.currentTexture() : "";
-            String preferred = model.getAnimationBundle().getDefaultTextureName();
-            texture = validTexture(current) ? current : validTexture(preferred) ? preferred : textureMap.getKeyAt(0);
-        }
-
-        @Override
-        protected void init() {
-            super.init();
-            removeWidget(saveBtn);
-            saveBtn.visible = false;
-            int gap = 4;
-            int w = (panelRight - panelLeft - gap) / 2;
-            int y = panelBottom - 56;
-            apply = addRenderableWidget(button(applyLabel(), panelLeft, y, w, this::commit));
-            back = addRenderableWidget(button(CommonComponents.GUI_BACK, panelLeft + w + gap, y,
-                    panelRight - panelLeft - w - gap, this::onClose));
-            lastApplyHint = null;
-            updateControls();
+        private MaidTextureScreen(RenderLook look, Mode mode) {
+            super(MaidModelScreen.this, look.model(), look.assembly(), text("textures"), true);
+            this.expected = look;
+            this.mode = mode;
         }
 
         @Override
         protected boolean isPreviewAvailable() {
-            return activeTarget() && ClientModelManager.getModelAssemblyMap().get(modelId) == renderContext;
+            if (!activeTarget() || target.mode() != mode) return false;
+            var current = target.currentLook();
+            if (current == null || current.assembly() != renderContext || !current.model().equals(modelId)) return false;
+            if (expected.equals(current)) {
+                expected = current;
+                if (!busy()) requestedTexture = null;
+                return true;
+            }
+            if (requestedTexture == null || !requestedTexture.equals(current.texture())) return false;
+            if (busy()) return true;
+            if (!"maid_texture_changed".equals(ShowcaseMaidClient.status(request))) return false;
+            expected = current;
+            requestedTexture = null;
+            return true;
         }
 
         @Override
         public void tick() {
             if (!isPreviewAvailable()) {
-                notice = text("model_missing");
+                if (request == 0 || busy() || "maid_texture_changed".equals(ShowcaseMaidClient.status(request))) {
+                    notice = text("current_look_changed");
+                }
                 onClose();
-            } else updateControls();
+            }
         }
 
         @Override
         public String currentTextureName() {
-            return texture;
+            return expected.texture();
         }
 
         @Override
         public void selectTexture(String name) {
-            if (isPreviewAvailable() && validTexture(name)) {
-                texture = name;
-                notice = null;
-            }
-        }
-
-        private boolean validTexture(@Nullable String name) {
-            return name != null && textureMap.containsKey(name);
-        }
-
-        private boolean canApply() {
-            return isPreviewAvailable() && target.canLocalEdit() && !busy() && validTexture(texture);
-        }
-
-        private boolean directory() {
-            return ClientModelManager.isServerDirectoryModel(modelId) || BundledModels.contains(modelId);
-        }
-
-        private Component applyLabel() {
-            return text(switch (target.mode()) {
-                case VANILLA -> "preview_only";
-                case LOCAL -> "apply";
-                case PUBLIC -> "share";
-            });
-        }
-
-        private Component applyHint() {
-            if (!target.canLocalEdit()) return shareGate();
-            return switch (target.mode()) {
-                case VANILLA -> text("preview_only_hint");
-                case LOCAL -> text("apply_hint");
-                case PUBLIC -> {
-                    if (!target.canShare()) yield shareGate();
-                    if (directory()) yield text("share_directory_hint");
-                    yield text(ClientModelManager.hasLocalShowcaseSource(modelId) ? "share_hint" : "local_source_required");
-                }
-            };
-        }
-
-        private void updateControls() {
-            apply.setMessage(applyLabel());
-            apply.active = canApply() && switch (target.mode()) {
-                case VANILLA -> false;
-                case LOCAL -> true;
-                case PUBLIC -> target.canShare() && (directory() || ClientModelManager.hasLocalShowcaseSource(modelId));
-            };
-            Component hint = applyHint();
-            if (!hint.equals(lastApplyHint)) {
-                lastApplyHint = hint;
-                apply.setTooltip(Tooltip.create(hint));
-            }
-        }
-
-        private void commit() {
-            if (!canApply()) return;
-            switch (target.mode()) {
-                case VANILLA -> { }
-                case LOCAL -> record(target.apply(modelId, texture, false));
-                case PUBLIC -> confirmShare();
-            }
-            updateControls();
-        }
-
-        private void confirmShare() {
-            if (!target.canShare()) return;
-            if (directory()) {
-                record(target.apply(modelId, texture, true));
-                updateControls();
-                return;
-            }
-            String hash = ClientModelManager.localShowcaseSourceHash(modelId);
-            if (hash == null) return;
-            String selectedTexture = texture;
-            minecraft.gui.setScreen(new ConfirmScreen(confirmed -> {
-                if (confirmed) {
-                    if (!isPreviewAvailable() || !hash.equals(ClientModelManager.localShowcaseSourceHash(modelId))) {
-                        notice = text("source_changed");
-                    } else if (!target.canShare()) {
-                        notice = shareGate();
-                    } else if (canApply() && target.mode() == Mode.PUBLIC) {
-                        record(target.apply(modelId, selectedTexture, true));
-                    }
-                }
-                minecraft.gui.setScreen(isPreviewAvailable() ? this : MaidModelScreen.this);
-            }, text("confirm"), text("confirm_body", ClientModelCatalog.displayPath(modelId), selectedTexture),
-                    text("share"), CommonComponents.GUI_CANCEL));
+            if (!isPreviewAvailable() || busy() || !target.canLocalEdit()
+                    || mode == Mode.PUBLIC && !target.canShare()
+                    || !textureMap.containsKey(name) || name.equals(expected.texture())) return;
+            requestedTexture = name;
+            record(target.changeTexture(expected, name));
+            isPreviewAvailable();
         }
 
         @Override
-        protected void collectBlurRegions(java.util.List<int[]> out) {
-            super.collectBlurRegions(out);
-            for (Button control : new Button[]{apply, back}) {
-                if (control != null) out.add(new int[]{control.getX(), control.getY(), control.getWidth(), control.getHeight()});
-            }
+        protected void onSave() {
+            onClose();
         }
 
         @Override
-        protected void renderDescription(GuiGraphicsExtractor g, int descY) {
-            super.renderDescription(g, descY);
-            int mid = (panelLeft + panelRight) / 2;
-            int w = panelRight - panelLeft;
-            g.fill(panelLeft, descY + 28, panelRight, descY + 52, 0x90000000);
-            centered(g, text("draft_target", target.name(), ClientModelCatalog.displayPath(modelId)), mid, descY + 30, w - 12);
-            centered(g, feedback(applyHint()), mid, descY + 41, w - 12);
+        protected void renderExtras(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+            super.renderExtras(g, mouseX, mouseY, partialTick);
+            Component hint = target.canLocalEdit() && (mode != Mode.PUBLIC || target.canShare())
+                    ? text("choose_texture") : shareGate();
+            renderFeedback(g, feedback(hint), mouseX, mouseY, panelLeft, saveBtn.getX() - 4, panelBottom - 50);
         }
     }
 }

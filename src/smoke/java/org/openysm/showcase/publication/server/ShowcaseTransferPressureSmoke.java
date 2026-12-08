@@ -19,6 +19,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
@@ -57,6 +58,7 @@ public final class ShowcaseTransferPressureSmoke {
                     fixture.uploadCredits();
                     fixture.partialSavedIndex();
                     fixture.sharedAfterRestart();
+                    fixture.maidTextures();
                 }
             }
         }
@@ -71,6 +73,7 @@ public final class ShowcaseTransferPressureSmoke {
         final Map<Peer, ArrayDeque<Reply>> replies = new HashMap<>();
         final Map<Peer, Long> inspectionIds = new HashMap<>();
         final Map<Peer, Peer> inspectionTargets = new HashMap<>();
+        boolean maidTracking = true;
         Limits limits = PRESSURE_LIMITS;
         long now = SECOND;
         long id;
@@ -107,6 +110,15 @@ public final class ShowcaseTransferPressureSmoke {
         }
         @Override public ShowcaseSavedLooks.Entry inspectionEntry(Peer actor, Pull pull) {
             return files.saved.get(pull.target());
+        }
+        @Override public String maidPullBlockReason(Peer actor, Pull pull) {
+            if (!maidTracking) return "not_tracking";
+            var snapshot = files.saved.maidSnapshot(pull.target());
+            return snapshot != null && snapshot.revision() == pull.revision()
+                    && snapshot.entry().effectiveMaidMode() == Mode.PUBLIC ? null : "stale";
+        }
+        @Override public ShowcaseSavedLooks.Entry maidEntry(Peer actor, Pull pull) {
+            return files.saved.maidSnapshot(pull.target()).entry();
         }
         @Override public boolean send(Peer peer, Reply reply) { return replies.get(peer).offer(reply); }
         @Override public void publish(Peer peer, Offer offer, ShowcaseTransfers.Content content) {
@@ -673,6 +685,54 @@ public final class ShowcaseTransferPressureSmoke {
             await(() -> files.reservedBytes() == 0);
             check(Files.notExists(kept), "only the last owner's withdrawal retires the shared body");
             System.out.println("Cold restart reused a verified shared body at full quota; a distinct upload then completed.");
+        }
+
+        void maidTextures() throws Exception {
+            Model model = pack(10_200, 64, 64, 64);
+            Path staging = files.reservePackage(model.bytes().length);
+            Files.write(staging, model.bytes());
+            Path savedBody = files.preservePackage(staging);
+            UUID maid = new UUID(2, 1);
+            var entry = new ShowcaseSavedLooks.Entry("fixture", "skin0", files.preservedId(savedBody), model.descriptor());
+            check(files.saved.putMaid(maid, entry), "confirmed legacy public maid record");
+            var saved = files.saved.maidSnapshot(maid);
+            Peer viewer = addPeer();
+            var inbox = replies.get(viewer);
+
+            var wrongDescriptor = new LookPackage.Descriptor("a".repeat(64), model.descriptor().packedBytes(),
+                    model.descriptor().unpackedBytes());
+            var wrong = new ShowcaseSavedLooks.Entry(entry.model(), entry.texture(), entry.blob(), wrongDescriptor);
+            var rejected = new CompletableFuture<String>();
+            transfers.checkMaidTexture(wrong, "skin1", rejected::complete);
+            await(rejected::isDone);
+            check("unavailable".equals(rejected.join()), "matching name cannot validate an incorrect digest");
+
+            var verified = new CompletableFuture<String>();
+            transfers.pull(viewer, new Pull(1, maid, saved.revision(), 0, true), now);
+            transfers.checkMaidTexture(entry, "skin1", verified::complete);
+            await(verified::isDone);
+            check(verified.join() == null, "cold exact body contains the second authored texture");
+            var missing = new CompletableFuture<String>();
+            transfers.checkMaidTexture(entry, "missing", missing::complete);
+            check(missing.isDone() && "invalid_texture".equals(missing.join()), "warm metadata rejects absent texture");
+            check(files.saved.putMaidTexture(maid, saved, "skin1"), "persist texture-only edit");
+            var updated = files.saved.maidSnapshot(maid);
+            check(updated.revision() == saved.revision() && updated.entry().texture().equals("skin1")
+                    && updated.entry().model().equals(entry.model()) && updated.entry().blob().equals(entry.blob())
+                    && updated.entry().body() == entry.body(), "texture edit preserves exact body and revision");
+            check(!files.saved.putMaidTexture(maid, saved, "skin0"), "old snapshot cannot save");
+            await(() -> transfers.ioStats().readingWindows() == 0);
+            now += SECOND;
+            transfers.tick(now);
+            check(inbox.remove() instanceof PullPart part && part.id() == 1 && part.offset() == 0,
+                    "a same-revision texture edit preserves the already active pull");
+            inbox.clear();
+            maidTracking = false;
+            transfers.tick(now);
+            check(inbox.remove().equals(new PullFailed(1, "not_tracking")), "the active pull still requires tracking");
+            check(files.saved.removeMaid(maid), "retire maid fixture");
+            transfers.retireSaved(updated.entry());
+            await(() -> files.reservedBytes() == 0);
         }
 
         void await(BooleanSupplier condition) {

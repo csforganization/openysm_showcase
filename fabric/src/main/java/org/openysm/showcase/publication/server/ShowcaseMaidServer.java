@@ -21,6 +21,7 @@ import org.openysm.showcase.publication.LookProtocol.MaidFormApplied;
 import org.openysm.showcase.publication.LookProtocol.MaidGone;
 import org.openysm.showcase.publication.LookProtocol.MaidSelect;
 import org.openysm.showcase.publication.LookProtocol.MaidState;
+import org.openysm.showcase.publication.LookProtocol.MaidTexture;
 import org.openysm.showcase.publication.LookProtocol.MaidUploadReady;
 import org.openysm.showcase.publication.LookProtocol.MaidValues;
 import org.openysm.showcase.publication.LookProtocol.Mode;
@@ -70,13 +71,8 @@ final class ShowcaseMaidServer {
             return;
         }
 
-        Editor editor = editors.computeIfAbsent(peer, ignored -> new Editor());
-        if (requestId <= editor.lastRequestId) {
-            if (pending(peer, intent) == null) result(peer, intent, false, "stale");
-            return;
-        }
-        editor.lastRequestId = requestId;
-        clearPending(peer, editor, "stale");
+        Editor editor = beginEdit(peer, requestId);
+        if (editor == null) return;
 
         TamableAnimal maid = loadedMaid(peer, request.maid());
         if (maid == null) {
@@ -110,6 +106,93 @@ final class ShowcaseMaidServer {
             }
             case CANCEL -> { }
         }
+    }
+
+    void texture(Peer peer, MaidTexture request) {
+        long requestId = request.requestId();
+        if (requestId <= 0 || !connected(peer)) return;
+        long intent = -requestId;
+        if (!peer.maidModels) {
+            result(peer, intent, false, "denied");
+            return;
+        }
+        Editor editor = beginEdit(peer, requestId);
+        if (editor == null) return;
+        UUID id = request.maid();
+        TamableAnimal maid = loadedMaid(peer, id);
+        if (maid == null) {
+            result(peer, intent, false, "unavailable");
+            return;
+        }
+        if (!mayEdit(peer, maid)) {
+            result(peer, intent, false, "denied");
+            return;
+        }
+        Snapshot previous = files.saved.maidSnapshot(id);
+        if (previous == null || !publicBody(previous.entry())) {
+            result(peer, intent, false, "unavailable");
+            return;
+        }
+        MaidPlayback state = binding(maid, previous);
+        if (request.revision() != state.revision) {
+            result(peer, intent, false, "stale");
+            return;
+        }
+        if (!ShowcaseServer.safeText(request.texture(), false)) {
+            result(peer, intent, false, "invalid_texture");
+            return;
+        }
+        Entry entry = previous.entry();
+        if (entry.body() == null) {
+            String status = directoryTexture(entry.model(), request.texture(), false) == null ? "invalid_texture" : null;
+            commitTexture(peer, editor, request, previous, state, maid, status);
+        } else if (editor.checkingTexture != 0) {
+            result(peer, intent, false, "busy");
+        } else {
+            editor.checkingTexture = requestId;
+            transfers.checkMaidTexture(entry, request.texture(), status -> {
+                editor.checkingTexture = 0;
+                commitTexture(peer, editor, request, previous, state, maid, status);
+            });
+        }
+    }
+
+    private void commitTexture(Peer peer, Editor editor, MaidTexture request, Snapshot previous, MaidPlayback state,
+                               TamableAnimal maid, @Nullable String status) {
+        if (!connected(peer)) return;
+        UUID id = request.maid();
+        long intent = -request.requestId();
+        if (editor.lastRequestId != request.requestId() || editor.pending != null
+                || loadedMaid(peer, id) != maid || files.saved.maidSnapshot(id) != previous
+                || playback.get(id) != state || !state.matches(maid) || !publicBody(previous.entry())) {
+            status = "stale";
+        } else if (!mayEdit(peer, maid)) {
+            status = "denied";
+        }
+        if (status != null) {
+            result(peer, intent, false, status);
+            return;
+        }
+        if (!files.saved.putMaidTexture(id, previous, request.texture())) {
+            result(peer, intent, false, "appearance_save_failed");
+            return;
+        }
+        Snapshot current = files.saved.maidSnapshot(id);
+        if (current != previous) invalidatePendingUploads(id);
+        broadcast(maid, appearance(maid, current), peer, true);
+        result(peer, intent, true, "maid_texture_changed");
+    }
+
+    private @Nullable Editor beginEdit(Peer peer, long requestId) {
+        long intent = -requestId;
+        Editor editor = editors.computeIfAbsent(peer, ignored -> new Editor());
+        if (requestId <= editor.lastRequestId) {
+            if (editor.checkingTexture != requestId && pending(peer, intent) == null) result(peer, intent, false, "stale");
+            return null;
+        }
+        editor.lastRequestId = requestId;
+        clearPending(peer, editor, "stale");
+        return editor;
     }
 
     private void directory(Peer peer, TamableAnimal maid, MaidSelect request, @Nullable Snapshot previous) {
@@ -210,13 +293,17 @@ final class ShowcaseMaidServer {
         return "maid_restored";
     }
 
-    private void committed(UUID id, @Nullable Snapshot previous, @Nullable Snapshot current) {
+    private void invalidatePendingUploads(UUID id) {
         for (var editor : editors.entrySet()) {
             PendingUpload pending = editor.getValue().pending;
             if (pending != null && id.equals(pending.maid.getUUID())) {
                 clearPending(editor.getKey(), editor.getValue(), "stale");
             }
         }
+    }
+
+    private void committed(UUID id, @Nullable Snapshot previous, @Nullable Snapshot current) {
+        invalidatePendingUploads(id);
         if (previous != current) {
             playback.remove(id);
             transfers.cancelMaid(id, "stale");
@@ -465,6 +552,7 @@ final class ShowcaseMaidServer {
 
     private static final class Editor {
         long lastRequestId;
+        long checkingTexture;
         PendingUpload pending;
     }
 

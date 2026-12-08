@@ -139,11 +139,28 @@ final class ShowcaseSavedLooks {
     boolean put(UUID player, Entry entry) { return put(player, entry, false); }
     boolean putMaid(UUID maid, Entry entry) { return put(maid, entry, true); }
 
+    boolean putMaidTexture(UUID maid, Snapshot expected, String texture) {
+        if (maids.get(maid) != expected) return false;
+        Entry old = expected.entry();
+        if (old.effectiveMaidMode() != LookProtocol.Mode.PUBLIC || old.model().isEmpty()) return false;
+        if (old.texture().equals(texture)) return true;
+        Entry updated = new Entry(old.model(), texture, old.blob(), old.body(), old.name(), old.maidMode());
+        if (!updated.valid(true) || !writeRecord(maid, updated, true)) return false;
+        maids.put(maid, new Snapshot(expected.revision(), updated));
+        return true;
+    }
+
     private boolean put(UUID target, Entry entry, boolean maid) {
         var index = maid ? maids : entries;
         var previous = index.get(target);
         if (previous != null && entry.equals(previous.entry())) return true;
         if (!entry.valid(maid) || entries.size() + maids.size() >= MAX_RECORDS && previous == null) return false;
+        if (!writeRecord(target, entry, maid)) return false;
+        index.put(target, new Snapshot(nextRevision(), entry));
+        return true;
+    }
+
+    private boolean writeRecord(UUID target, Entry entry, boolean maid) {
         Path temp = null;
         try {
             byte[] bytes = GSON.toJson(entry).getBytes(StandardCharsets.UTF_8);
@@ -151,7 +168,6 @@ final class ShowcaseSavedLooks {
             temp = Files.createTempFile(directory, "record-", ".tmp");
             Files.write(temp, bytes);
             Files.move(temp, recordPath(target, maid), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            index.put(target, new Snapshot(nextRevision(), entry));
             return true;
         } catch (IOException failure) {
             OpenYsmShowcase.LOGGER.warn("[Showcase] Could not persist a saved appearance", failure);

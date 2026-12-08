@@ -105,7 +105,11 @@ final class MaidAnimationPlayback {
         if (handlingEvent || values == null || assembly == null || look == null || look.assembly() != assembly) return;
         var call = MolangEventDispatcher.createExpression(values, FloatArrayList.wrap(arguments));
         maid.executeExpression(evaluator -> {
-            if (handlingEvent || !look.equals(ShowcaseMaidClient.peekLook(maid.getEntity()))) return null;
+            var current = ShowcaseMaidClient.peekLook(maid.getEntity());
+            if (handlingEvent || current == null || current.revision() != look.revision()
+                    || current.assembly() != assembly || !current.model().equals(look.model())
+                    || !(maid.getEntity() instanceof MaidRenderAttachment attached)
+                    || attached.openysm_showcase$getAnimatable() != maid) return null;
             handlingEvent = true;
             try {
                 return call.evalSafe(evaluator);

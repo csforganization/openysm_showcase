@@ -218,6 +218,10 @@ public final class ShowcaseServer {
                 if (select.action() == MaidAction.CANCEL || peer.directoryRate.take(now)) maids.select(peer, select);
                 else if (select.requestId() > 0) send(peer, new UploadResult(-select.requestId(), false, "rate_limited"));
             }
+            case MaidTexture texture -> {
+                if (peer.directoryRate.take(now)) maids.texture(peer, texture);
+                else if (texture.requestId() > 0) send(peer, new UploadResult(-texture.requestId(), false, "rate_limited"));
+            }
             case MaidAct action -> { if (peer.cosmeticsRate.take(now)) maids.act(peer, action); }
             case MaidValues values -> { if (peer.cosmeticsRate.take(now)) maids.values(peer, values); }
             case MaidForm form -> { if (peer.eventRate.take(now)) maids.form(peer, form); }

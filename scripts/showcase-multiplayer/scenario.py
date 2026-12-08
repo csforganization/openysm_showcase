@@ -1487,7 +1487,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
 
     def check_config(mb, allow, knobs):
         expected = dict(zip(config_fields, knobs), AllowUploads=allow, MaxUploadMB=mb,
-                        DefaultAppearanceMode="LOCAL", DefaultMaidAppearanceMode="LOCAL")
+                        DefaultAppearanceMode="LOCAL", DefaultMaidAppearanceMode="VANILLA")
         actual = tomllib.loads(config.read_text()).get("showcase")
         require(actual == expected, f"Expected persisted transfer settings {expected}, got {actual}")
 
@@ -1830,7 +1830,7 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
             get(role, "policyDefaultMode") == mode and get(role, "maxUploadBytes") == str(cap << 20)
             for role in peers))
         actual = tomllib.loads(config.read_text())["showcase"]
-        require(actual == dict(DefaultAppearanceMode=mode, DefaultMaidAppearanceMode="LOCAL",
+        require(actual == dict(DefaultAppearanceMode=mode, DefaultMaidAppearanceMode="VANILLA",
                                AllowUploads=True, MaxUploadMB=cap,
                                UploadsGlobal=4, UploadWindow=4, PullsPerClient=2, PullsGlobal=16),
                 f"Unexpected TOML settings: {actual}")
@@ -1882,8 +1882,9 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
              and get(role, "managerDefaultMode") == mode and get(role, "limitsDefaultMode") == mode
              and get(role, "limitsInputs") == f"{cap},4,4,2,16" and get(role, "limitsSaveActive") == "false")
 
-    wait("generation 11 peers start in Local", lambda: all(
-        get(role, "protocolGeneration") == "11" and mode_is(role, "LOCAL") for role in roles))
+    wait("generation 12 peers start in Local", lambda: all(
+        get(role, "protocolGeneration") == "12" and get(role, "policyDefaultMaidMode") == "VANILLA"
+        and mode_is(role, "LOCAL") for role in roles))
     settings("LOCAL", 8)
     wait("the retained local source is indexed", lambda: get(PUBLISHER, "localSource") == "true")
     action("seed-local-choice", PUBLISHER)
@@ -1899,7 +1900,7 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
     require(get(PUBLISHER, "rows") == "0", "The denied request exposed management rows")
     action("menu-close ordinary", PUBLISHER)
     settings("LOCAL", 8)
-    note("Generation 11 defaults to Local. An ordinary client saw no operator entry and its wire edit was denied.")
+    note("Generation 12 defaults to Local. An ordinary client saw no operator entry and its wire edit was denied.")
 
     action("op")
     action("op-viewer-a")
@@ -2117,9 +2118,7 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
         client(owner, f"open {index} {stage}")
         client(owner, f"picker {index} {stage}")
 
-    def close_maid(index, stage, *, preview=True, tracked=True):
-        if preview:
-            client(owner, f"preview-back {stage}")
+    def close_maid(index, stage, *, tracked=True):
         client(owner, f"picker-back {'native' if tracked else 'world'} {stage}")
         if tracked:
             client(owner, f"close-native {index} {stage}")
@@ -2129,9 +2128,16 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
         client(owner, f"mode {value.lower()} {stage}")
         wait(f"selected maid mode {value} ({stage})", lambda: get(owner, "selectedMode") == value)
 
-    def choose(name, texture, stage):
-        client(owner, f"choose {name} {stage}")
-        client(owner, f"preview {texture} extra2 {stage}")
+    def card(name, stage):
+        client(owner, f"card {name} {stage}")
+
+    def textures(model, texture, stage):
+        client(owner, f"textures {model} {texture} {stage}")
+
+    def choose_texture(texture, stage):
+        client(owner, f"texture {texture} {stage}")
+        wait(f"texture grid acknowledges {texture} ({stage})", lambda: get(owner, "selectedTexture") == texture)
+        client(owner, f"texture-back {stage}")
 
     def screenshot(role, name):
         client(role, f"screenshot {name}")
@@ -2143,9 +2149,24 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
     def bodies():
         return list((work / "server").glob("**/openysm_showcase/saved-looks/*.look"))
 
-    wait("ordinary maid policy negotiation on both clients", lambda: all(
+    def model_work(role):
+        return (int(get(role, "packs")), *transfer(role))
+
+    def both_mode(value, index=0):
+        return all(get(role, f"mode{index}") == value for role in (owner, observer))
+
+    def stays_original(role, index):
+        return get(role, f"draw{index}") == original[role][index] and not get(role, f"model{index}")
+
+    wait("generation 12 negotiates initial Vanilla maids and Local players", lambda: all(
         get(role, "policy") == "true" and get(role, "operator") == "false"
-        and get(role, "protocolGeneration") == "11" for role in (owner, observer)))
+        and get(role, "protocolGeneration") == "12" and get(role, "defaultMaidMode") == "VANILLA"
+        and get(role, "defaultMode") == "LOCAL" for role in (owner, observer)))
+    config = work / "server/config/openysm_showcase-server.toml"
+    initial_config = tomllib.loads(config.read_text())["showcase"]
+    require(initial_config["DefaultMaidAppearanceMode"] == "VANILLA" and initial_config["DefaultAppearanceMode"] == "LOCAL",
+            f"Dedicated config did not start with Vanilla maids and Local players: {initial_config}")
+
     def server(action):
         marker(signals, "server-action", action)
         response = signals / "server-applied"
@@ -2182,17 +2203,37 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
     client(owner, "picker 0 after-return")
     note("The original Sound button at (52,14) opened Tsumugi's sound-pack screen. The new adjacent (42,14) icon opened the real maid picker, and Back reopened the same maid container.")
 
-    wait("Local visually selected by the initial server default", lambda: get(owner, "selectedMode") == "LOCAL")
-    choose("maid-b", "surface", "local")
-    if args.evidence_dir:
-        screenshot(owner, "draft-preview")
-    client(owner, "apply local")
-    close_maid(0, "local")
-    wait("only the selected maid submits the locally applied model", lambda:
+    wait("Vanilla mode is selected on the untouched maid picker", lambda:
+         get(owner, "selectedMode") == "VANILLA" and get(owner, "textureButton") == "false")
+    card("maid-b", "vanilla-retention")
+    wait("Vanilla model card retains a private choice and leaves the native look selected", lambda:
+         get(owner, "selectedMode") == "VANILLA" and get(owner, "canClearLocal") == "true"
+         and get(owner, "textureButton") == "false")
+    close_maid(0, "vanilla-retention")
+    wait("both peers submit fresh frames of the original Vanilla maid", lambda:
+         all(stays_original(role, 0) for role in (owner, observer)))
+    require(model_work(owner) == model_work(observer) == (0, 0, 0, 0, 0),
+            "Vanilla card selection prepared or sent a model body")
+    open_maid(0, "retained-local")
+    mode("LOCAL", "retained-local")
+    close_maid(0, "retained-local")
+    wait("switching to Local reveals the privately retained model", lambda:
+         get(owner, "draw0").endswith("maid-b:surface") and get(owner, "draw1") == original[owner][1])
+    open_maid(0, "local-card")
+    card("maid-a", "local-card")
+    wait("one Local card press immediately applies the selected model in the picker", lambda:
+         get(owner, "model0").endswith("maid-a") and get(owner, "texture0") == "surface"
+         and get(owner, "screen") == "MaidModelScreen")
+    card("maid-b", "local-gait")
+    wait("the second Local card press directly restores the gait fixture", lambda:
+         get(owner, "model0").endswith("maid-b") and get(owner, "texture0") == "surface")
+    close_maid(0, "local-gait")
+    wait("only the selected maid submits the directly selected local model", lambda:
          get(owner, "draw0").endswith("maid-b:surface") and get(owner, "draw1") == original[owner][1])
     require(tuple(get(observer, f"draw{i}") for i in (0, 1)) == original[observer]
-            and transfer(owner) == transfer(observer) == (0, 0, 0, 0), "Local Apply leaked a model or sent a transfer")
-    note("Local Apply rendered only the owner's targeted maid with zero offers or transfer bytes.")
+            and model_work(owner) == model_work(observer) == (0, 0, 0, 0, 0),
+            "Local card selection leaked a model or prepared a transfer")
+    note("Generation 12 started in Vanilla for maids and Local for players. A Vanilla card retained the private look while both clients drew the native body. Switching to Local revealed it and further card presses changed it directly with zero packing or transfer.")
 
     def sample_roll(role, description, low, high, *, sitting=False, moving=False, covered=None):
         observation = []
@@ -2271,32 +2312,34 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
     server("maid-distance")
     wait("target stays tracked beyond five blocks in the same level", lambda: same_level_and_players()
          and all(get(role, "tracked") == "true,true" and get(role, "inRange0") == "false" for role in (owner, observer)))
-    choose("maid-b", "accent", "distance")
-    client(owner, "apply distance")
-    client(owner, "preview-back distance")
+    textures("maid-b", "surface", "distance")
+    choose_texture("accent", "distance")
+    wait("the left texture click applies while the maid is still tracked beyond five blocks", lambda:
+         get(owner, "texture0") == "accent" and get(owner, "inRange0") == "false")
 
     server("maid-untrack")
     wait("target vanishes from both trackers while the server keeps it loaded in the same level", lambda:
          same_level_and_players() and all(get(role, "tracked") == "false,true" for role in (owner, observer)))
-    client(owner, "window 640 360 small-preview")
+    client(owner, "window 640 360 compact-off-tracked")
     wait("replay switches to a compact GUI", lambda: 0 < int(get(owner, "width") or 0) <= 640
          and 0 < int(get(owner, "height") or 0) <= 360)
-    choose("maid-b", "surface", "untracked-local")
-    client(owner, "apply untracked-local")
-    client(owner, "preview-back untracked-local")
-    require(transfer(owner) == transfer(observer) == (0, 0, 0, 0), "Distant Local Apply sent model bytes")
+    textures("maid-b", "accent", "untracked-local")
+    choose_texture("surface", "untracked-local")
+    require(model_work(owner) == model_work(observer) == (0, 0, 0, 0, 0),
+            "Distant or off-tracked Local texture selection prepared or sent model bytes")
     mode("PUBLIC", "untracked")
-    choose("maid-a", "accent", "untracked-public")
+    card("maid-a", "off-tracked-veto")
+    wait("new Public local card opens consent without preparing publication", lambda: get(owner, "screen") == "ConfirmScreen")
+    require(model_work(owner) == (0, 0, 0, 0, 0), "The Public consent prompt initiated publication before confirmation")
     if args.evidence_dir:
-        screenshot(owner, "untracked-preview")
-    client(owner, "share veto")
-    client(owner, "cancel veto")
-    require(transfer(owner) == (0, 0, 0, 0), "Cancelling Public confirmation still uploaded")
-    client(owner, "share untracked-public")
-    client(owner, "confirm untracked-public")
-    wait("server confirms upload for the same registered UUID with no tracked client entity", lambda:
+        screenshot(owner, "off-tracked-consent")
+    client(owner, "cancel off-tracked-veto")
+    require(model_work(owner) == (0, 0, 0, 0, 0), "Vetoing Public consent prepared or sent model bytes")
+    card("maid-a", "off-tracked-confirm")
+    client(owner, "confirm off-tracked-confirm")
+    wait("server confirms upload for the same bound UUID with no tracked client entity", lambda:
          get(owner, "result").endswith(":true:published") and get(owner, "tracked") == "false,true")
-    close_maid(0, "untracked-public", tracked=False)
+    close_maid(0, "off-tracked-confirm", tracked=False)
     client(owner, "window 854 480 restore-size")
     server("maid-return")
     wait("same UUID returns as a fresh tracked instance with exact shared geometry", lambda:
@@ -2304,7 +2347,7 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
          and all(get(role, "tracked") == "true,true" and get(role, "uuid0") == initial[role]["uuid0"]
                  and get(role, "instance0") != initial[role]["instance0"]
                  and get(role, "instance1") == initial[role]["instance1"] for role in (owner, observer))
-         and all(get(role, "draw0").startswith("showcase:") and get(role, "draw0").endswith(":accent")
+         and all(get(role, "draw0").startswith("showcase:") and get(role, "draw0").endswith(":surface")
                  and get(role, "cubes0") == "3" and get(role, "draw1") == original[role][1] for role in (owner, observer)))
     first_draw = get(observer, "draw0")
     digest = first_draw.split(":")[1]
@@ -2318,94 +2361,222 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
     require(hashlib.sha256(blob.read_bytes()).hexdigest() == digest, "Stored body SHA-256 differed from both rendered bodies")
     note(f"Public confirmation while untracked fetched one {first[1]}-byte body after return. Both clients rendered UUID {get(owner, 'uuid0')} with digest {digest} and independent native neighbor.")
 
+    peers = (owner, observer)
+    maid_uuids = tuple(get(owner, f"uuid{i}") for i in (0, 1))
+    saved_path = blob.with_name(f"maid-{maid_uuids[0]}.json")
+    original_blob = blob.stat()
+    saved_surface = json.loads(saved_path.read_text())
+    require(saved_surface["blob"] == blob.stem and saved_surface["body"]["sha256"] == digest
+            and saved_surface["texture"] == "surface", f"Unexpected first saved maid record: {saved_surface}")
+    require(model_work(owner)[0] == 1 and model_work(observer)[0] == 0,
+            "The consent path did not observe exactly one packing call")
+
+    def saved_texture(texture):
+        saved = json.loads(saved_path.read_text())
+        current_blob = blob.stat()
+        require(saved == dict(saved_surface, texture=texture)
+                and (current_blob.st_dev, current_blob.st_ino, current_blob.st_mtime_ns, current_blob.st_size)
+                == (original_blob.st_dev, original_blob.st_ino, original_blob.st_mtime_ns, original_blob.st_size)
+                and hashlib.sha256(blob.read_bytes()).hexdigest() == digest and bodies() == [blob],
+                f"The texture edit or restart replaced the saved body or changed other maid metadata: {saved}")
+
+    def live_appearance(report):
+        return tuple(report[key] for key in ("uuid0", "mode0", "revision0", "wireModel0", "sha0", "packed0", "unpacked0",
+                                            "playRevision0", "action0", "start0", "end0", "locked0"))
+
+    def public_texture(texture, stage, *, compact_evidence=False):
+        before = {role: state(role) for role in peers}
+        work_before = {role: model_work(role) for role in peers}
+        previous_texture = before[owner]["wireTexture0"]
+        open_maid(0, stage)
+        wait(f"the left button is ready for the exact current Public appearance ({stage})", lambda:
+             get(owner, "selectedMode") == "PUBLIC" and get(owner, "textureButton") == "true")
+        if compact_evidence and args.evidence_dir:
+            screenshot(owner, "direct-public-picker-640x480")
+        textures(f"showcase:{digest}", previous_texture, stage)
+        if compact_evidence and args.evidence_dir:
+            screenshot(owner, "current-public-textures-640x480")
+        choose_texture(texture, stage)
+        close_maid(0, stage)
+        expected = f"showcase:{digest}:{texture}"
+        wait(f"both peers receive and draw {texture} on the exact approved body ({stage})", lambda: all(
+             get(role, "draw0") == expected and get(role, "wireTexture0") == texture
+             and int(get(role, "appearancePackets0")) > int(before[role]["appearancePackets0"])
+             and int(get(role, "draws0")) > int(before[role]["draws0"]) for role in peers))
+        require(all(live_appearance(state(role)) == live_appearance(before[role])
+                    and model_work(role) == work_before[role] for role in peers),
+                f"Texture {texture} changed the approved revision or playback, or did additional body work ({stage})")
+        saved_texture(texture)
+        note(f"{stage}: both peers drew {texture} on digest {digest} at the same revision "
+             f"{before[owner]['revision0']}, with unchanged blob {blob.name}, playback and pack/offer/upload/pull counters.")
+        return expected
+
+    old_public_revision = get(owner, "revision0")
+    client(owner, "window 640 480 compact-public-textures")
+    wait("640×480 replay viewport is active", lambda:
+         int(get(owner, "width") or 0) == 640 and int(get(owner, "height") or 0) == 480)
+    first_draw = public_texture("accent", "public-texture-saved", compact_evidence=True)
+    client(owner, "window 854 480 normal-after-textures")
+
+    def rejected_texture(role, command, result):
+        before = {peer: state(peer) for peer in peers}
+        before_work = {peer: model_work(peer) for peer in peers}
+        record = saved_path.read_bytes()
+        client(role, command)
+        wait(f"{role} receives texture rejection {result}", lambda: get(role, "result") == result)
+        require(all(get(peer, "draw0") == first_draw and get(peer, "wireTexture0") == "accent"
+                    and get(peer, "appearancePackets0") == before[peer]["appearancePackets0"]
+                    and live_appearance(state(peer)) == live_appearance(before[peer])
+                    and model_work(peer) == before_work[peer] for peer in peers)
+                and saved_path.read_bytes() == record, f"Rejected texture changed appearance or saved data: {command}")
+        saved_texture("accent")
+
     client(observer, "deny-mode 0 ordinary")
     wait("server denies a well-formed non-owner mode change", lambda: get(observer, "result") == "-90001:false:denied")
     require(get(owner, "draw0") == get(observer, "draw0") == first_draw, "Denied mode change affected Public appearance")
-
-    def both_mode(value, index=0):
-        return all(get(role, f"mode{index}") == value for role in (owner, observer))
-
-    def stays_original(role, index):
-        return get(role, f"draw{index}") == original[role][index] and not get(role, f"model{index}")
+    rejected_texture(observer, "deny-texture 0 surface", "-90002:false:denied")
 
     open_maid(0, "private-over-public")
     mode("LOCAL", "private-over-public")
-    close_maid(0, "private-over-public", preview=False)
-    wait("Local suppresses the shared body and reveals only the retained private copy", lambda:
+    close_maid(0, "private-over-public")
+    wait("Local suppresses the shared body and reveals only the private off-tracked texture choice", lambda:
          both_mode("LOCAL") and get(owner, "draw0").endswith("maid-b:surface") and stays_original(observer, 0))
     open_maid(0, "vanilla")
     mode("VANILLA", "vanilla")
-    close_maid(0, "vanilla", preview=False)
+    close_maid(0, "vanilla")
     wait("Vanilla submits the original body on both clients", lambda:
-         both_mode("VANILLA") and all(stays_original(role, 0) for role in (owner, observer)))
+         both_mode("VANILLA") and all(stays_original(role, 0) for role in peers))
     open_maid(0, "retained-public")
     mode("PUBLIC", "retained-public")
-    close_maid(0, "retained-public", preview=False)
-    wait("the retained Public look returns without another offer", lambda:
-         both_mode("PUBLIC") and all(get(role, "draw0") == first_draw for role in (owner, observer)))
-    require(transfer(owner) == first and transfer(observer) == cold and blob.is_file(), "Mode replay retransferred a retained body")
-    note("The same published body survived Local and Vanilla. Choosing Public restored the original digest and texture with zero reupload.")
+    close_maid(0, "retained-public")
+    wait("the retained Public look returns at a new revision without another offer", lambda:
+         both_mode("PUBLIC") and all(get(role, "draw0") == first_draw and get(role, "revision0") != old_public_revision
+                                     for role in peers))
+    require(transfer(owner) == first and transfer(observer) == cold, "Mode replay retransferred a retained body")
+    saved_texture("accent")
+    note("The exact published body and edited texture survived Local and Vanilla. Only the owner's targeted maid rendered the retained private model under Local.")
 
-    # Both physical clients are ordinary again at the restart boundary. Check the untouched maid follows just its own default.
-    old_player_default = get(owner, "defaultMode")
+    def maid_default(mode):
+        wait(f"both clients receive maid default {mode} and player default LOCAL", lambda: all(
+             get(role, "defaultMaidMode") == mode and get(role, "defaultMode") == "LOCAL" for role in peers))
+        actual = tomllib.loads(config.read_text())["showcase"]
+        require(actual == dict(initial_config, DefaultMaidAppearanceMode=mode), f"Unexpected OP settings save: {actual}")
+
+    def save_default(mode, stage):
+        client(observer, f"admin-home {stage}")
+        client(observer, f"admin-open-limits {stage}")
+        client(observer, f"admin-default {mode} {stage}")
+        maid_default(mode)
+        client(observer, f"world {stage}")
+        open_maid(1, stage)
+        wait(f"untouched maid's selected mode follows {mode}", lambda: get(owner, "selectedMode") == mode)
+        close_maid(1, stage)
+        open_maid(0, f"explicit-{stage}")
+        wait("explicit Public mode in the real picker overrides the negotiated default", lambda:
+             get(owner, "selectedMode") == "PUBLIC" and get(owner, "textureButton") == "true")
+        close_maid(0, f"explicit-{stage}")
+
     server("op-viewer-a")
     wait("only the promoted client receives management access", lambda: get(observer, "operator") == "true"
          and get(owner, "operator") == "false")
-    client(observer, "admin-home default")
-    client(observer, "admin-open-limits default")
-    client(observer, "admin-default VANILLA default")
-    wait("the OP save refreshes both negotiated maid defaults", lambda: all(
-         get(role, "defaultMaidMode") == "VANILLA" and get(role, "defaultMode") == old_player_default for role in (owner, observer)))
-    config = work / "server/config/openysm_showcase-server.toml"
-    actual = tomllib.loads(config.read_text())["showcase"]
-    require(actual["DefaultMaidAppearanceMode"] == "VANILLA" and actual["DefaultAppearanceMode"] == old_player_default,
-            f"Unrelated player default changed or maid default was never written: {actual}")
-    client(observer, "world admin-done")
+    save_default("LOCAL", "default-local")
+    before_inherited = {role: state(role) for role in peers}
+    inherited_work = {role: model_work(role) for role in peers}
+    open_maid(1, "inherited-local-card")
+    wait("the second maid inherits Local before the card click", lambda: get(owner, "selectedMode") == "LOCAL")
+    card("maid-b", "inherited-local-card")
+    wait("the Local card applies the private model from the picker", lambda:
+         get(owner, "model1").endswith("maid-b") and get(owner, "texture1") == "surface")
+    close_maid(1, "inherited-local-card")
+    wait("only the owner draws the private model under inherited Local", lambda:
+         get(owner, "draw1").endswith("maid-b:surface") and stays_original(observer, 1)
+         and all(int(get(role, "draws1")) > int(before_inherited[role]["draws1"]) for role in peers))
+    require(all(get(role, "requests") == before_inherited[role]["requests"]
+                and model_work(role) == inherited_work[role] for role in peers),
+            "Applying a card under inherited Local sent a protocol request or did body work")
+    save_default("VANILLA", "default-vanilla")
+    wait("the second maid returns to native render when its inherited default returns to Vanilla", lambda:
+         all(stays_original(role, 1) for role in peers))
+    open_maid(1, "inherited-vanilla-retains-choice")
+    wait("Vanilla remains selected with a retained private choice and no applied texture", lambda:
+         get(owner, "selectedMode") == "VANILLA" and get(owner, "canClearLocal") == "true"
+         and get(owner, "textureButton") == "false")
+    close_maid(1, "inherited-vanilla-retains-choice")
+    note("The second maid inherited Local and drew its selected private card without packing or sending a request. Restoring the Vanilla default brought back the native body while the picker still showed a retained private choice.")
     server("deop-viewer-a")
     wait("the promoted client returns to ordinary permissions", lambda: get(observer, "operator") == "false")
-    open_maid(1, "untouched")
-    wait("untouched maid's mode button follows the changed default", lambda: get(owner, "selectedMode") == "VANILLA")
-    close_maid(1, "untouched", preview=False)
-    open_maid(0, "persist-private")
-    mode("LOCAL", "persist-private")
-    close_maid(0, "persist-private", preview=False)
-    wait("explicit Local remains distinct from the server default", lambda: both_mode("LOCAL")
-         and get(owner, "draw0").endswith("maid-b:surface") and stays_original(observer, 0))
-    maid_uuids = tuple(get(owner, f"uuid{i}") for i in (0, 1))
+    # This real owner sends a deliberately high request ID, so reboot before the next picker request.
+    rejected_texture(owner, f"stale-texture 0 surface {old_public_revision}", "-90002:false:stale")
     server("maid-save")
     signals, watch = reboot()
-    wait("fresh JVMs negotiate the saved default and independent player policy", lambda: all(
-         get(role, "policy") == "true" and get(role, "operator") == "false"
-         and get(role, "defaultMaidMode") == "VANILLA" and get(role, "defaultMode") == old_player_default
-         for role in (owner, observer)))
+    maid_default("VANILLA")
+    wait("fresh generation 12 maid clients are ordinary again", lambda: all(
+         get(role, "policy") == "true" and get(role, "protocolGeneration") == "12" and get(role, "operator") == "false"
+         for role in peers))
     server("maid-stage")
-    wait("both restarted clients reach the saved platform", lambda: all(
-         get(role, "onStage") == "true" for role in (owner, observer)))
+    wait("both restarted clients reach the saved platform", lambda: all(get(role, "onStage") == "true" for role in peers))
     server("maid-recover " + " ".join(maid_uuids))
-    wait("the original UUIDs persisted with explicit Local and untouched Vanilla", lambda:
-         all(tuple(get(role, f"uuid{i}") for i in (0, 1)) == maid_uuids for role in (owner, observer))
-         and both_mode("LOCAL") and get(owner, "draw0").endswith("maid-b:surface")
-         and stays_original(observer, 0) and all(stays_original(role, 1) for role in (owner, observer)))
+    wait("the exact stored Public texture and untouched Vanilla maid recover with the same UUIDs", lambda:
+         all(tuple(get(role, f"uuid{i}") for i in (0, 1)) == maid_uuids for role in peers)
+         and both_mode("PUBLIC") and all(get(role, "draw0") == first_draw and get(role, "sha0") == digest
+                                         and stays_original(role, 1) for role in peers))
+    require(all(model_work(role)[:3] == (0, 0, 0) for role in peers), "Public restore repacked or reuploaded the saved model")
+    saved_texture("accent")
+
+    open_maid(0, "same-public-card-reboot")
+    wait("restored Public picker can open its current texture", lambda:
+         get(owner, "selectedMode") == "PUBLIC" and get(owner, "textureButton") == "true")
+    repeat_before = {role: state(role) for role in peers}
+    repeat_work = {role: model_work(role) for role in peers}
+    client(owner, "current-card maid-a same-public-card-reboot")
+    textures(f"showcase:{digest}", "accent", "same-public-card-reboot")
+    client(owner, "texture-back same-public-card-reboot")
+    close_maid(0, "same-public-card-reboot")
+    wait("fresh frames preserve the approved body and texture after pressing the current Public card", lambda: all(
+         get(role, "draw0") == first_draw and int(get(role, "draws0")) > int(repeat_before[role]["draws0"]) for role in peers))
+    require(all(model_work(role) == repeat_work[role] and get(role, "requests") == repeat_before[role]["requests"]
+                and get(role, "appearancePackets0") == repeat_before[role]["appearancePackets0"]
+                and live_appearance(state(role)) == live_appearance(repeat_before[role]) for role in peers),
+            "Clicking the unchanged Public card after reboot sent a request or changed the approved appearance")
+    saved_texture("accent")
+    note("After dedicated and client JVM restart, clicking the same Public maid-a card opened no consent and sent no LookProtocol request. Both peers kept the same maid UUID, revision, texture, digest, and blob with zero additional packing or transfer.")
+
     open_maid(1, "untouched-reboot")
     wait("untouched maid still shows selected Vanilla after restart", lambda: get(owner, "selectedMode") == "VANILLA")
-    close_maid(1, "untouched-reboot", preview=False)
-    open_maid(0, "retained-reboot")
-    mode("PUBLIC", "retained-reboot")
-    close_maid(0, "retained-reboot", preview=False)
-    wait("retained Public body restores across restart", lambda: all(get(role, "draw0") == first_draw for role in (owner, observer)))
-    require(transfer(owner)[:2] == (0, 0) and blob.is_file(), "Restoring the saved digest across reboot reuploaded the model")
-    note("OP saved the independent maid default in TOML. After restart the untouched maid followed Vanilla, explicit Local preserved its private model, and Public restored the exact pre-reboot body without an upload.")
+    close_maid(1, "untouched-reboot")
+    open_maid(0, "private-reboot")
+    mode("LOCAL", "private-reboot")
+    close_maid(0, "private-reboot")
+    wait("private selection still survived the restart behind the explicit Public appearance", lambda:
+         both_mode("LOCAL") and get(owner, "draw0").endswith("maid-b:surface") and stays_original(observer, 0))
+    open_maid(0, "public-reboot")
+    mode("PUBLIC", "public-reboot")
+    close_maid(0, "public-reboot")
+    wait("explicit Public again restores the exact pre-reboot digest and texture", lambda:
+         both_mode("PUBLIC") and all(get(role, "draw0") == first_draw for role in peers))
+    require(all(model_work(role)[:3] == (0, 0, 0) for role in peers), "Restoring the saved digest across reboot reuploaded the model")
+    saved_texture("accent")
+    note("OP changed the untouched maid default to Local and back to Vanilla without altering the player default. A stale owner and non-owner texture request both left the saved appearance intact. The saved Public texture and original blob survived a dedicated reboot, alongside the independent retained private choice.")
+
+    open_maid(1, "directory-direct")
+    mode("PUBLIC", "directory-direct")
+    before_directory = {role: model_work(role) for role in peers}
+    card("3_default_boy", "directory-direct")
+    wait("bundled directory card selects its Public model without consent", lambda:
+         get(owner, "screen") == "MaidModelScreen" and all(
+             get(role, "wireModel1").endswith("misc/3_default_boy") and not get(role, "sha1") for role in peers))
+    close_maid(1, "directory-direct")
+    require(all(model_work(role) == before_directory[role] for role in peers),
+            "Selecting the directory model sent or prepared a Showcase body")
 
     open_maid(1, "second-share")
-    mode("PUBLIC", "second-share")
-    choose("maid-a", "surface", "second-share")
-    client(owner, "share second-share")
+    card("maid-a", "second-share")
     client(owner, "confirm second-share")
     close_maid(1, "second-share")
     second_draw = f"showcase:{digest}:surface"
     wait("both clients submit the same body with independent textures for two maids", lambda: all(
-         get(role, "draw0") == first_draw and get(role, "draw1") == second_draw for role in (owner, observer)))
-    require(bodies() == [blob] and transfer(owner)[:2] == (1, first[1]),
+         get(role, "draw0") == first_draw and get(role, "draw1") == second_draw for role in peers))
+    require(bodies() == [blob] and model_work(owner)[:3] == (1, 1, first[1]),
             "The second maid failed to share the same exact saved body independently")
 
     def aim(role, index, stage):
@@ -2489,6 +2660,13 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
     paced("walk", "locked", observer, low=2.51, high=2.89)
     require(get(observer, "action0") == "extra2", "Movement interrupted the locked maid action")
 
+    for round_trip in range(2):
+        for texture in ("surface", "accent"):
+            public_texture(texture, f"locked-texture-{round_trip + 1}-{texture}")
+            require(all(get(role, "draw1") == second_draw for role in peers),
+                    "Changing one maid's texture affected the neighbor sharing its body")
+    sample_roll(observer, "locked action and authored setting after four texture clicks", 2.51, 2.89)
+
     late = state(observer)
     server("maid-viewer-away")
     wait("observer loses both tracking entries while owner still sees both maids", lambda:
@@ -2524,7 +2702,7 @@ def run_maid(args, work, signals, watch, reboot, marker, wait_for):
     for index in (0, 1):
         open_maid(index, f"final-vanilla-{index}")
         mode("VANILLA", f"final-{index}")
-        close_maid(index, f"final-vanilla-{index}", preview=False)
+        close_maid(index, f"final-vanilla-{index}")
         wait(f"maid {index} returns to its exact native body", lambda: both_mode("VANILLA", index)
              and all(stays_original(role, index) for role in (owner, observer)))
         if index == 0:

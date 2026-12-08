@@ -211,9 +211,17 @@ final class ShowcaseClientTransfers {
         if (upload != null && upload.intent >= 0) upload.cancelled = true;
     }
 
+    String completedUploadHash(Connection connection, long intent) {
+        UploadTransfer transfer = upload;
+        if (transfer == null || transfer.connection != connection || transfer.intent != intent || transfer.cancelled
+                || !transfer.offered || transfer.packed == null) return null;
+        LookPackage.Descriptor descriptor = transfer.packed.descriptor();
+        return transfer.sent == descriptor.packedBytes() ? descriptor.sha256() : null;
+    }
+
     void uploadResult(Connection connection, UploadResult result) {
         if (upload == null || upload.connection != connection || result.intent() != upload.intent || upload.cancelled) return;
-        if (result.ok() && (!upload.offered || upload.packed == null || upload.sent != upload.packed.descriptor().packedBytes())) return;
+        if (result.ok() && completedUploadHash(connection, result.intent()) == null) return;
         connection.uploadStatus(result.intent(), result.status());
         upload.cancelled = true;
     }

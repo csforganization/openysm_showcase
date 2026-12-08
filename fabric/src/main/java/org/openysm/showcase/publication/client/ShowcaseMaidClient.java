@@ -1,6 +1,7 @@
 package org.openysm.showcase.publication.client;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.server.permissions.Permissions;
 import net.minecraft.world.entity.TamableAnimal;
@@ -15,11 +16,13 @@ import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.MaidIntegrat
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.MaidRenderAttachment;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidAnimatable;
 import org.openysm.showcase.model.BundledModels;
+import org.openysm.showcase.publication.client.MaidLocalLooks.PublishedSource;
 
 import java.lang.ref.WeakReference;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.function.Supplier;
@@ -86,6 +89,9 @@ public final class ShowcaseMaidClient {
         private boolean knownDead;
         private @Nullable MaidAppearance confirmed;
         private boolean knownSavedLook;
+        private @Nullable RenderLook preview;
+        private @Nullable Mode previewMode;
+        private @Nullable WeakReference<Screen> previewScreen;
 
         private Target(ShowcaseMaidClient session, TamableAnimal maid) {
             this.session = session;
@@ -164,14 +170,33 @@ public final class ShowcaseMaidClient {
         public boolean hasSavedLook() { return sharedAvailable() && knownSavedLook; }
 
         public @Nullable RenderLook currentLook() {
-            return active() ? session.resolve(uuid, confirmed) : null;
+            var maid = living();
+            Mode mode = mode();
+            RenderLook resolved = canEdit(maid) ? session.resolvePreview(uuid, confirmed, maid != null) : null;
+            // Preserve the snapshot token while the exact look remains usable by this editor.
+            if (mode != previewMode || !Objects.equals(preview, resolved)) preview = resolved;
+            previewMode = mode;
+            Screen screen = session.client.gui.screen();
+            if (preview == null || screen == null) previewScreen = null;
+            else if (previewScreen == null || previewScreen.get() != screen) previewScreen = new WeakReference<>(screen);
+            return preview;
         }
 
-        public long apply(String model, String texture, boolean shared) {
-            return session.choose(this, model, texture, shared);
+        public long selectModel(String model, String texture, @Nullable String expectedSourceHash) {
+            return session.selectModel(this, model, texture, expectedSourceHash);
         }
 
-        public long clearLocal() { return apply("", "", false); }
+        public boolean isCurrentModel(String model) {
+            return active() && session.isCurrentModel(this, model);
+        }
+
+        public long changeTexture(RenderLook expected, String texture) {
+            return session.changeTexture(this, expected, texture);
+        }
+
+        public long clearLocal() { return session.clearLocal(this); }
+
+        public long forgetPublic() { return session.forgetPublic(this); }
 
         public long restoreDefault() { return setMode(Mode.VANILLA); }
 
@@ -294,48 +319,127 @@ public final class ShowcaseMaidClient {
         }, "", "");
     }
 
-    private long choose(Target target, String model, String texture, boolean shared) {
+    private boolean isCurrentModel(Target target, String model) {
+        Mode mode = target.mode();
+        var current = target.choice();
+        if (current == null) return false;
+        if (mode == Mode.LOCAL) return current.model().equals(model);
+        MaidAppearance look = target.confirmed;
+        if (!hasBody(look)) return false;
+        if (look.sha256().isEmpty()) return directoryModel(model) && look.model().equals(model);
+        PublishedSource source = matchingSource(target.uuid, look);
+        return source != null && source.model().equals(model);
+    }
+
+    private @Nullable PublishedSource matchingSource(UUID id, MaidAppearance look) {
+        PublishedSource source = local.publishedSource(id);
+        return source != null && source.bodyHash().equals(look.sha256())
+                && ClientModelCatalog.displayPath(source.model()).equals(look.model())
+                && source.sourceHash().equals(ClientModelManager.localShowcaseSourceHash(source.model())) ? source : null;
+    }
+
+    private static boolean directoryModel(String model) {
+        return ClientModelManager.isServerDirectoryModel(model) || BundledModels.contains(model);
+    }
+
+    private long selectModel(Target target, String model, String texture, @Nullable String expectedSourceHash) {
         var maid = target.living();
-        if (pending != null || !target.canEdit(maid) || shared && !receiving()) return 0;
-        long id = ++requestId;
-        boolean reset = model.isEmpty();
-        String sourceHash = reset ? null : ClientModelManager.localShowcaseSourceHash(model);
-        boolean directory = !reset && (ClientModelManager.isServerDirectoryModel(model) || BundledModels.contains(model));
-        var choice = reset ? null : new MaidLocalLooks.Choice(model, texture);
-        if (!reset) {
-            boolean integrated = !shared && client.isLocalServer() && ClientModelManager.getModelAssemblyMap().containsKey(model);
-            if (!choice.valid() || sourceHash == null && !directory && !integrated) return report("directory_denied");
+        if (pending != null || !target.canEdit(maid) || model.isEmpty()) return 0;
+        ++requestId;
+        var choice = new MaidLocalLooks.Choice(model, texture);
+        boolean directory = directoryModel(model);
+        String sourceHash = ClientModelManager.localShowcaseSourceHash(model);
+        Mode mode = target.mode();
+        boolean integrated = mode != Mode.PUBLIC && client.isLocalServer()
+                && ClientModelManager.getModelAssemblyMap().containsKey(model);
+        if (!choice.valid()) return report("directory_denied");
+        if (mode == Mode.PUBLIC) {
+            if (isCurrentModel(target, model)) return report("published");
+            return publish(target, maid, model, texture, directory, sourceHash, expectedSourceHash);
         }
-        if (!shared) {
-            var previous = local.get(target.uuid);
-            if (!local.setChoice(target.uuid, choice, !receiving() && !reset)) return report("appearance_save_failed");
-            if (reset || previous == null || !previous.model().equals(model)) localPlayback.remove(target.uuid);
-            if (target.mode() == Mode.LOCAL) detach(maid);
-            if (!reset && receiving() && target.mode() != Mode.LOCAL) {
-                return request(target, maid, MaidAction.LOCAL, "", "");
-            }
-            return report(reset ? "maid_local_cleared" : "maid_local_applied");
+        if (!directory && sourceHash == null && !integrated) return report("directory_denied");
+        if (mode == Mode.VANILLA) {
+            return report(local.rememberChoice(target.uuid, choice) ? "maid_local_saved" : "appearance_save_failed");
         }
-        String label = reset ? "" : ClientModelCatalog.displayPath(model);
+        var previous = local.get(target.uuid);
+        boolean sameModel = previous != null && previous.model().equals(model);
+        if (!local.setChoice(target.uuid, sameModel ? previous : choice, true)) return report("appearance_save_failed");
+        if (!sameModel) {
+            localPlayback.remove(target.uuid);
+            detach(maid);
+        }
+        return report("maid_local_applied");
+    }
+
+    private long publish(Target target, @Nullable TamableAnimal maid, String model, String texture, boolean directory,
+                         @Nullable String sourceHash, @Nullable String expectedSourceHash) {
+        if (directory) return request(target, maid, MaidAction.DIRECTORY, model, texture);
+        if (expectedSourceHash == null || expectedSourceHash.isEmpty() || !expectedSourceHash.equals(sourceHash)) {
+            return report("source_changed");
+        }
+        String label = ClientModelCatalog.displayPath(model);
         if (label.length() > 128) return report("directory_denied");
-        MaidAction action = reset ? MaidAction.RESET : directory ? MaidAction.DIRECTORY : MaidAction.UPLOAD;
-        if (action == MaidAction.UPLOAD) {
-            if (!policy.get().limits().uploads()) return report("uploads_disabled");
-            if (transfers.uploadBusy()) return report("busy");
-        }
-        request(target, maid, action, directory ? model : "", texture);
-        if (pending != null && action == MaidAction.UPLOAD) {
-            transfers.upload(connection, -id, model, label, texture, sourceHash);
-        }
+        if (!policy.get().limits().uploads()) return report("uploads_disabled");
+        if (transfers.uploadBusy()) return report("busy");
+        var upload = new UploadSource(model, expectedSourceHash, target.confirmed);
+        long id = request(target, maid, MaidAction.UPLOAD, "", texture, upload);
+        if (pending != null) transfers.upload(connection, -id, model, label, texture, expectedSourceHash);
         return id;
     }
 
+    private long changeTexture(Target target, RenderLook expected, String texture) {
+        var maid = target.living();
+        if (pending != null || !target.canEdit(maid)) return 0;
+        Mode expectedMode = target.previewMode;
+        RenderLook current = target.currentLook();
+        if (current == null || current != expected || expectedMode != target.mode()) return 0;
+        Mode mode = target.mode();
+        if (mode == Mode.VANILLA) return 0;
+        ++requestId;
+        if (texture.length() > 128 || texture.indexOf('\0') >= 0
+                || !current.assembly().getAnimationBundle().getTextures().containsKey(texture)) return report("invalid_texture");
+        if (mode == Mode.LOCAL) {
+            var choice = new MaidLocalLooks.Choice(current.model(), texture);
+            return report(local.setChoice(target.uuid, choice, false) ? "maid_texture_changed" : "appearance_save_failed");
+        }
+        if (!hasBody(target.confirmed) || !connection.send(new MaidTexture(requestId, target.uuid, current.revision(), texture))) {
+            return report("upload_disconnected");
+        }
+        return startPending(target, -1, null, null);
+    }
+
+    private long clearLocal(Target target) {
+        var maid = target.living();
+        if (pending != null || !target.canEdit(maid)) return 0;
+        ++requestId;
+        if (!local.setChoice(target.uuid, null, false)) return report("appearance_save_failed");
+        localPlayback.remove(target.uuid);
+        if (target.mode() == Mode.LOCAL) detach(maid);
+        return report("maid_local_cleared");
+    }
+
+    private long forgetPublic(Target target) {
+        var maid = target.living();
+        if (pending != null || !target.canEdit(maid) || target.mode() != Mode.PUBLIC) return 0;
+        ++requestId;
+        return request(target, maid, MaidAction.RESET, "", "");
+    }
+
     private long request(Target target, @Nullable TamableAnimal maid, MaidAction action, String model, String texture) {
+        return request(target, maid, action, model, texture, null);
+    }
+
+    private long request(Target target, @Nullable TamableAnimal maid, MaidAction action, String model, String texture,
+                         @Nullable UploadSource upload) {
         int entityId = maid == null ? -1 : maid.getId();
         if (!connection.send(new MaidSelect(requestId, entityId, target.uuid, action, model, texture))) {
             return report("upload_disconnected");
         }
-        pending = new Pending(requestId, entityId, target, action, connection.tickNow() + REQUEST_TIMEOUT);
+        return startPending(target, entityId, action, upload);
+    }
+
+    private long startPending(Target target, int entityId, @Nullable MaidAction action, @Nullable UploadSource upload) {
+        pending = new Pending(requestId, entityId, target, action, connection.tickNow() + REQUEST_TIMEOUT, upload);
         status = "";
         return requestId;
     }
@@ -359,13 +463,28 @@ public final class ShowcaseMaidClient {
     }
 
     void uploadStatus(long intent, String value) {
-        if (pending == null || intent != -pending.id) return;
+        if (pending == null || pending.action != MaidAction.UPLOAD || intent != -pending.id) return;
         status = value;
         switch (value) {
             case "packing", "uploading", "validating" -> { }
-            case "published" -> finish(value, false);
+            case "published" -> {
+                rememberPublishedSource(pending);
+                finish(value, false);
+            }
             default -> finish(value, true);
         }
+    }
+
+    private void rememberPublishedSource(Pending edit) {
+        UploadSource source = edit.upload;
+        MaidAppearance look = edit.target.confirmed;
+        String completedHash = transfers.completedUploadHash(connection, -edit.id);
+        // The server echoes the committed body before the result for this upload.
+        if (source == null || !hasBody(look) || completedHash == null || !completedHash.equals(look.sha256())
+                || look.revision() == 0 || !look.model().equals(ClientModelCatalog.displayPath(source.model()))) return;
+        MaidAppearance previous = source.previousLook();
+        if (previous != null && (look == previous || look.revision() < previous.revision())) return;
+        local.rememberPublication(edit.target.uuid, new PublishedSource(source.model(), source.sourceHash(), completedHash));
     }
 
     private void finish(String value, boolean cancelServer) {
@@ -382,26 +501,45 @@ public final class ShowcaseMaidClient {
     void receive(MaidAppearance look) {
         if (!receiving() || client.level == null || look.entityId() < -1 || look.revision() < 0 || !valid(look)) return;
         Ref old = looks.get(look.maid());
-        if (old != null && old.look.revision() > look.revision()) return;
+        if (old != null && (old.look.revision() > look.revision() || conflicts(old.look, look))) return;
         // An untracked receipt updates open pickers only. It cannot authorize world pulls.
         var maid = tracked(look);
         boolean bound = false;
         for (Target target : targets.keySet()) {
             if (!target.active() || !target.uuid.equals(look.maid())) continue;
             bound = true;
-            if (target.confirmed == null || target.confirmed.revision() <= look.revision()
+            MaidAppearance previous = target.confirmed;
+            if (previous == null || previous.revision() <= look.revision() && !conflicts(previous, look)
                     || look.revision() == 0 && old == null && maid != null) target.accept(look);
         }
         if (mode(look.maid(), look) != Mode.LOCAL) clearLocalAction(look.maid());
         if (look.entityId() < 0 || maid == null && bound || look.revision() == 0) return;
-        if (old != null && old.look.equals(look)) {
+        if (old != null && old.look.revision() == look.revision() && old.look.entityId() == look.entityId()
+                && samePublication(old.look, look) && (old.entity == maid || old.entity == null)) {
+            old.look = look;
             old.playback = look.playback();
+            old.entity = maid;
             return;
         }
         if (old == null && looks.size() >= MAX_REFERENCES) return;
         if (old != null && old.entity != maid) detach(old.entity);
         detach(maid);
         looks.put(look.maid(), new Ref(look, maid, connection.tickNow()));
+    }
+
+    private static boolean conflicts(MaidAppearance previous, MaidAppearance next) {
+        if (previous.revision() == 0 || previous.revision() != next.revision() || samePublication(previous, next)) return false;
+        // A catalog reload can hide or restore a directory model without editing its saved publication.
+        boolean catalogAvailabilityChanged = previous.mode() == Mode.PUBLIC && next.mode() == Mode.PUBLIC
+                && previous.sha256().isEmpty() && next.sha256().isEmpty()
+                && previous.model().isEmpty() != next.model().isEmpty();
+        return !catalogAvailabilityChanged;
+    }
+
+    private static boolean samePublication(MaidAppearance previous, MaidAppearance next) {
+        return previous.mode() == next.mode() && previous.model().equals(next.model())
+                && previous.sha256().equals(next.sha256()) && previous.packedBytes() == next.packedBytes()
+                && previous.unpackedBytes() == next.unpackedBytes();
     }
 
     private static boolean valid(MaidAppearance look) {
@@ -491,8 +629,17 @@ public final class ShowcaseMaidClient {
         return resolve(maid.getUUID(), look, requestDirectory);
     }
 
-    private @Nullable RenderLook resolve(UUID id, @Nullable MaidAppearance look) {
-        return resolve(id, look, true);
+    private @Nullable RenderLook resolvePreview(UUID id, @Nullable MaidAppearance look, boolean tracked) {
+        RenderLook resolved = resolve(id, look, tracked);
+        if (resolved != null || tracked || mode(id, look) != Mode.PUBLIC || !hasBody(look) || look.sha256().isEmpty()) {
+            return resolved;
+        }
+        PublishedSource source = matchingSource(id, look);
+        if (source == null) return null;
+        // The confirmed body was packed from this exact source. Reuse only its already loaded preview.
+        ModelAssembly assembly = ClientModelManager.peekLoadedModel(source.model());
+        if (assembly == null || !source.sourceHash().equals(assembly.getModelData().getModelHash())) return null;
+        return renderLook("showcase:" + look.sha256(), look.texture(), assembly, look.revision());
     }
 
     private @Nullable RenderLook resolveLoaded(UUID id, @Nullable MaidAppearance look) {
@@ -534,7 +681,7 @@ public final class ShowcaseMaidClient {
         var animatable = attachment.openysm_showcase$getAnimatable();
         return animatable != null && animatable.getEntity() == maid && animatable.isModelReady()
                 && look.assembly() == animatable.getModelAssembly() && look.model().equals(animatable.getModelId())
-                && look.texture().equals(animatable.getCurrentTextureName()) ? animatable : null;
+                ? animatable : null;
     }
 
     private Playback playbackFor(TamableAnimal maid) {
@@ -760,12 +907,27 @@ public final class ShowcaseMaidClient {
             wanted.merge(next.hash(), next, (old, candidate) -> candidate.canStart()
                     && (!old.canStart() || candidate.distance() < old.distance()) ? candidate : old);
         }
+        // The open editor may retain an already loaded preview after tracking ends. It cannot start a pull.
+        Screen screen = client.gui.screen();
+        if (screen == null) return;
+        for (Target target : targets.keySet()) {
+            MaidAppearance look = target.confirmed;
+            if (target.previewScreen == null || target.previewScreen.get() != screen || target.preview == null
+                    || !target.active() || !hasBody(look) || look.sha256().isEmpty() || target.preview.revision() != look.revision()
+                    || target.mode() != Mode.PUBLIC || !target.canLocalEdit() || wanted.containsKey(look.sha256())
+                    || transfers.assembly(look.sha256(), look.packedBytes(), look.unpackedBytes()) != target.preview.assembly()) continue;
+            wanted.put(look.sha256(), new ShowcaseClientTransfers.Wanted(look.maid(), look.revision(), look.sha256(),
+                    look.packedBytes(), look.unpackedBytes(), Double.POSITIVE_INFINITY, false, 0, true));
+        }
     }
 
-    private record Pending(long id, int entityId, Target target, MaidAction action, long deadline) {}
+    private record UploadSource(String model, String sourceHash, @Nullable MaidAppearance previousLook) {}
+
+    private record Pending(long id, int entityId, Target target, @Nullable MaidAction action, long deadline,
+                           @Nullable UploadSource upload) {}
 
     private static final class Ref {
-        final MaidAppearance look;
+        MaidAppearance look;
         final long received;
         Playback playback;
         TamableAnimal entity;
