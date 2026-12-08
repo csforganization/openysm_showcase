@@ -214,11 +214,18 @@ public final class ShowcaseClient {
     }
 
     public static long changeLimits(int page, Limits expected, Limits limits, Mode expectedMode, Mode defaultMode) {
+        var policy = policy();
+        if (policy == null) return 0;
+        return changeLimits(page, expected, limits, expectedMode, defaultMode, policy.defaultMaidMode(), policy.defaultMaidMode());
+    }
+
+    public static long changeLimits(int page, Limits expected, Limits limits, Mode expectedMode, Mode defaultMode,
+                                    Mode expectedMaidMode, Mode defaultMaidMode) {
         Session session = current;
         if (session == null || session.policy == null || page < 0 || limits == null || !limits.valid()
-                || expectedMode == null || defaultMode == null) return 0;
+                || expectedMode == null || defaultMode == null || expectedMaidMode == null || defaultMaidMode == null) return 0;
         long requestId = session.beginManagerRequest();
-        return session.sendManagerRequest(requestId, new ChangeLimits(requestId, page, expected, limits, expectedMode, defaultMode));
+        return session.sendManagerRequest(requestId, new ChangeLimits(requestId, page, expected, limits, expectedMode, defaultMode, expectedMaidMode, defaultMaidMode));
     }
 
     public static long revoke(int page, UUID owner, long revision) {
@@ -862,6 +869,9 @@ public final class ShowcaseClient {
                     }
                 }
                 case MaidAppearance look -> { if (maids != null) maids.receive(look); }
+                case MaidState state -> { if (maids != null) maids.receive(state); }
+                case MaidFormApplied action -> { if (maids != null) maids.receive(action); }
+                case MaidEventApplied event -> { if (maids != null) maids.receive(event); }
                 case MaidGone gone -> { if (maids != null) maids.gone(gone.maid(), gone.revision()); }
                 case MaidUploadReady ready -> { if (maids != null) maids.ready(ready.requestId()); }
                 case UploadPermit permit -> TRANSFERS.permit(this, permit);

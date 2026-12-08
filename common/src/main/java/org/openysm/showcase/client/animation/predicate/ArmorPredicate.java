@@ -13,7 +13,7 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import org.apache.commons.lang3.StringUtils;
 
-public class ArmorPredicate implements IAnimationPredicate<LivingAnimatable<?>> {
+public class ArmorPredicate<T extends LivingAnimatable<?>> implements IAnimationPredicate<T> {
 
     private final EquipmentSlot slot;
 
@@ -22,7 +22,7 @@ public class ArmorPredicate implements IAnimationPredicate<LivingAnimatable<?>> 
     }
 
     @Override
-    public PlayState predicate(AnimationEvent<LivingAnimatable<?>> event, ExpressionEvaluator<?> evaluator) {
+    public PlayState predicate(AnimationEvent<T> event, ExpressionEvaluator<?> evaluator) {
         LivingEntity entity = event.getAnimatable().getEntity();
         if (entity == null || (event.getAnimatable() instanceof IPreviewAnimatable)) {
             return PlayState.STOP;

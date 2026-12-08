@@ -12,14 +12,32 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.input.CharacterEvent;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.commands.arguments.EntityAnchorArgument;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.entity.projectile.Projectile;
+import org.openysm.showcase.capability.ProjectileCapability;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.network.chat.contents.TranslatableContents;
+import org.openysm.showcase.client.gui.AnimationRouletteScreen;
+import org.openysm.showcase.client.gui.PlayerModelScreen;
+import org.openysm.showcase.client.gui.ShowcaseModeScreen;
 import org.openysm.showcase.client.gui.button.ModelButton;
+import org.openysm.showcase.config.GeneralConfig;
+import org.openysm.showcase.internal.gui.ModelSettingsScreen;
+import org.openysm.showcase.internal.gui.ModernAnimationRouletteScreen;
+import org.openysm.showcase.internal.gui.OptionScreen;
+import org.openysm.showcase.internal.gui.components.BooleanOptionRow;
+import org.openysm.showcase.publication.test.mixin.MaidKeyboardInvoker;
+import org.openysm.showcase.publication.test.mixin.MaidPickingInvoker;
+
+import static org.lwjgl.glfw.GLFW.*;
 import org.openysm.showcase.internal.gui.ModernPlayerTextureScreen;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.MaidModelScreen;
 import org.openysm.showcase.publication.LookProtocol;
@@ -27,6 +45,8 @@ import org.openysm.showcase.publication.client.ShowcaseClient;
 import org.openysm.showcase.publication.client.ShowcaseMaidClient;
 
 import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -35,11 +55,19 @@ import java.util.function.Predicate;
 
 /** Drives the real Tsumugi menu and records only completed world body submissions. */
 public final class MaidFixtureClient implements ClientModInitializer {
-    private static final String PREFIX = "gui.openysm_showcase.showcase.maid.";
+    private static final String SHOWCASE = "gui.openysm_showcase.showcase.";
+    private static final String PREFIX = SHOWCASE + "maid.";
+    private static final int TARGET_OUTLINE = 0xFFFFCC55;
     private static final Map<UUID, Draw> DRAWS = new HashMap<>();
     private static final AtomicLong REQUESTS = new AtomicLong();
-    private static final Map<UUID, Long> APPEARANCES = new ConcurrentHashMap<>();
-    private record Draw(String body, long count, int cubes, String texture, float roll, boolean sitting, float walkSpeed) {}
+    private static final Map<UUID, OutlineDraw> OUTLINES = new HashMap<>();
+    private record OutlineDraw(int color, long count, UUID hit, boolean sneaking, boolean selected) {}
+    private static final Map<UUID, LookProtocol.MaidAppearance> APPEARANCES = new ConcurrentHashMap<>();
+    private static final Map<UUID, LookProtocol.MaidState> PLAYBACK = new ConcurrentHashMap<>();
+    private static final Map<UUID, LookProtocol.MaidFormApplied> FORMS = new ConcurrentHashMap<>();
+    private static final Map<UUID, Long> STATE_PACKETS = new ConcurrentHashMap<>();
+    private record Draw(String body, long count, int cubes, String texture, float roll, float syncPitch, boolean sitting, float walkSpeed,
+                        float footWorldY, float footLift, String clip) {}
     private final EntityMaid[] maids = new EntityMaid[2];
     private final EntityMaid[] previousMaids = new EntityMaid[2];
     private final UUID[] identities = new UUID[2];
@@ -60,18 +88,37 @@ public final class MaidFixtureClient implements ClientModInitializer {
         REQUESTS.incrementAndGet();
     }
 
-    public static void observeAppearance(UUID maid) {
-        APPEARANCES.merge(maid, 1L, Long::sum);
+    public static void observeAppearance(LookProtocol.MaidAppearance appearance) {
+        APPEARANCES.put(appearance.maid(), appearance);
+        PLAYBACK.put(appearance.maid(), new LookProtocol.MaidState(appearance.maid(), appearance.revision(), appearance.playback()));
+    }
+
+    public static void observePlayback(LookProtocol.MaidState state) {
+        PLAYBACK.put(state.maid(), state);
+        STATE_PACKETS.merge(state.maid(), 1L, Long::sum);
+    }
+
+    public static void observeForm(LookProtocol.MaidFormApplied form) {
+        FORMS.put(form.maid(), form);
+    }
+
+    public static void observeOutline(EntityMaid maid, int outline) {
+        var client = Minecraft.getInstance();
+        UUID hit = client.hitResult instanceof EntityHitResult entityHit ? entityHit.getEntity().getUUID() : null;
+        boolean selected = org.openysm.showcase.internal.compat.touhoulittlemaid.client.MaidRoulette.shouldOutline(maid);
+        OUTLINES.compute(maid.getUUID(), (id, previous) -> new OutlineDraw(outline,
+                previous == null ? 1 : previous.count() + 1, hit, client.player.isShiftKeyDown(), selected));
     }
 
     public static void observe(EntityMaid maid, String body) {
-        observe(maid, body, 0, "", Float.NaN, false, 0);
+        observe(maid, body, 0, "", Float.NaN, Float.NaN, false, 0, Float.NaN, Float.NaN, "native");
     }
 
-    public static void observe(EntityMaid maid, String body, int cubes, String texture, float roll, boolean sitting, float walkSpeed) {
+    public static void observe(EntityMaid maid, String body, int cubes, String texture, float roll, float syncPitch, boolean sitting, float walkSpeed,
+                               float footWorldY, float footLift, String clip) {
         if (Minecraft.getInstance().gui.screen() != null) return;
         DRAWS.compute(maid.getUUID(), (id, previous) ->
-                new Draw(body, previous == null ? 1 : previous.count() + 1, cubes, texture, roll, sitting, walkSpeed));
+                new Draw(body, previous == null ? 1 : previous.count() + 1, cubes, texture, roll, syncPitch, sitting, walkSpeed, footWorldY, footLift, clip));
     }
 
     private void tick(Minecraft client) {
@@ -95,7 +142,25 @@ public final class MaidFixtureClient implements ClientModInitializer {
         String action = Signals.read("action-" + role);
         boolean applied = !action.isEmpty() && !action.equals(lastAction) && apply(client, action.split(" "));
         var state = new StringBuilder();
-        state.append("policy=").append(policy.maidModels() && !policy.operator()).append('\n');
+        state.append("policy=").append(policy.maidModels()).append('\n');
+        state.append("operator=").append(policy.operator()).append('\n');
+        state.append("protocolGeneration=").append(LookProtocol.VERSION).append('\n');
+        state.append("defaultMode=").append(policy.defaultMode()).append('\n');
+        state.append("defaultMaidMode=").append(policy.defaultMaidMode()).append('\n');
+        state.append("focus=").append(client.isWindowActive()).append('\n');
+        state.append("mouseGrabbed=").append(client.mouseHandler.isMouseGrabbed()).append('\n');
+        state.append("sneak=").append(client.player.isShiftKeyDown()).append('\n');
+        state.append("hit=").append(client.hitResult instanceof EntityHitResult hit ? hit.getEntity().getUUID() : "").append('\n');
+        var screen = client.gui.screen();
+        if (screen != null) {
+            for (var mode : LookProtocol.Mode.values()) {
+                if (widget(screen, buttonKey(PREFIX + "mode." + mode.name().toLowerCase(Locale.ROOT)), false)
+                        instanceof ShowcaseModeScreen.ModeButton button) {
+                    if (button.selected()) state.append("selectedMode=").append(mode).append('\n');
+                    state.append("available").append(mode).append('=').append(button.active).append('\n');
+                }
+            }
+        }
         var pos = client.player.position();
         state.append("playerPos=").append(pos).append('\n');
         double expectedZ = role.equals("Publisher") ? 5.7 : 4.7;
@@ -118,10 +183,39 @@ public final class MaidFixtureClient implements ClientModInitializer {
             var uuid = identities[i];
             if (uuid == null) continue;
             state.append("uuid").append(i).append('=').append(uuid).append('\n');
-            state.append("appearances").append(i).append('=').append(APPEARANCES.getOrDefault(uuid, 0L)).append('\n');
+            var outline = OUTLINES.get(uuid);
+            if (outline != null) {
+                state.append("outline").append(i).append('=').append(outline.color() == TARGET_OUTLINE).append('\n');
+                state.append("outlineColor").append(i).append('=').append(Integer.toHexString(outline.color())).append('\n');
+                state.append("outlineFrames").append(i).append('=').append(outline.count()).append('\n');
+                state.append("outlineHit").append(i).append('=').append(outline.hit() == null ? "" : outline.hit()).append('\n');
+                state.append("outlineSneak").append(i).append('=').append(outline.sneaking()).append('\n');
+                state.append("outlineSelected").append(i).append('=').append(outline.selected()).append('\n');
+            }
+            var appearance = APPEARANCES.get(uuid);
+            if (appearance != null) {
+                state.append("mode").append(i).append('=').append(appearance.mode()).append('\n');
+                state.append("revision").append(i).append('=').append(appearance.revision()).append('\n');
+            }
+            var packet = PLAYBACK.get(uuid);
+            if (packet != null) {
+                state.append("playRevision").append(i).append('=').append(packet.revision()).append('\n');
+                state.append("action").append(i).append('=').append(packet.playback().action()).append('\n');
+                state.append("start").append(i).append('=').append(packet.playback().start()).append('\n');
+                state.append("locked").append(i).append('=').append(packet.playback().locked()).append('\n');
+                state.append("statePackets").append(i).append('=').append(STATE_PACKETS.getOrDefault(uuid, 0L)).append('\n');
+            }
+            var form = FORMS.get(uuid);
+            if (form != null) {
+                state.append("form").append(i).append('=').append(form.revision()).append(':')
+                        .append(form.form().buttonId()).append(':').append(form.form().index()).append(':')
+                        .append(form.form().input()).append('\n');
+            }
             state.append("instance").append(i).append('=').append(instances[i]).append('\n');
             if (maid != null) {
                 state.append("maidPos").append(i).append('=').append(maid.position()).append('\n');
+                state.append("onGround").append(i).append('=').append(maid.onGround()).append('\n');
+                state.append("passenger").append(i).append('=').append(maid.isPassenger()).append('\n');
                 state.append("inRange").append(i).append('=').append(client.player.distanceToSqr(maid) < 25).append('\n');
                 state.append("owned").append(i).append('=').append(maid.isOwnedBy(client.player)).append('\n');
                 state.append("edit").append(i).append('=').append(ShowcaseMaidClient.canEdit(maid)).append('\n');
@@ -135,8 +229,27 @@ public final class MaidFixtureClient implements ClientModInitializer {
                 state.append("cubes").append(i).append('=').append(draw.cubes()).append('\n');
                 state.append("textureDraw").append(i).append('=').append(draw.texture()).append('\n');
                 state.append("roll").append(i).append('=').append(draw.roll()).append('\n');
+                state.append("syncPitch").append(i).append('=').append(draw.syncPitch()).append('\n');
                 state.append("sitting").append(i).append('=').append(draw.sitting()).append('\n');
                 state.append("walkSpeed").append(i).append('=').append(draw.walkSpeed()).append('\n');
+                state.append("footWorldY").append(i).append('=').append(draw.footWorldY()).append('\n');
+                state.append("footLift").append(i).append('=').append(draw.footLift()).append('\n');
+                state.append("clip").append(i).append('=').append(draw.clip()).append('\n');
+            }
+        }
+        String arrowId = Signals.read("maid-arrow-id");
+        if (!arrowId.isEmpty() && maids[0] != null && level.getEntity(Integer.parseInt(arrowId)) instanceof Projectile arrow
+                && arrow.getOwner() == maids[0]) {
+            var projectile = ProjectileCapability.get(arrow).orElse(null);
+            if (projectile != null) {
+                var look = ShowcaseMaidClient.peekLook(maids[0]);
+                String binding = "other";
+                if (!projectile.hasTransientModel()) binding = "vanilla";
+                else if (look != null && projectile.isModelReady()
+                        && projectile.matchesAttachment(maids[0], look.revision(), look.assembly())) {
+                    binding = Long.toString(look.revision());
+                }
+                state.append("maidArrow=").append(maids[0].getUUID()).append(':').append(binding).append('\n');
             }
         }
         String next = state.toString();
@@ -206,13 +319,122 @@ public final class MaidFixtureClient implements ClientModInitializer {
                 check(preview.currentTextureName().equals(action[1]) && preview.currentAnimation().equals(action[2]),
                         "Preview did not retain selected texture and animation");
             }
-            case "private-only" -> {
-                check(screen instanceof ModernPlayerTextureScreen, "Expected the shared texture preview while out of reach");
-                check(widget(screen, buttonKey(PREFIX + "apply")) != null, "Local Apply unavailable out of reach");
-                var share = widget(screen, buttonKey(PREFIX + "share"), false);
-                check(share != null && !share.active, "Share must be disabled when out of reach");
-                var restore = widget(screen, buttonKey(PREFIX + "restore"), false);
-                check(restore == null || !restore.active, "Server restore must be unavailable when out of reach");
+            case "mode" -> {
+                check(screen instanceof MaidModelScreen, "Expected mode controls on the real maid picker");
+                var button = widget(screen, buttonKey(PREFIX + "mode." + action[1]));
+                if (button == null) return false;
+                click(screen, button);
+            }
+            case "focus" -> {
+                check(screen == null, "Expected the world before capturing mouse input");
+                if (!client.isWindowActive()) {
+                    glfwFocusWindow(client.getWindow().handle());
+                    return false;
+                }
+                // Returning to the world while Xvfb focused the other client could not grab the mouse.
+                client.mouseHandler.grabMouse();
+                check(client.mouseHandler.isMouseGrabbed(), "Focused world did not capture mouse input");
+            }
+            case "aim" -> {
+                check(screen == null, "Aiming requires the world camera");
+                int index = Integer.parseInt(action[1]);
+                if (index < 0) {
+                    if (maids[0] == null || maids[1] == null) return false;
+                    // Aim through the gap so both maids keep submitting fresh world frames.
+                    var gap = maids[0].position().lerp(maids[1].position(), 0.5).add(0, 0.6, 0);
+                    client.player.lookAt(EntityAnchorArgument.Anchor.EYES, gap);
+                    ((MaidPickingInvoker) client).showcase$pick(1.0f);
+                    check(!(client.hitResult instanceof EntityHitResult hit && hit.getEntity() instanceof EntityMaid),
+                            "Crosshair ray through the gap still hit a maid");
+                    break;
+                }
+                var maid = maids[index];
+                if (maid == null) return false;
+                client.player.lookAt(EntityAnchorArgument.Anchor.EYES, maid.position().add(0, maid.getBbHeight() * 0.6, 0));
+                ((MaidPickingInvoker) client).showcase$pick(1.0f);
+                check(client.hitResult instanceof EntityHitResult hit && hit.getEntity() == maid,
+                        "Vanilla crosshair ray missed maid " + index + ": " + client.hitResult);
+            }
+            case "sneak" -> key(client, GLFW_KEY_LEFT_SHIFT,
+                    action[1].equals("on") ? GLFW_PRESS : GLFW_RELEASE, action[1].equals("on") ? GLFW_MOD_SHIFT : 0);
+            case "roulette-layout" -> {
+                check(screen == null, "Expected the world before switching wheel layouts");
+                GeneralConfig.ROULETTE_MODE.set(GeneralConfig.RouletteMode.valueOf(action[1]));
+                GeneralConfig.ROULETTE_SETTINGS_MODE.set(GeneralConfig.RouletteSettingsMode.MODERN);
+            }
+            case "roulette" -> {
+                check(screen == null && client.isWindowActive() && client.mouseHandler.isMouseGrabbed()
+                        && client.player.isShiftKeyDown(), "Expected focused world input with sneak held before Z");
+                int outcome = Integer.parseInt(action[1]);
+                var maid = maids[Math.abs(outcome) - 1];
+                ((MaidPickingInvoker) client).showcase$pick(1.0f);
+                check(client.hitResult instanceof EntityHitResult hit && hit.getEntity() == maid, "Z would target the wrong entity");
+                key(client, GLFW_KEY_Z, GLFW_PRESS, GLFW_MOD_SHIFT);
+                key(client, GLFW_KEY_Z, GLFW_RELEASE, GLFW_MOD_SHIFT);
+                var opened = client.gui.screen();
+                if (outcome > 0) {
+                    boolean expectedWheel = GeneralConfig.effectiveModernRoulette()
+                            ? opened instanceof ModernAnimationRouletteScreen : opened instanceof AnimationRouletteScreen;
+                    check(expectedWheel && wheelTarget(opened) == maid, "Sneak + Z did not open the targeted maid wheel: " + opened);
+                } else {
+                    check(wheelTarget(opened) != maid, "Non-owner opened the targeted maid wheel");
+                    if (opened != null) opened.onClose();
+                }
+            }
+            case "wheel" -> {
+                check(screen instanceof ModernAnimationRouletteScreen, "Expected the modern wheel opened by Z");
+                int x = screen.width / 2;
+                int y = screen.height / 2;
+                switch (action[1]) {
+                    case "action" -> clickAt(screen, x + 70, y);
+                    case "gear" -> {
+                        clickAt(screen, x + 34, y);
+                        check(client.gui.screen() instanceof ModelSettingsScreen, "Wheel gear did not open model settings");
+                    }
+                    case "lock" -> clickAt(screen, x, y);
+                    default -> throw new IllegalStateException("Unknown wheel fixture action " + action[1]);
+                }
+            }
+            case "settings-edit" -> {
+                check(screen instanceof ModelSettingsScreen, "Expected settings opened by the wheel gear");
+                var row = ((List<?>) field(OptionScreen.class, screen, "activeRows")).stream()
+                        .filter(BooleanOptionRow.class::isInstance).map(BooleanOptionRow.class::cast).findFirst().orElseThrow();
+                clickAt(screen, row.getX() + row.getWidth() - 16, row.getY() + row.getHeight() / 2.0);
+                click(screen, requiredWidget(screen, "gui.openysm_showcase.config.done"));
+                check(client.gui.screen() instanceof ModernAnimationRouletteScreen, "Settings Done lost the targeted wheel");
+            }
+            case "world" -> client.gui.setScreen(null);
+            case "escape" -> {
+                check(screen != null, "Escape expected an open screen");
+                key(client, GLFW_KEY_ESCAPE, GLFW_PRESS, 0);
+                key(client, GLFW_KEY_ESCAPE, GLFW_RELEASE, 0);
+            }
+            case "admin-home" -> {
+                client.gui.setScreen(new PlayerModelScreen());
+                var home = client.gui.screen();
+                click(home, requiredWidget(home, SHOWCASE + "admin.title"));
+                check(client.gui.screen().getClass().getSimpleName().equals("ShowcaseAdminScreen"),
+                        "Home did not open server management");
+            }
+            case "admin-open-limits" -> {
+                check(screen != null && screen.getClass().getSimpleName().equals("ShowcaseAdminScreen"),
+                        "Expected server management before settings");
+                var button = widget(screen, buttonKey(SHOWCASE + "limits.title"));
+                if (button == null) return false;
+                click(screen, button);
+                check(client.gui.screen().getClass().getSimpleName().equals("ShowcaseLimitsScreen"),
+                        "Server management did not open settings");
+            }
+            case "admin-default" -> {
+                check(screen != null && screen.getClass().getSimpleName().equals("ShowcaseLimitsScreen"),
+                        "Expected the real server settings screen");
+                var mode = LookProtocol.Mode.valueOf(action[1]);
+                var cycle = (CycleButton<?>) screen.children().stream().filter(CycleButton.class::isInstance)
+                        .filter(item -> ((CycleButton<?>) item).getMessage().getContents() instanceof TranslatableContents label
+                                && containsLabel(label, SHOWCASE + "limits.default_maid_mode")).findFirst().orElseThrow();
+                for (int i = 0; i < LookProtocol.Mode.values().length && cycle.getValue() != mode; i++) click(screen, cycle);
+                check(cycle.getValue() == mode, "Could not choose maid default " + mode);
+                click(screen, requiredWidget(screen, "gui.openysm_showcase.config.save"));
             }
             case "preview-back", "picker-back" -> {
                 boolean preview = action[0].equals("preview-back");
@@ -244,13 +466,21 @@ public final class MaidFixtureClient implements ClientModInitializer {
                 check(panel.getMaid() == maids[Integer.parseInt(action[1])], "Back reopened a different native maid menu");
                 panel.onClose();
             }
-            case "deny-reset" -> {
+            case "deny-mode", "deny-action" -> {
                 var maid = maids[Integer.parseInt(action[1])];
                 if (maid == null) return false;
                 check(!ShowcaseMaidClient.canEdit(maid) && client.player.distanceToSqr(maid) < 25,
                         "Expected an in-range ordinary cross-owner viewer");
-                ClientPlayNetworking.send(new LookProtocol.ToServer(new LookProtocol.MaidSelect(90_001,
-                        maid.getId(), maid.getUUID(), LookProtocol.MaidAction.RESET, "", "")));
+                if (action[0].equals("deny-mode")) {
+                    ClientPlayNetworking.send(new LookProtocol.ToServer(new LookProtocol.MaidSelect(90_001,
+                            maid.getId(), maid.getUUID(), LookProtocol.MaidAction.VANILLA, "", "")));
+                } else {
+                    var appearance = APPEARANCES.get(maid.getUUID());
+                    check(appearance != null && appearance.mode() == LookProtocol.Mode.PUBLIC,
+                            "Need the actual Public revision for non-owner action probe");
+                    ClientPlayNetworking.send(new LookProtocol.ToServer(new LookProtocol.MaidAct(maid.getUUID(),
+                            appearance.revision(), true, "extra2", 40, true)));
+                }
             }
             case "screenshot" -> Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
                 try (image) {
@@ -262,6 +492,33 @@ public final class MaidFixtureClient implements ClientModInitializer {
             default -> throw new IllegalStateException("Unknown maid fixture action " + action[0]);
         }
         return true;
+    }
+
+    private static Object wheelTarget(Screen screen) {
+        Class<?> layout = screen instanceof ModernAnimationRouletteScreen ? ModernAnimationRouletteScreen.class
+                : screen instanceof AnimationRouletteScreen ? AnimationRouletteScreen.class : null;
+        return layout == null ? null : ((org.openysm.showcase.geckolib3.core.AnimatableEntity<?>)
+                field(layout, screen, "animatableModel")).getEntity();
+    }
+
+    private static void key(Minecraft client, int key, int action, int modifiers) {
+        ((MaidKeyboardInvoker) client.keyboardHandler).showcase$press(client.getWindow().handle(), action,
+                new KeyEvent(key, glfwGetKeyScancode(key), modifiers));
+    }
+
+    private static boolean containsLabel(TranslatableContents label, String key) {
+        if (label.getKey().equals(key)) return true;
+        for (Object arg : label.getArgs()) {
+            if (arg instanceof net.minecraft.network.chat.Component component
+                    && component.getContents() instanceof TranslatableContents nested && containsLabel(nested, key)) return true;
+        }
+        return false;
+    }
+
+    private static AbstractWidget requiredWidget(Screen screen, String key) {
+        var button = widget(screen, buttonKey(key));
+        check(button != null, "Missing active button " + key + " on " + screen.getClass().getSimpleName());
+        return button;
     }
 
     private static Object field(Class<?> type, Object instance, String name) {
@@ -289,9 +546,13 @@ public final class MaidFixtureClient implements ClientModInitializer {
 
     private static void click(Screen screen, AbstractWidget button) {
         check(button.active && button.visible, "Inactive widget " + button.getMessage().getString());
-        var event = new MouseButtonEvent(button.getX() + button.getWidth() / 2.0,
-                button.getY() + button.getHeight() / 2.0, new MouseButtonInfo(0, 0));
-        check(screen.mouseClicked(event, false), "Screen did not consume widget click: " + button.getMessage().getString());
+        clickAt(screen, button.getX() + button.getWidth() / 2.0, button.getY() + button.getHeight() / 2.0);
+    }
+
+    private static void clickAt(Screen screen, double x, double y) {
+        var event = new MouseButtonEvent(x, y, new MouseButtonInfo(0, 0));
+        check(screen.mouseClicked(event, false), "Screen " + screen.getClass().getSimpleName()
+                + " did not consume click at (" + x + ", " + y + ")");
         screen.mouseReleased(event);
     }
 

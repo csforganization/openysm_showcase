@@ -41,9 +41,10 @@ public class ProjectileCapability extends GeckoProjectileEntity {
 
     @Nullable
     public Entity resolveAttachmentOwner() {
-        if (!this.ownerSnapshotReceived) return this.entity.getOwner();
-        if (this.trackedPlayerOwner == null) return null;
         Entity vanilla = this.entity.getOwner();
+        if (!this.ownerSnapshotReceived) return vanilla;
+        // The directory snapshot describes player owners only. Other actors need the vanilla link.
+        if (this.trackedPlayerOwner == null) return vanilla instanceof Player ? null : vanilla;
         if (vanilla instanceof Player && vanilla.getUUID().equals(this.trackedPlayerOwner)
                 && !vanilla.isRemoved() && vanilla.level() == this.entity.level()) return vanilla;
         return this.entity.level().getPlayerByUUID(this.trackedPlayerOwner);

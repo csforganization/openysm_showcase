@@ -63,7 +63,7 @@ public class PlayerAnimationController {
         registerController("gui_hover", true, (animationEntryKey, entity) -> new PredicateBasedController(entity, animationEntryKey, 0.0f, new PlayerCustomAnimationPredicate()));
         registerController("gui_focus", true, (animationEntryKey, entity) -> new PredicateBasedController(entity, animationEntryKey, 0.0f, new PlayerIdleAnimationPredicate()));
         registerParallelController("parallel", (animationEntryKey, entity, linkedAnimationName) -> new CompositeAnimationController(entity, animationEntryKey, 0.0f, linkedAnimationName != null ? new NamedAnimationPredicate(linkedAnimationName) : StopAnimationPredicate.INSTANCE, true));
-        registerArmorController("armor", (animationEntryKey, entity, equipmentSlot) -> new CompositeAnimationController(entity, animationEntryKey, 0.0f, new ArmorPredicate(equipmentSlot)));
+        registerArmorController("armor", (animationEntryKey, entity, equipmentSlot) -> new CompositeAnimationController(entity, animationEntryKey, 0.0f, new ArmorPredicate<>(equipmentSlot)));
     }
 
     public static Consumer<CustomPlayerEntity> buildControllers(PlayerModelBundle modelBundle, ModelResourceBundle resourceBundle) {

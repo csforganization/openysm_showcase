@@ -2,6 +2,7 @@ package org.openysm.showcase.internal.compat.touhoulittlemaid.fabric;
 
 import org.openysm.showcase.client.animation.molang.TLMBinding;
 import org.openysm.showcase.client.entity.LivingAnimatable;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidAnimatable;
 import org.openysm.showcase.client.model.ModelResourceBundle;
 import org.openysm.showcase.client.model.PlayerModelBundle;
 import org.openysm.showcase.geckolib3.core.enums.PlayState;
@@ -50,12 +51,12 @@ public final class TouhouLittleMaidCompatImpl {
     }
 
     public static void registerMaidAnimStates(TLMBinding tlmBinding) {
-        tlmBinding.livingEntityVar("is_begging", ctx -> false);
-        tlmBinding.livingEntityVar("is_sitting", ctx -> false);
-        tlmBinding.livingEntityVar("has_backpack", ctx -> false);
+        tlmBinding.livingEntityVar("is_begging", ctx -> ctx.geoInstance() instanceof ShowcaseMaidAnimatable maid && maid.maidBegging());
+        tlmBinding.livingEntityVar("is_sitting", ctx -> ctx.geoInstance() instanceof ShowcaseMaidAnimatable maid && maid.maidSitting());
+        tlmBinding.livingEntityVar("has_backpack", ctx -> ctx.geoInstance() instanceof ShowcaseMaidAnimatable maid && maid.maidHasBackpack());
         tlmBinding.livingEntityVar("favorability_point", ctx -> 0);
         tlmBinding.livingEntityVar("favorability_level", ctx -> 0);
-        tlmBinding.livingEntityVar("task_id", ctx -> StringPool.EMPTY);
+        tlmBinding.livingEntityVar("task_id", ctx -> ctx.geoInstance() instanceof ShowcaseMaidAnimatable maid ? maid.maidTaskId() : StringPool.EMPTY);
         tlmBinding.livingEntityVar("schedule", ctx -> StringPool.EMPTY);
         tlmBinding.livingEntityVar("activity", ctx -> StringPool.EMPTY);
         tlmBinding.livingEntityVar("gomoku_win_count", ctx -> 0);

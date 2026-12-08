@@ -4,6 +4,7 @@ import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.TamableAnimal;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Projectile;
 import org.openysm.showcase.capability.ProjectileCapability;
@@ -15,14 +16,16 @@ import org.openysm.showcase.client.event.ClientTickEvent;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
 import org.openysm.showcase.config.GeneralConfig;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.MaidIntegration;
 import org.openysm.showcase.publication.LookProtocol.Appearance;
 import org.openysm.showcase.publication.LookProtocol.Kind;
 
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.Map;
 import java.util.Set;
 
-/** Resolves public attachment models against the current client's vanilla owner relationship. */
+/** Resolves authored attachment models against the current client's owner and passenger relationships. */
 @Environment(EnvType.CLIENT)
 public final class ShowcaseAttachments {
     private static final int IDLE_TICKS = 100;
@@ -67,6 +70,17 @@ public final class ShowcaseAttachments {
         }
         Entity linked = capability instanceof ProjectileCapability projectileCap
                 ? projectileCap.resolveAttachmentOwner() : entity.getFirstPassenger();
+        if (linked instanceof TamableAnimal maid && MaidIntegration.isMaid(maid)) {
+            if (!maid.isAlive() || maid.isRemoved() || maid.level() != client.level
+                    || client.level.getEntity(maid.getId()) != maid
+                    || (!projectile && maid.getVehicle() != entity)
+                    || (maid.isInvisibleTo(client.player) && !client.shouldEntityAppearGlowing(maid))) {
+                return clear(capability);
+            }
+            var look = observe ? ShowcaseMaidClient.renderLook(maid) : ShowcaseMaidClient.peekLook(maid);
+            if (look == null) return clear(capability);
+            return bind(capability, maid, look.revision(), look.assembly(), ShowcaseMaidClient.playback(maid).values(), observe);
+        }
         if (!(linked instanceof Player owner) || owner.isRemoved() || owner.isSpectator() || owner.level() != client.level
                 || (owner != client.player && (client.level.getPlayerByUUID(owner.getUUID()) != owner
                 || (owner.isInvisibleTo(client.player) && !client.shouldEntityAppearGlowing(owner))))) {
@@ -80,14 +94,19 @@ public final class ShowcaseAttachments {
             String model = ShowcaseClient.localPublicationSource(look);
             if (model != null) assembly = ClientModelManager.getModelContext(model).orElse(null);
         }
-        if (assembly == null || (!observe && !capability.matchesAttachment(owner, look, assembly))) {
+        return bind(capability, owner, look.revision(), assembly, look.values(), observe);
+    }
+
+    private static boolean bind(AttachedGeoEntity<?> capability, Entity owner, long revision,
+                                ModelAssembly assembly, Map<String, Float> values, boolean observe) {
+        if (assembly == null || (!observe && !capability.matchesAttachment(owner, revision, assembly))) {
             return clear(capability);
         }
+        Entity entity = capability.getEntity();
         var type = entity.getType().builtInRegistryHolder().key().identifier();
-        if (projectile ? !assembly.getProjectileModels().containsKey(type) : !assembly.getVehicleModels().containsKey(type)) {
-            return clear(capability);
-        }
-        capability.bindAttachment(owner, look, assembly);
+        var models = entity instanceof Projectile ? assembly.getProjectileModels() : assembly.getVehicleModels();
+        if (!models.containsKey(type)) return clear(capability);
+        capability.bindAttachment(owner, revision, assembly, values);
         return true;
     }
 

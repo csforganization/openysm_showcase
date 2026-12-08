@@ -1,6 +1,7 @@
 package org.openysm.showcase.publication.server;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.publication.LookPackage;
@@ -34,13 +35,29 @@ final class ShowcaseSavedLooks {
 
     record Snapshot(long revision, Entry entry) {}
 
-    record Entry(String model, String texture, UUID blob, LookPackage.Descriptor body, String name) {
+    record Entry(String model, String texture, UUID blob, LookPackage.Descriptor body, String name,
+                 LookProtocol.Mode maidMode) {
+        Entry(String model, String texture, UUID blob, LookPackage.Descriptor body, String name) {
+            this(model, texture, blob, body, name, null);
+        }
+
         Entry(String model, String texture, UUID blob, LookPackage.Descriptor body) {
             this(model, texture, blob, body, null);
         }
 
-        boolean valid() {
-            return model != null && texture != null && ShowcaseServer.safeText(model, false)
+        Entry withMaidMode(LookProtocol.Mode mode) {
+            return new Entry(model, texture, blob, body, name, mode);
+        }
+
+        LookProtocol.Mode effectiveMaidMode() {
+            // Legacy maid records always described a public model.
+            return maidMode == null ? LookProtocol.Mode.PUBLIC : maidMode;
+        }
+
+        boolean valid(boolean maid) {
+            if (model == null || texture == null || !maid && maidMode != null) return false;
+            if (model.isEmpty()) return maid && maidMode != null && texture.isEmpty() && blob == null && body == null;
+            return ShowcaseServer.safeText(model, false)
                     && ShowcaseServer.safeText(texture, body != null)
                     && (body == null ? blob == null : blob != null && body.sha256() != null && KEY.matcher(body.sha256()).matches()
                     && body.packedBytes() > 8 && body.packedBytes() <= LookProtocol.MAX_PACKED
@@ -67,7 +84,7 @@ final class ShowcaseSavedLooks {
                 } catch (IllegalArgumentException ignored) {
                     continue;
                 }
-                Entry entry = read(file);
+                Entry entry = read(file, maid);
                 if (entry != null) (maid ? maids : entries).put(target, new Snapshot(nextRevision(), entry));
                 else complete = false;
             }
@@ -102,13 +119,17 @@ final class ShowcaseSavedLooks {
     }
     boolean complete() { return complete; }
 
-    private static Entry read(Path path) {
+    private static Entry read(Path path, boolean maid) {
         if (!Files.isRegularFile(path, NOFOLLOW_LINKS)) return null;
         try (var input = Files.newInputStream(path, NOFOLLOW_LINKS)) {
             byte[] bytes = input.readNBytes(MAX_RECORD_BYTES + 1);
             if (bytes.length > MAX_RECORD_BYTES) return null;
-            Entry entry = GSON.fromJson(new String(bytes, StandardCharsets.UTF_8), Entry.class);
-            return entry != null && entry.valid() ? entry : null;
+            JsonObject record = GSON.fromJson(new String(bytes, StandardCharsets.UTF_8), JsonObject.class);
+            if (record == null) return null;
+            Entry entry = GSON.fromJson(record, Entry.class);
+            var mode = record.get("maidMode");
+            if (mode != null && !mode.isJsonNull() && entry.maidMode() == null) return null;
+            return entry.valid(maid) ? entry : null;
         } catch (IOException | JsonParseException failure) {
             OpenYsmShowcase.LOGGER.warn("[Showcase] Could not read a saved appearance", failure);
             return null;
@@ -122,7 +143,7 @@ final class ShowcaseSavedLooks {
         var index = maid ? maids : entries;
         var previous = index.get(target);
         if (previous != null && entry.equals(previous.entry())) return true;
-        if (!entry.valid() || entries.size() + maids.size() >= MAX_RECORDS && previous == null) return false;
+        if (!entry.valid(maid) || entries.size() + maids.size() >= MAX_RECORDS && previous == null) return false;
         Path temp = null;
         try {
             byte[] bytes = GSON.toJson(entry).getBytes(StandardCharsets.UTF_8);

@@ -3,6 +3,7 @@ package org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.TamableAnimal;
 import org.jetbrains.annotations.Nullable;
 import org.openysm.showcase.OpenYsmShowcase;
@@ -33,6 +34,9 @@ final class TsumugiMaidRenderAccess {
     private final Field maid;
     private final Field sitting;
     private final Field begging;
+    private final Field fishing;
+    private final Field hasBackpack;
+    private final Field taskId;
     private final Field playerVehicle;
     private final Method partialTick;
     private @Nullable Gear gear;
@@ -41,6 +45,9 @@ final class TsumugiMaidRenderAccess {
         maid = stateClass.getField("maid");
         sitting = stateClass.getField("sitting");
         begging = stateClass.getField("begging");
+        fishing = stateClass.getField("hasFishingHook");
+        hasBackpack = stateClass.getField("hasBackpack");
+        taskId = stateClass.getField("taskId");
         playerVehicle = stateClass.getField("playerVehicle");
         partialTick = stateClass.getMethod("tlm$partialTick");
         try {
@@ -66,8 +73,26 @@ final class TsumugiMaidRenderAccess {
         return booleanField(sitting, state);
     }
 
+    boolean floorSitting(TamableAnimal maid, LivingEntityRenderState state) {
+        // A non-ticking client replica can lack onGround even while seated on a block.
+        return sitting(state) && !maid.isPassenger()
+                && !state.isUpsideDown && state.deathTime == 0.0f && !state.hasPose(Pose.SLEEPING);
+    }
+
     boolean begging(LivingEntityRenderState state) {
         return booleanField(begging, state);
+    }
+
+    boolean fishing(LivingEntityRenderState state) { return booleanField(fishing, state); }
+
+    boolean hasBackpack(LivingEntityRenderState state) { return booleanField(hasBackpack, state); }
+
+    String taskId(LivingEntityRenderState state) {
+        try {
+            return taskId.get(state) instanceof String name ? name : "";
+        } catch (IllegalAccessException e) {
+            return "";
+        }
     }
 
     boolean carriedByPlayer(LivingEntityRenderState state) {

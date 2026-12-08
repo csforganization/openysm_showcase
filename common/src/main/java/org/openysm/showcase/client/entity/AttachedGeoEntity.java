@@ -4,22 +4,23 @@ import it.unimi.dsi.fastutil.ints.Int2FloatMap;
 import it.unimi.dsi.fastutil.ints.Int2FloatMaps;
 import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.player.Player;
 import org.jetbrains.annotations.Nullable;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.molang.runtime.Int2FloatOpenHashMapStruct;
 import org.openysm.showcase.molang.runtime.Struct;
-import org.openysm.showcase.publication.LookProtocol.Appearance;
 
-/** Keeps the public attachment separate from the directory model ID and properties. */
+import java.util.Map;
+import java.util.UUID;
+
+/** Keeps the actor attachment separate from the directory model ID and properties. */
 public abstract class AttachedGeoEntity<T extends Entity> extends GeoEntity<T> {
-    private Player attachmentOwner;
-    private Appearance attachmentLook;
-    private ModelAssembly attachmentAssembly;
+    private Binding attachment;
     private Struct attachmentRoaming;
     private Int2FloatMap attachmentScalars = Int2FloatMaps.EMPTY_MAP;
     private int lastAttachmentSeen;
+
+    private record Binding(Entity owner, UUID uuid, long revision, ModelAssembly assembly, Map<String, Float> values) {}
 
     protected AttachedGeoEntity(T entity) {
         super(entity, true);
@@ -33,21 +34,22 @@ public abstract class AttachedGeoEntity<T extends Entity> extends GeoEntity<T> {
         return this.lastAttachmentSeen;
     }
 
-    public final boolean matchesAttachment(Player owner, Appearance look, ModelAssembly assembly) {
-        return owner == this.attachmentOwner && this.attachmentLook != null
-                && look.revision() == this.attachmentLook.revision() && assembly == this.attachmentAssembly;
+    public final boolean matchesAttachment(Entity owner, long revision, ModelAssembly assembly) {
+        Binding bound = this.attachment;
+        return bound != null && owner == bound.owner() && owner.getUUID().equals(bound.uuid())
+                && revision == bound.revision() && assembly == bound.assembly();
     }
 
-    public final void bindAttachment(Player owner, Appearance look, ModelAssembly assembly) {
-        boolean modelChanged = !matchesAttachment(owner, look, assembly);
-        boolean valuesChanged = modelChanged || (look != this.attachmentLook
-                && !look.values().equals(this.attachmentLook.values()));
-        if (modelChanged || valuesChanged || !isModelReady()) awaitAsyncResult();
+    public final void bindAttachment(Entity owner, long revision, ModelAssembly assembly, Map<String, Float> values) {
+        boolean modelChanged = !matchesAttachment(owner, revision, assembly);
+        boolean valuesChanged = modelChanged || !values.equals(this.attachment.values());
+        if (valuesChanged || !isModelReady()) awaitAsyncResult();
         if (modelChanged) clearModel();
         if (valuesChanged) {
+            this.attachment = new Binding(owner, owner.getUUID(), revision, assembly, values);
             var roaming = new Int2FloatOpenHashMap();
             var scalars = new Int2FloatOpenHashMap();
-            look.values().forEach((name, value) -> {
+            values.forEach((name, value) -> {
                 if (name.startsWith("v.roaming.") && name.length() > 10) {
                     int key = StringPool.getName(name.substring(10));
                     if (key != StringPool.NONE) roaming.put(key, value.floatValue());
@@ -60,18 +62,13 @@ public abstract class AttachedGeoEntity<T extends Entity> extends GeoEntity<T> {
             this.attachmentRoaming = new Int2FloatOpenHashMapStruct(roaming);
             this.attachmentScalars = scalars;
         }
-        this.attachmentOwner = owner;
-        this.attachmentLook = look;
-        this.attachmentAssembly = assembly;
         if (modelChanged || !isModelReady()) refreshModel();
     }
 
     public final void clearAttachment() {
-        if (this.attachmentAssembly == null) return;
+        if (this.attachment == null) return;
         awaitAsyncResult();
-        this.attachmentOwner = null;
-        this.attachmentLook = null;
-        this.attachmentAssembly = null;
+        this.attachment = null;
         this.attachmentRoaming = null;
         this.attachmentScalars = Int2FloatMaps.EMPTY_MAP;
         clearModel();
@@ -80,7 +77,7 @@ public abstract class AttachedGeoEntity<T extends Entity> extends GeoEntity<T> {
 
     @Override
     protected final ModelAssembly activeModelOverride() {
-        return this.attachmentAssembly;
+        return this.attachment == null ? null : this.attachment.assembly();
     }
 
     @Override

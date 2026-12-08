@@ -12,11 +12,13 @@ import com.mojang.blaze3d.platform.InputConstants;
 import dev.architectury.event.EventResult;
 import dev.architectury.event.events.client.ClientRawInputEvent;
 import net.minecraft.client.KeyMapping;
-import net.minecraft.client.Minecraft;
 import org.openysm.showcase.internal.api.PlatformAPI;
 import org.openysm.showcase.internal.api.client.KeyMappingFactory;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.TouhouLittleMaidCompat;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.client.MaidRoulette;
 import org.openysm.showcase.internal.gui.ModernAnimationRouletteScreen;
+
+import static org.lwjgl.glfw.GLFW.GLFW_PRESS;
 
 public final class AnimationRouletteKey {
 
@@ -32,27 +34,22 @@ public final class AnimationRouletteKey {
             return;
         }
         ClientRawInputEvent.KEY_PRESSED.register((client, action, event) -> {
-            if (OpenYsmShowcase.isAvailable() && InputUtil.isPlayerReady() && action == 1 && InputUtil.isKeyPressed(event, KEY_ROULETTE)) {
-                if (!NetworkHandler.isClientConnected() || ServerConfig.CAN_SWITCH_MODEL.get()) {
-                    if (TouhouLittleMaidCompat.isMaidChatAvailable()) {
-                        TouhouLittleMaidCompat.openMaidChat();
-                    } else if (Minecraft.getInstance().player != null) {
-                        PlayerCapability.get(Minecraft.getInstance().player).ifPresent(cap -> {
-                            String modelId = cap.getModelId();
-                            ModelAssembly modelAssembly = cap.getModelAssembly();
-                            if (modelAssembly != null && !modelAssembly.getModelData().getModelProperties().getExtraAnimation().isEmpty()) {
-                                if (Minecraft.getInstance().gui.screen() == null) {
-                                    if (GeneralConfig.effectiveModernRoulette()) {
-                                        Minecraft.getInstance().gui.setScreen(new ModernAnimationRouletteScreen(modelId, modelAssembly, cap));
-                                    } else {
-                                        Minecraft.getInstance().gui.setScreen(new AnimationRouletteScreen(modelId, modelAssembly, cap));
-                                    }
-                                } else if (Minecraft.getInstance().gui.screen() instanceof AnimationRouletteScreen || Minecraft.getInstance().gui.screen() instanceof ModernAnimationRouletteScreen) {
-                                    Minecraft.getInstance().gui.setScreen(null);
-                                }
-                            }
-                        });
-                    }
+            if (!OpenYsmShowcase.isAvailable() || action != GLFW_PRESS || !InputUtil.isPlayerReady()
+                    || !InputUtil.isKeyPressed(event, KEY_ROULETTE)) return EventResult.pass();
+            if (MaidRoulette.openAimed(client)) return EventResult.interruptFalse();
+            if (!NetworkHandler.isClientConnected() || ServerConfig.CAN_SWITCH_MODEL.get()) {
+                if (TouhouLittleMaidCompat.isMaidChatAvailable()) {
+                    TouhouLittleMaidCompat.openMaidChat();
+                } else if (client.player != null) {
+                    PlayerCapability.get(client.player).ifPresent(cap -> {
+                        String modelId = cap.getModelId();
+                        ModelAssembly modelAssembly = cap.getModelAssembly();
+                        if (modelAssembly != null && !modelAssembly.getModelData().getModelProperties().getExtraAnimation().isEmpty()) {
+                            client.gui.setScreen(GeneralConfig.effectiveModernRoulette()
+                                    ? new ModernAnimationRouletteScreen(modelId, modelAssembly, cap)
+                                    : new AnimationRouletteScreen(modelId, modelAssembly, cap));
+                        }
+                    });
                 }
             }
             return EventResult.pass();

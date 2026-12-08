@@ -42,6 +42,7 @@ public class ServerConfig {
     private static final int LEGACY_MIN_BYTES = 64 * 1024;
     private static ModConfigSpec showcaseSpec;
     private static ModConfigSpec.EnumValue<Mode> showcaseDefaultMode;
+    private static ModConfigSpec.EnumValue<Mode> showcaseDefaultMaidMode;
     private static ModConfigSpec.BooleanValue showcaseUploads;
     private static ModConfigSpec.DoubleValue showcaseUploadMb;
     private static ModConfigSpec.IntValue showcaseUploadsGlobal;
@@ -55,6 +56,8 @@ public class ServerConfig {
         builder.push("showcase");
         showcaseDefaultMode = builder.comment("Initial appearance mode for players without a saved choice (VANILLA, LOCAL, PUBLIC)")
                 .defineEnum("DefaultAppearanceMode", Mode.LOCAL);
+        showcaseDefaultMaidMode = builder.comment("Initial appearance mode for Touhou maids without a saved choice")
+                .defineEnum("DefaultMaidAppearanceMode", Mode.LOCAL);
         showcaseUploads = builder.comment("Allow players to upload new public model packages")
                 .define("AllowUploads", DEFAULT_LIMITS.uploads());
         showcaseUploadMb = builder.comment(UPLOAD_COMMENT).defineInRange(UPLOAD_KEY,
@@ -84,19 +87,24 @@ public class ServerConfig {
         return showcaseSpec == null || !showcaseSpec.isLoaded() ? Mode.LOCAL : showcaseDefaultMode.get();
     }
 
-    public static void saveShowcaseSettings(LookProtocol.Limits limits, Mode defaultMode) {
-        if (!limits.valid() || defaultMode == null || showcaseSpec == null || !showcaseSpec.isLoaded()) {
+    public static Mode getShowcaseDefaultMaidMode() {
+        return showcaseSpec == null || !showcaseSpec.isLoaded() ? Mode.LOCAL : showcaseDefaultMaidMode.get();
+    }
+
+    public static void saveShowcaseSettings(LookProtocol.Limits limits, Mode defaultMode, Mode defaultMaidMode) {
+        if (!limits.valid() || defaultMode == null || defaultMaidMode == null || showcaseSpec == null || !showcaseSpec.isLoaded()) {
             throw new IllegalStateException("Invalid Showcase settings or server config unavailable");
         }
         LookProtocol.Limits previous = getShowcaseLimits();
         Mode previousMode = getShowcaseDefaultMode();
+        Mode previousMaidMode = getShowcaseDefaultMaidMode();
         double previousMb = showcaseUploadMb.get();
         try {
-            setShowcaseSettings(limits, (double) limits.maxUploadBytes() / BYTES_PER_MB, defaultMode);
+            setShowcaseSettings(limits, (double) limits.maxUploadBytes() / BYTES_PER_MB, defaultMode, defaultMaidMode);
             showcaseSpec.save();
         } catch (RuntimeException failure) {
             try {
-                setShowcaseSettings(previous, previousMb, previousMode);
+                setShowcaseSettings(previous, previousMb, previousMode, previousMaidMode);
             } catch (RuntimeException rollbackFailure) {
                 failure.addSuppressed(rollbackFailure);
             }
@@ -104,8 +112,9 @@ public class ServerConfig {
         }
     }
 
-    private static void setShowcaseSettings(LookProtocol.Limits limits, double uploadMb, Mode defaultMode) {
+    private static void setShowcaseSettings(LookProtocol.Limits limits, double uploadMb, Mode defaultMode, Mode defaultMaidMode) {
         showcaseDefaultMode.set(defaultMode);
+        showcaseDefaultMaidMode.set(defaultMaidMode);
         showcaseUploads.set(limits.uploads());
         showcaseUploadMb.set(uploadMb);
         showcaseUploadsGlobal.set(limits.uploadsGlobal());

@@ -17,7 +17,7 @@ import java.util.UUID;
 
 /** Versioned independently of Showcase’s directory transport and runtime package. */
 public final class LookProtocol {
-    public static final int VERSION = 10;
+    public static final int VERSION = 11;
     public static final int CHUNK_BYTES = 24 * 1024;
     public static final int PULL_WINDOW = 8;
     public static final int BYTES_PER_MB = 1 << 20;
@@ -61,13 +61,20 @@ public final class LookProtocol {
     }
 
     public sealed interface Request permits Hello, Select, Offer, UploadPart, Pull, PullAck, CancelPull,
-            Cosmetics, Manager, ChangeLimits, Revoke, RunModelEvent, RunFormAction, Inspect, Restore, MaidSelect {}
+            Cosmetics, Manager, ChangeLimits, Revoke, RunModelEvent, RunFormAction, Inspect, Restore,
+            MaidSelect, MaidAct, MaidValues, MaidForm, MaidEvent {}
     public record Hello(boolean localOnly, boolean maidModels) implements Request {}
     public record Select(long intent, Mode mode, String directory, String texture) implements Request {}
-    public enum MaidAction { DIRECTORY, UPLOAD, RESET, CANCEL }
+    public enum MaidAction { DIRECTORY, UPLOAD, RESET, CANCEL, VANILLA, LOCAL, PUBLIC }
     /** Positive edit IDs use the corresponding negative intent for the shared upload lane. */
     public record MaidSelect(long requestId, int entityId, UUID maid, MaidAction action,
                              String model, String texture) implements Request {}
+    public record MaidAct(UUID maid, long revision, boolean setAction, String action, int ticks,
+                          boolean locked) implements Request {}
+    public record MaidValues(UUID maid, long revision, Map<String, Float> values) implements Request {}
+    public record MaidForm(UUID maid, long revision, FormInput form) implements Request {}
+    public record MaidEvent(UUID maid, long revision, float[] arguments) implements Request {}
+
     /** Requests the caller's previously accepted appearance, identified by its confirmed digest. */
     public record Restore(long intent, String model, String hash) implements Request {}
     public record Offer(long intent, String label, String sha256, int packedBytes, int unpackedBytes,
@@ -95,23 +102,31 @@ public final class LookProtocol {
     }
     public record Manager(long requestId, int page) implements Request {}
     public record ChangeLimits(long requestId, int page, Limits expected, Limits limits,
-                               Mode expectedMode, Mode defaultMode) implements Request {}
+                               Mode expectedMode, Mode defaultMode, Mode expectedMaidMode, Mode defaultMaidMode) implements Request {}
     public record Revoke(long requestId, int page, UUID owner, long revision) implements Request {}
     /** A null target closes the matching inspection. */
     public record Inspect(long requestId, UUID target, long revision) implements Request {}
 
     public sealed interface Reply permits Policy, Appearance, Gone, UploadPermit, UploadResult, PullPart,
             PullFailed, ManagerPage, AppearanceState, ModelEvent, FormAction, Inspection,
-            MaidAppearance, MaidGone, MaidUploadReady {}
+            MaidAppearance, MaidGone, MaidUploadReady, MaidState, MaidFormApplied, MaidEventApplied {}
     public record Policy(UUID serverScope, Limits limits, String defaultModel, String defaultTexture,
-                         boolean operator, Mode defaultMode, boolean maidModels) implements Reply {}
+                         boolean operator, Mode defaultMode, boolean maidModels, Mode defaultMaidMode) implements Reply {}
     public record Appearance(UUID player, long revision, long intent, Mode mode, Kind kind,
                              String model, String texture, String sha256, int packedBytes, int unpackedBytes,
                              String action, long actionStart, long actionEnd, Map<String, Float> values) implements Reply {}
     public record Gone(UUID player, long revision) implements Reply {}
-    /** Empty model reverts to the native body. An empty digest references the server catalog. */
+    public record Playback(String action, long start, long end, boolean locked, Map<String, Float> values) {
+        public static final Playback EMPTY = new Playback("", 0, 0, false, Map.of());
+    }
+
+    /** Only a public mode carries a body. An empty digest references the server catalog. */
     public record MaidAppearance(UUID maid, int entityId, long revision, String model, String texture,
-                                 String sha256, int packedBytes, int unpackedBytes) implements Reply {}
+                                 String sha256, int packedBytes, int unpackedBytes, Mode mode,
+                                 Playback playback) implements Reply {}
+    public record MaidState(UUID maid, long revision, Playback playback) implements Reply {}
+    public record MaidFormApplied(UUID maid, long revision, FormInput form) implements Reply {}
+    public record MaidEventApplied(UUID maid, long revision, float[] arguments) implements Reply {}
     public record MaidGone(UUID maid, long revision) implements Reply {}
     public record MaidUploadReady(long requestId) implements Reply {}
     public record UploadPermit(long intent, int offset, int window) implements Reply {}
@@ -119,7 +134,7 @@ public final class LookProtocol {
     public record PullPart(long id, int offset, byte[] bytes) implements Reply {}
     public record PullFailed(long id, String status) implements Reply {}
     public record Row(UUID player, String name, long revision, Kind kind, String model, int bytes, boolean online) {}
-    public record ManagerPage(long requestId, int page, boolean more, Limits limits, Mode defaultMode,
+    public record ManagerPage(long requestId, int page, boolean more, Limits limits, Mode defaultMode, Mode defaultMaidMode,
                               String status, List<Row> rows) implements Reply {}
     /** A scoped view of one player's effective appearance, kept outside the world render state. */
     public record Inspection(long requestId, Appearance look, String status) implements Reply {}
@@ -169,6 +184,7 @@ public final class LookProtocol {
             case ChangeLimits m -> {
                 b.writeByte(9); b.writeVarLong(m.requestId); b.writeVarInt(m.page); limits(b, m.expected); limits(b, m.limits);
                 b.writeEnum(m.expectedMode); b.writeEnum(m.defaultMode);
+                b.writeEnum(m.expectedMaidMode); b.writeEnum(m.defaultMaidMode);
             }
             case Revoke m -> {
                 b.writeByte(10); b.writeVarLong(m.requestId); b.writeVarInt(m.page); b.writeUUID(m.owner); b.writeVarLong(m.revision);
@@ -192,6 +208,20 @@ public final class LookProtocol {
                 b.writeByte(15); b.writeVarLong(m.requestId); b.writeVarInt(m.entityId); b.writeUUID(m.maid);
                 b.writeEnum(m.action); text(b, m.model); text(b, m.texture);
             }
+            case MaidAct m -> {
+                b.writeByte(16); b.writeUUID(m.maid); b.writeVarLong(m.revision);
+                b.writeBoolean(m.locked); b.writeBoolean(m.setAction);
+                if (m.setAction) { text(b, m.action); b.writeVarInt(m.ticks); }
+            }
+            case MaidValues m -> {
+                b.writeByte(17); b.writeUUID(m.maid); b.writeVarLong(m.revision); values(b, m.values);
+            }
+            case MaidForm m -> {
+                b.writeByte(18); b.writeUUID(m.maid); b.writeVarLong(m.revision); form(b, m.form);
+            }
+            case MaidEvent m -> {
+                b.writeByte(19); b.writeUUID(m.maid); b.writeVarLong(m.revision); arguments(b, m.arguments);
+            }
         }
     }
 
@@ -207,17 +237,29 @@ public final class LookProtocol {
             case 7 -> readCosmetics(b);
             case 8 -> new Manager(b.readVarLong(), b.readVarInt());
             case 9 -> new ChangeLimits(b.readVarLong(), b.readVarInt(), limits(b), limits(b),
-                    b.readEnum(Mode.class), b.readEnum(Mode.class));
+                    b.readEnum(Mode.class), b.readEnum(Mode.class), b.readEnum(Mode.class), b.readEnum(Mode.class));
             case 10 -> new Revoke(b.readVarLong(), b.readVarInt(), b.readUUID(), b.readVarLong());
             case 11 -> new RunModelEvent(b.readVarLong(), b.readVarLong(), arguments(b));
             case 12 -> new RunFormAction(b.readVarLong(), b.readVarLong(), form(b));
             case 13 -> readInspect(b);
             case 14 -> new Restore(b.readVarLong(), text(b), b.readBoolean() ? hash(b) : "");
             case 15 -> new MaidSelect(b.readVarLong(), b.readVarInt(), b.readUUID(), b.readEnum(MaidAction.class), text(b), text(b));
+            case 16 -> readMaidAct(b);
+            case 17 -> new MaidValues(b.readUUID(), b.readVarLong(), values(b));
+            case 18 -> new MaidForm(b.readUUID(), b.readVarLong(), form(b));
+            case 19 -> new MaidEvent(b.readUUID(), b.readVarLong(), arguments(b));
             default -> throw new IllegalArgumentException("Unknown showcase request");
         };
         exact(b);
         return result;
+    }
+
+    private static MaidAct readMaidAct(FriendlyByteBuf b) {
+        UUID maid = b.readUUID();
+        long revision = b.readVarLong();
+        boolean locked = b.readBoolean();
+        return b.readBoolean() ? new MaidAct(maid, revision, true, text(b), b.readVarInt(), locked)
+                : new MaidAct(maid, revision, false, "", 0, locked);
     }
 
     private static void writeReply(FriendlyByteBuf b, Reply reply) {
@@ -225,7 +267,7 @@ public final class LookProtocol {
             case Policy m -> {
                 b.writeByte(0); b.writeUUID(m.serverScope); limits(b, m.limits);
                 text(b, m.defaultModel); text(b, m.defaultTexture); b.writeBoolean(m.operator); b.writeEnum(m.defaultMode);
-                b.writeBoolean(m.maidModels);
+                b.writeBoolean(m.maidModels); b.writeEnum(m.defaultMaidMode);
             }
             case Appearance m -> { b.writeByte(1); writeAppearance(b, m); }
             case Gone m -> { b.writeByte(2); b.writeUUID(m.player); b.writeVarLong(m.revision); }
@@ -237,7 +279,7 @@ public final class LookProtocol {
             case PullFailed m -> { b.writeByte(6); b.writeVarLong(m.id); text(b, m.status); }
             case ManagerPage m -> {
                 b.writeByte(7); b.writeVarLong(m.requestId); b.writeVarInt(m.page); b.writeBoolean(m.more);
-                limits(b, m.limits); b.writeEnum(m.defaultMode); text(b, m.status);
+                limits(b, m.limits); b.writeEnum(m.defaultMode); b.writeEnum(m.defaultMaidMode); text(b, m.status);
                 b.writeVarInt(m.rows.size());
                 for (Row row : m.rows) {
                     b.writeUUID(row.player); text(b, row.name); b.writeVarLong(row.revision); b.writeEnum(row.kind);
@@ -263,20 +305,30 @@ public final class LookProtocol {
             }
             case MaidAppearance m -> {
                 b.writeByte(12); b.writeUUID(m.maid); b.writeVarInt(m.entityId); b.writeVarLong(m.revision);
-                text(b, m.model); text(b, m.texture);
+                b.writeEnum(m.mode); text(b, m.model); text(b, m.texture);
                 b.writeBoolean(!m.sha256.isEmpty());
                 if (!m.sha256.isEmpty()) {
                     hash(b, m.sha256); b.writeVarInt(m.packedBytes); b.writeVarInt(m.unpackedBytes);
                 }
+                if (m.mode == Mode.PUBLIC && !m.model.isEmpty()) writePlayback(b, m.playback);
             }
             case MaidGone m -> { b.writeByte(13); b.writeUUID(m.maid); b.writeVarLong(m.revision); }
             case MaidUploadReady m -> { b.writeByte(14); b.writeVarLong(m.requestId); }
+            case MaidState m -> {
+                b.writeByte(15); b.writeUUID(m.maid); b.writeVarLong(m.revision); writePlayback(b, m.playback);
+            }
+            case MaidFormApplied m -> {
+                b.writeByte(16); b.writeUUID(m.maid); b.writeVarLong(m.revision); form(b, m.form);
+            }
+            case MaidEventApplied m -> {
+                b.writeByte(17); b.writeUUID(m.maid); b.writeVarLong(m.revision); arguments(b, m.arguments);
+            }
         }
     }
 
     private static Reply readReply(FriendlyByteBuf b) {
         Reply result = switch (b.readUnsignedByte()) {
-            case 0 -> new Policy(b.readUUID(), limits(b), text(b), text(b), b.readBoolean(), b.readEnum(Mode.class), b.readBoolean());
+            case 0 -> new Policy(b.readUUID(), limits(b), text(b), text(b), b.readBoolean(), b.readEnum(Mode.class), b.readBoolean(), b.readEnum(Mode.class));
             case 1 -> readAppearance(b);
             case 2 -> new Gone(b.readUUID(), b.readVarLong());
             case 3 -> new UploadPermit(b.readVarLong(), b.readVarInt(), b.readVarInt());
@@ -291,6 +343,9 @@ public final class LookProtocol {
             case 12 -> readMaidAppearance(b);
             case 13 -> new MaidGone(b.readUUID(), b.readVarLong());
             case 14 -> new MaidUploadReady(b.readVarLong());
+            case 15 -> new MaidState(b.readUUID(), b.readVarLong(), readPlayback(b));
+            case 16 -> new MaidFormApplied(b.readUUID(), b.readVarLong(), form(b));
+            case 17 -> new MaidEventApplied(b.readUUID(), b.readVarLong(), arguments(b));
             default -> throw new IllegalArgumentException("Unknown showcase reply");
         };
         exact(b);
@@ -301,10 +356,29 @@ public final class LookProtocol {
         UUID maid = b.readUUID();
         int entityId = b.readVarInt();
         long revision = b.readVarLong();
+        Mode mode = b.readEnum(Mode.class);
         String model = text(b);
         String texture = text(b);
-        return b.readBoolean() ? new MaidAppearance(maid, entityId, revision, model, texture, hash(b), b.readVarInt(), b.readVarInt())
-                : new MaidAppearance(maid, entityId, revision, model, texture, "", 0, 0);
+        boolean custom = b.readBoolean();
+        String digest = custom ? hash(b) : "";
+        int packed = custom ? b.readVarInt() : 0;
+        int unpacked = custom ? b.readVarInt() : 0;
+        Playback playback = mode == Mode.PUBLIC && !model.isEmpty() ? readPlayback(b) : Playback.EMPTY;
+        return new MaidAppearance(maid, entityId, revision, model, texture, digest, packed, unpacked, mode, playback);
+    }
+
+    private static void writePlayback(FriendlyByteBuf b, Playback state) {
+        boolean active = !state.action.isEmpty();
+        b.writeByte((state.locked ? 1 : 0) | (active ? 2 : 0));
+        if (active) writeAction(b, state.action, state.start, state.end);
+        values(b, state.values);
+    }
+
+    private static Playback readPlayback(FriendlyByteBuf b) {
+        int flags = b.readUnsignedByte();
+        if (flags > 3) throw new IllegalArgumentException("Invalid maid playback flags");
+        Action action = (flags & 2) == 0 ? Action.NONE : readAction(b);
+        return new Playback(action.name, action.start, action.end, (flags & 1) != 0, values(b));
     }
 
     private static Cosmetics readCosmetics(FriendlyByteBuf b) {
@@ -411,6 +485,7 @@ public final class LookProtocol {
         boolean more = b.readBoolean();
         Limits limits = limits(b);
         Mode defaultMode = b.readEnum(Mode.class);
+        Mode defaultMaidMode = b.readEnum(Mode.class);
         String status = text(b);
         int count = b.readVarInt();
         if (count < 0 || count > PAGE_ROWS) throw new IllegalArgumentException("Invalid management page length");
@@ -419,7 +494,7 @@ public final class LookProtocol {
             rows.add(new Row(b.readUUID(), text(b), b.readVarLong(), b.readEnum(Kind.class),
                     text(b), b.readVarInt(), b.readBoolean()));
         }
-        return new ManagerPage(requestId, page, more, limits, defaultMode, status, List.copyOf(rows));
+        return new ManagerPage(requestId, page, more, limits, defaultMode, defaultMaidMode, status, List.copyOf(rows));
     }
 
     private static void part(FriendlyByteBuf b, long id, int offset, byte[] bytes) {

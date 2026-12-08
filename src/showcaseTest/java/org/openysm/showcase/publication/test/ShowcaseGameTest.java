@@ -82,8 +82,8 @@ public final class ShowcaseGameTest {
             if (!action.isEmpty() && !action.equals(lastAction)) {
                 if (action.startsWith("maid-recover ")) {
                     if (!recoverMaids(server, action.split(" "))) helper.fail("waiting for persisted maid entities");
-                } else if (action.equals("maid-walk")) {
-                    walkMaid(helper, server);
+                } else if (action.startsWith("maid-pace ")) {
+                    paceMaid(helper, server, action.substring("maid-pace ".length()));
                 } else {
                     apply(server, action.split(" "));
                 }
@@ -95,20 +95,29 @@ public final class ShowcaseGameTest {
         });
     }
 
-    private static void walkMaid(GameTestHelper helper, MinecraftServer server) {
+    private static void paceMaid(GameTestHelper helper, MinecraftServer server, String pace) {
         var level = server.overworld();
         int id = Integer.parseInt(Signals.read("maid-ids").split(" ")[0]);
         if (!(level.getEntity(id) instanceof net.minecraft.world.entity.TamableAnimal maid)) {
             throw new IllegalStateException("Missing staged maid " + id);
         }
-        // Pace inside the camera cone on the stage. The ordinary tracker carries each movement.
-        for (int tick = 1; tick <= 80; tick++) {
-            double dx = (tick - 1) % 20 < 10 ? -0.13 : 0.13;
+        // A long straight fast segment lets the real tracker interpolate at running speed.
+        // Run down the visible stage rather than widening the sideways camera sweep.
+        boolean fast = pace.startsWith("fast ");
+        if (!fast && !pace.startsWith("walk ")) throw new IllegalArgumentException("Unknown pace " + pace);
+        double speed = fast ? 0.36 : 0.10;
+        int leg = fast ? 11 : 5;
+        int duration = leg * 2 * (fast ? 5 : 10);
+        for (int tick = 1; tick <= duration; tick++) {
+            double step = (tick - 1) % (2 * leg) < leg ? speed : -speed;
+            var delta = fast ? new net.minecraft.world.phys.Vec3(0, 0, step)
+                    : new net.minecraft.world.phys.Vec3(-step, 0, 0);
             helper.runAfterDelay(tick, () -> {
-                maid.move(net.minecraft.world.entity.MoverType.SELF, new net.minecraft.world.phys.Vec3(dx, 0, 0));
+                maid.move(net.minecraft.world.entity.MoverType.SELF, delta);
                 maid.needsSync = true;
             });
         }
+        helper.runAfterDelay(duration + 1, () -> Signals.write("maid-paced", pace));
     }
 
     private static boolean recoverMaids(MinecraftServer server, String[] input) {
@@ -190,12 +199,30 @@ public final class ShowcaseGameTest {
                         command(server, "execute in minecraft:overworld run tp " + maid.getUUID() + " " + x + " 81 8.5");
                         // A same-section move need not wake the GameTest server's entity tracker.
                         maid.needsSync = true;
-                        if (Math.abs(maid.getX() - x) > 0.01) {
+                        if (level.getEntity(maid.getUUID()) != maid || Math.abs(maid.getX() - x) > 0.01) {
                             throw new IllegalStateException("Maid " + maid.getUUID() + " did not move to x=" + x + ": " + maid.position());
                         }
                     }
                 }
             }
+            case "maid-refocus" -> {
+                command(server, "execute in minecraft:overworld run tp Publisher 8.0 81.25 5.7 0 18");
+                command(server, "execute in minecraft:overworld run tp ViewerA 6.1 81.25 5.7 0 18");
+            }
+            case "maid-arrow" -> {
+                var level = server.overworld();
+                int id = Integer.parseInt(Signals.read("maid-ids").split(" ")[0]);
+                var maid = level.getEntity(id);
+                var arrow = EntityTypes.ARROW.create(level, EntitySpawnReason.TRIGGERED);
+                if (maid == null || arrow == null) throw new IllegalStateException("Missing maid or fixture arrow");
+                arrow.setPos(7.05, 82.4, 8.5);
+                arrow.setNoGravity(true);
+                arrow.setOwner(maid);
+                if (!level.addFreshEntity(arrow)) throw new IllegalStateException("Could not spawn maid-owned arrow");
+                Signals.write("maid-arrow-id", Integer.toString(arrow.getId()));
+            }
+            case "maid-viewer-away" -> command(server, "execute in minecraft:overworld run tp ViewerA 520.5 81.25 8.5 0 0");
+            case "maid-viewer-return" -> command(server, "execute in minecraft:overworld run tp ViewerA 6.1 81.25 5.7 0 18");
             case "maid-save" -> command(server, "save-all flush");
             case "maid-diagnose" -> {
                 var level = server.overworld();

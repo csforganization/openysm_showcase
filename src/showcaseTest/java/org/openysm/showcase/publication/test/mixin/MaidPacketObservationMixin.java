@@ -40,7 +40,15 @@ abstract class MaidPacketObservationMixin {
         if (packet instanceof ClientboundCustomPayloadPacket custom
                 && custom.payload() instanceof LookProtocol.ToClient look
                 && look.message() instanceof LookProtocol.MaidAppearance appearance) {
-            MaidFixtureClient.observeAppearance(appearance.maid());
+            MaidFixtureClient.observeAppearance(appearance);
+        } else if (packet instanceof ClientboundCustomPayloadPacket custom
+                && custom.payload() instanceof LookProtocol.ToClient look
+                && look.message() instanceof LookProtocol.MaidState state) {
+            MaidFixtureClient.observePlayback(state);
+        } else if (packet instanceof ClientboundCustomPayloadPacket custom
+                && custom.payload() instanceof LookProtocol.ToClient look
+                && look.message() instanceof LookProtocol.MaidFormApplied form) {
+            MaidFixtureClient.observeForm(form);
         }
     }
 }

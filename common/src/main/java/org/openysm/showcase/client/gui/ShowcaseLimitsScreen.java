@@ -35,7 +35,10 @@ final class ShowcaseLimitsScreen extends Screen {
     private Limits saved;
     private Mode savedMode;
     private Mode defaultMode;
+    private Mode savedMaidMode;
+    private Mode defaultMaidMode;
     private CycleButton<Mode> defaultModeToggle;
+    private CycleButton<Mode> defaultMaidModeToggle;
     private boolean uploads;
     private CycleButton<Boolean> uploadToggle;
     private Button saveButton;
@@ -46,16 +49,22 @@ final class ShowcaseLimitsScreen extends Screen {
     private int panelWidth;
 
     ShowcaseLimitsScreen(Screen parent, int page, Limits limits, Mode defaultMode) {
+        this(parent, page, limits, defaultMode, ShowcaseClient.policy() == null ? Mode.VANILLA
+                : ShowcaseClient.policy().defaultMaidMode());
+    }
+
+    ShowcaseLimitsScreen(Screen parent, int page, Limits limits, Mode defaultMode, Mode defaultMaidMode) {
         super(text("limits.title"));
         this.parent = parent;
         this.page = page;
         values = new String[KEYS.length];
-        loadSettings(limits, defaultMode);
+        loadSettings(limits, defaultMode, defaultMaidMode);
     }
 
-    private void loadSettings(Limits limits, Mode mode) {
+    private void loadSettings(Limits limits, Mode mode, Mode maidMode) {
         saved = limits;
         defaultMode = savedMode = mode;
+        defaultMaidMode = savedMaidMode = maidMode;
         uploads = limits.uploads();
         values[0] = BigDecimal.valueOf(limits.maxUploadBytes()).divide(MB).stripTrailingZeros().toPlainString();
         values[1] = Integer.toString(limits.uploadsGlobal());
@@ -68,13 +77,22 @@ final class ShowcaseLimitsScreen extends Screen {
     protected void init() {
         panelWidth = Math.min(362, Math.max(1, width - 20));
         left = (width - panelWidth) / 2;
+        int rowHeight = height < 181 ? 12 : 16;
+        int rowStep = rowHeight + 2;
+        int firstRow = 22;
         defaultModeToggle = addRenderableWidget(CycleButton.builder((Mode mode) -> text(modeKey(mode)), defaultMode)
                 .withValues(Mode.values()).withTooltip(value -> Tooltip.create(text("limits.default_mode_hint")))
-                .create(left, 22, panelWidth, 16, text("limits.default_mode"), (button, value) -> {
+                .create(left, firstRow, panelWidth, rowHeight, text("limits.default_mode"), (button, value) -> {
                     defaultMode = value;
                     changed();
                 }));
-        uploadToggle = addRenderableWidget(CycleButton.onOffBuilder(uploads).create(left, 40, panelWidth, 16,
+        defaultMaidModeToggle = addRenderableWidget(CycleButton.builder((Mode mode) -> text(modeKey(mode)), defaultMaidMode)
+                .withValues(Mode.values()).withTooltip(value -> Tooltip.create(text("limits.default_maid_mode_hint")))
+                .create(left, firstRow + rowStep, panelWidth, rowHeight, text("limits.default_maid_mode"), (button, value) -> {
+                    defaultMaidMode = value;
+                    changed();
+                }));
+        uploadToggle = addRenderableWidget(CycleButton.onOffBuilder(uploads).create(left, firstRow + 2 * rowStep, panelWidth, rowHeight,
                 text("limits.uploads"), (button, value) -> {
                     uploads = value;
                     changed();
@@ -85,8 +103,8 @@ final class ShowcaseLimitsScreen extends Screen {
             int x = labelX(i);
             int rowWidth = i == 0 ? panelWidth : columnWidth;
             int inputWidth = Math.min(rowWidth / 2, i == 0 ? 72 : 27);
-            int y = i == 0 ? 58 : 76 + (i - 1) / 2 * 18;
-            EditBox field = new EditBox(font, x + rowWidth - inputWidth, y, inputWidth, 16, text("limits." + KEYS[i]));
+            int y = firstRow + (i == 0 ? 3 : 4 + (i - 1) / 2) * rowStep;
+            EditBox field = new EditBox(font, x + rowWidth - inputWidth, y, inputWidth, rowHeight, text("limits." + KEYS[i]));
             field.setMaxLength(i == 0 ? 24 : 2);
             field.setValue(values[i]);
             field.setTooltip(Tooltip.create(i == 0 ? text("limits.hint")
@@ -98,7 +116,7 @@ final class ShowcaseLimitsScreen extends Screen {
             fields[i] = addRenderableWidget(field);
         }
         int buttonWidth = (panelWidth - 4) / 2;
-        int bottom = Math.max(134, height - 26);
+        int bottom = Math.max(firstRow + 6 * rowStep + font.lineHeight + 4, height - 26);
         saveButton = addRenderableWidget(Button.builder(Component.translatable("gui.openysm_showcase.config.save"), b -> save())
                 .bounds(left, bottom, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(CommonComponents.GUI_BACK, b -> onClose())
@@ -130,9 +148,11 @@ final class ShowcaseLimitsScreen extends Screen {
                 if ("updated".equals(reply.status())) {
                     saved = reply.limits();
                     savedMode = reply.defaultMode();
+                    savedMaidMode = reply.defaultMaidMode();
                 } else if ("limits_changed".equals(reply.status())) {
-                    loadSettings(reply.limits(), reply.defaultMode());
+                    loadSettings(reply.limits(), reply.defaultMode(), reply.defaultMaidMode());
                     defaultModeToggle.setValue(defaultMode);
+                    defaultMaidModeToggle.setValue(defaultMaidMode);
                     uploadToggle.setValue(uploads);
                     for (int i = 0; i < fields.length; i++) fields[i].setValue(values[i]);
                 }
@@ -150,10 +170,15 @@ final class ShowcaseLimitsScreen extends Screen {
     private void updateControls() {
         boolean editable = canManage() && deadline == 0;
         defaultModeToggle.active = editable;
+        defaultMaidModeToggle.active = editable;
         uploadToggle.active = editable;
         for (EditBox field : fields) field.setEditable(editable);
         Limits requested = readLimits();
-        saveButton.active = editable && requested != null && (savedMode != defaultMode || !saved.equals(requested));
+        saveButton.active = editable && requested != null && changed(requested);
+    }
+
+    private boolean changed(Limits requested) {
+        return savedMode != defaultMode || savedMaidMode != defaultMaidMode || !saved.equals(requested);
     }
 
     private Limits readLimits() {
@@ -174,8 +199,8 @@ final class ShowcaseLimitsScreen extends Screen {
     private void save() {
         if (!canManage() || deadline != 0) return;
         Limits requested = readLimits();
-        if (requested == null || savedMode == defaultMode && saved.equals(requested)) return;
-        activeRequestId = ShowcaseClient.changeLimits(page, saved, requested, savedMode, defaultMode);
+        if (requested == null || !changed(requested)) return;
+        activeRequestId = ShowcaseClient.changeLimits(page, saved, requested, savedMode, defaultMode, savedMaidMode, defaultMaidMode);
         deadline = activeRequestId == 0 ? 0 : System.nanoTime() + ShowcaseAdminScreen.RESPONSE_TIMEOUT;
         message = activeRequestId == 0 ? "unavailable" : "waiting";
         updateControls();

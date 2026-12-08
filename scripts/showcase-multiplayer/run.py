@@ -28,7 +28,7 @@ GAMETEST = "4.0.23+4a7fa0819e"
 MINIMUM_FABRIC = ("0.19.3", "0.154.0+26.2", "4.0.21+4a7fa0819e")
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.22+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.23+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -146,7 +146,8 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=()):
         metadata["entrypoints"]["client"].pop()
     if mode == "maid":
         metadata["entrypoints"]["client"][-1] = "org.openysm.showcase.publication.test.MaidFixtureClient"
-        mixins["client"].extend(("MaidShowcaseDrawMixin", "MaidNativeDrawMixin", "MaidPacketObservationMixin"))
+        mixins["client"].extend(("MaidShowcaseDrawMixin", "MaidNativeDrawMixin", "MaidPacketObservationMixin",
+                                 "MaidKeyboardInvoker", "MaidPickingInvoker"))
     if mode in ("actions", "experience", "restart-policy"):
         mixins["client"].append("ModelMenuTooltipAccessor")
     if mode == "actions":

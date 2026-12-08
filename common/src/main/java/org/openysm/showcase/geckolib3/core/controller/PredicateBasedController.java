@@ -46,6 +46,9 @@ public class PredicateBasedController<T extends AnimatableEntity<?>> implements 
     private IValue soundIValue;
 
     private boolean needsReset;
+    private float playbackRate = 1.0f;
+    private float lastClockTick = Float.NaN;
+    private double playbackTickOffset;
 
     public PredicateBasedController(T animatable, String name, float transitionLengthTicks, IAnimationPredicate<T> predicate) {
         this(animatable, name, transitionLengthTicks, predicate, false);
@@ -69,21 +72,28 @@ public class PredicateBasedController<T extends AnimatableEntity<?>> implements 
             playState = this.predicate.predicate(event, evaluator);
         }
         event.setController(null);
+        float tick = event.currentTick;
+        if (tick > this.lastClockTick && this.playbackRate != 1.0f) {
+            this.playbackTickOffset += (tick - this.lastClockTick) * ((double) this.playbackRate - 1.0);
+        }
+        this.lastClockTick = tick;
+        this.playbackRate = 1.0f;
+        float playbackTick = (float) (tick + this.playbackTickOffset);
         if (playState == PlayState.CONTINUE) {
-            this.transitionInterpolator.process(event.currentTick, evaluator, isMoving);
+            this.transitionInterpolator.process(playbackTick, evaluator, isMoving);
             this.needsReset = false;
         } else if (playState == PlayState.STOP) {
             AnimationState state = this.transitionInterpolator.getAnimationState();
             if (state == AnimationState.BEGINNING_TRANSITION || state == AnimationState.RUNNING) {
-                this.transitionInterpolator.beginEndingTransition(event.currentTick, evaluator);
+                this.transitionInterpolator.beginEndingTransition(playbackTick, evaluator);
                 this.transitionInterpolator.resetRequestedAnimation();
             }
             if (state == AnimationState.ENDING_TRANSITION) {
-                this.transitionInterpolator.process(event.currentTick, evaluator, isMoving);
+                this.transitionInterpolator.process(playbackTick, evaluator, isMoving);
             }
             this.needsReset = false;
         } else if (playState == PlayState.PAUSE) {
-            this.transitionInterpolator.process(event.currentTick, evaluator, false);
+            this.transitionInterpolator.process(playbackTick, evaluator, false);
             this.transitionInterpolator.resetAllQueues();
             this.needsReset = true;
         }
@@ -118,6 +128,7 @@ public class PredicateBasedController<T extends AnimatableEntity<?>> implements 
 
     @Override
     public void init(List<BoneTopLevelSnapshot> list, Object2ReferenceMap<String, List<IValue>> object2ReferenceMap) {
+        resetPlaybackClock();
         this.transitionInterpolator.initBoneQueues(list);
         this.transitionInterpolator.setTransitionInterpolator(new TicksInterpolator(this.transitionLengthTicks));
         this.soundIValue = null;
@@ -146,6 +157,17 @@ public class PredicateBasedController<T extends AnimatableEntity<?>> implements 
 
     public void setAnimation(String animation, @Nullable ILoopType loopType) {
         this.transitionInterpolator.setAnimation(animation, loopType);
+    }
+
+    /** Changes how fast this controller's clock advances for the current predicate evaluation. */
+    public void setPlaybackRate(float rate) {
+        this.playbackRate = Float.isFinite(rate) && rate >= 0.0f ? rate : 1.0f;
+    }
+
+    private void resetPlaybackClock() {
+        this.lastClockTick = Float.NaN;
+        this.playbackTickOffset = 0.0;
+        this.playbackRate = 1.0f;
     }
 
     public void seekPendingAnimation(long elapsedTicks) {
@@ -178,11 +200,13 @@ public class PredicateBasedController<T extends AnimatableEntity<?>> implements 
     }
 
     public void clearAnimation() {
+        resetPlaybackClock();
         this.transitionInterpolator.cancelAnimation();
     }
 
     @Override
     public void reset() {
+        resetPlaybackClock();
         this.transitionInterpolator.fullReset();
         this.soundIValue = null;
     }

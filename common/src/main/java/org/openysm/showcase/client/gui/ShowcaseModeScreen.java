@@ -20,7 +20,7 @@ public final class ShowcaseModeScreen extends Screen {
     private static final String PREFIX = "gui.openysm_showcase.showcase.";
     private static final int MARGIN = 12;
     private final Screen parent;
-    private final EnumMap<Mode, Button> modeButtons = new EnumMap<>(Mode.class);
+    private final EnumMap<Mode, ModeButton> modeButtons = new EnumMap<>(Mode.class);
     private int panelWidth;
     private int statusY;
     private int footerY;
@@ -60,8 +60,9 @@ public final class ShowcaseModeScreen extends Screen {
         int y = 36;
         connectionStatus = ShowcaseClient.connectionStatus();
         for (Mode mode : Mode.values()) {
-            Button button = addRenderableWidget(Button.builder(text(modeKey(mode)), ignored -> select(mode))
-                    .bounds(left, y, panelWidth, rowHeight).tooltip(modeTooltip(mode, connectionStatus)).build());
+            ModeButton button = addRenderableWidget(new ModeButton(left, y, panelWidth, rowHeight,
+                    text(modeKey(mode)), ignored -> select(mode)));
+            button.setTooltip(modeTooltip(mode, connectionStatus));
             modeButtons.put(mode, button);
             y += rowHeight + 4;
         }
@@ -83,13 +84,56 @@ public final class ShowcaseModeScreen extends Screen {
         String nextStatus = ShowcaseClient.connectionStatus();
         for (var entry : modeButtons.entrySet()) {
             Mode mode = entry.getKey();
-            Button button = entry.getValue();
+            ModeButton button = entry.getValue();
+            button.setSelected(mode == current);
             boolean canStayLocal = mode == Mode.LOCAL && ShowcaseClient.isRestoringAppearance();
             button.active = (mode != current || canStayLocal || ShowcaseClient.inheritsDefaultMode())
                     && (mode != Mode.PUBLIC || nextStatus.isEmpty());
             if (mode == Mode.PUBLIC && !connectionStatus.equals(nextStatus)) button.setTooltip(modeTooltip(mode, nextStatus));
         }
         connectionStatus = nextStatus;
+    }
+
+    /** A persistent selection layer on a native button, independent of hover and activation. */
+    public static final class ModeButton extends Button.Plain {
+        private static final int ACCENT = 0xFF9FE4FF;
+        private final Component label;
+        private boolean selected;
+
+        public ModeButton(int x, int y, int width, int height, Component title, Button.OnPress onPress) {
+            super(x, y, width, height, title, onPress, DEFAULT_NARRATION);
+            this.label = title;
+        }
+
+        public boolean selected() {
+            return selected;
+        }
+
+        public void setSelected(boolean selected) {
+            if (this.selected == selected) return;
+            this.selected = selected;
+            setMessage(selected ? label.copy().withColor(ACCENT & 0xFFFFFF) : label);
+        }
+
+        @Override
+        protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+            super.extractContents(graphics, mouseX, mouseY, partialTick);
+            if (!selected) return;
+            graphics.outline(getX() + 1, getY() + 1, getWidth() - 2, getHeight() - 2, ACCENT);
+            // A check in the left inset keeps the centered label in the same place in both states.
+            int x = getX() + 5;
+            int y = getY() + (getHeight() - 5) / 2;
+            graphics.fill(x, y + 2, x + 1, y + 3, ACCENT);
+            graphics.fill(x + 1, y + 3, x + 2, y + 4, ACCENT);
+            graphics.fill(x + 2, y + 2, x + 3, y + 3, ACCENT);
+            graphics.fill(x + 3, y + 1, x + 4, y + 2, ACCENT);
+            graphics.fill(x + 4, y, x + 5, y + 1, ACCENT);
+        }
+
+        @Override
+        protected MutableComponent createNarrationMessage() {
+            return selected ? wrapDefaultNarrationMessage(text("mode.selected", label)) : super.createNarrationMessage();
+        }
     }
 
     private static Tooltip modeTooltip(Mode mode, String connectionStatus) {

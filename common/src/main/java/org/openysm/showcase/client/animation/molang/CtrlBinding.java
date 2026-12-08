@@ -8,6 +8,7 @@ import org.openysm.showcase.geckolib3.core.controller.controllers.PlayerAnimatio
 import org.openysm.showcase.client.animation.molang.functions.ctrl.*;
 import org.openysm.showcase.internal.compat.sbackpack.SBackpackCompat;
 import org.openysm.showcase.client.entity.CustomPlayerEntity;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidAnimatable;
 import org.openysm.showcase.client.animation.molang.functions.ctrl.HandRenderFunction;
 import org.openysm.showcase.internal.compat.gun.tacz.TacCompat;
 import org.openysm.showcase.internal.compat.bettercombat.BetterCombatCompat;
@@ -91,6 +92,7 @@ public class CtrlBinding extends ContextBinding {
 
     private static boolean isPlayingExtraAnimation(IContext<Object> context) {
         AnimatableEntity<?> animatableEntity = context.geoInstance();
+        if (animatableEntity instanceof ShowcaseMaidAnimatable maid) return maid.playingMaidAction();
         if (!(animatableEntity instanceof CustomPlayerEntity customPlayerEntity)) {
             return false;
         }

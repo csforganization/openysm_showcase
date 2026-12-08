@@ -7,10 +7,12 @@ import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.util.ARGB;
 import net.minecraft.world.entity.Pose;
 import org.openysm.showcase.client.renderer.CustomEntityTranslucentRenderType;
 import org.openysm.showcase.geckolib3.geo.NativeModelRenderer;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoModel;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.client.MaidRoulette;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.MaidIntegration;
 import org.openysm.showcase.publication.client.ShowcaseMaidClient;
 
@@ -35,6 +37,8 @@ public final class ShowcaseMaidRenderer {
             attachment.openysm_showcase$setAnimatable(null);
             return false;
         }
+        // The crosshair has been resolved for this frame when the maid is submitted.
+        if (MaidRoulette.shouldOutline(maid)) state.outlineColor = 0xFFFFCC55;
         var look = ShowcaseMaidClient.renderLook(maid);
         if (look == null || !look.assembly().getAnimationBundle().getTextures().containsKey(look.texture())) {
             attachment.openysm_showcase$setAnimatable(null);
@@ -72,12 +76,22 @@ public final class ShowcaseMaidRenderer {
             float width = animatable.getHeightScale();
             float height = animatable.getWidthScale();
             poses.scale(width, height, width);
+            if (access.floorSitting(maid, state)) {
+                poses.translate(0.0f, animatable.seatSupport.offset(animated), 0.0f);
+            }
             int overlay = LivingEntityRenderer.getOverlayCoords(state, 0.0f);
             boolean layersFirst = animatable.isRenderLayersFirst();
             if (layersFirst) access.submitGear(nativeRenderer, state, poses, collector, animated);
             NativeModelRenderer.submitMesh(collector, poses, layer, texture, geometry,
                     animated.getMatrixData(), animated.getAbsPivotData(), 0,
                     state.lightCoords, overlay, 1, 1, 1, 1);
+            int outline = state.outlineColor;
+            if (outline != 0) {
+                // The outline RenderType routes custom geometry to the outline target and samples texture alpha.
+                NativeModelRenderer.submitMesh(collector, poses, RenderTypes.outline(texture), texture, geometry,
+                        animated.getMatrixData(), null, 0, state.lightCoords, overlay,
+                        ARGB.redFloat(outline), ARGB.greenFloat(outline), ARGB.blueFloat(outline), ARGB.alphaFloat(outline));
+            }
             if (!layersFirst) access.submitGear(nativeRenderer, state, poses, collector, animated);
         } finally {
             poses.popPose();

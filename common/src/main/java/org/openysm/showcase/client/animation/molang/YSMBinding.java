@@ -3,7 +3,7 @@ package org.openysm.showcase.client.animation.molang;
 import org.openysm.showcase.capability.PlayerCapability;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.item.alchemy.PotionContents;
-import org.openysm.showcase.internal.compat.touhoulittlemaid.TouhouLittleMaidCompat;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidAnimatable;
 import org.openysm.showcase.util.accessors.ProjectileStateAccessor;
 import org.openysm.showcase.client.animation.molang.functions.ysm.*;
 import org.openysm.showcase.internal.compat.cosmeticarmorreworked.CosmeticArmorHelper;
@@ -140,7 +140,7 @@ public class YSMBinding extends ContextBinding {
         livingEntityVar("swing_time", ctx -> ctx.entity().swingTime);
         livingEntityVar("swinging_arm", ctx -> ctx.entity().swingingArm == InteractionHand.MAIN_HAND ? 0 : 1);
         livingEntityVar("attack_time", ctx -> ctx.entity().getAttackAnim(ctx.animationEvent().getFrameTime()));
-        playerEntityVar("texture_name", new TextureName());
+        livingEntityVar("texture_name", new TextureName());
         playerEntityVar("first_person_mod_hide", new FirstPersonModHide());
 
         playerEntityVar("has_left_shoulder_parrot", ctx -> hasShoulderParrot(ctx.entity(), true));
@@ -311,7 +311,7 @@ public class YSMBinding extends ContextBinding {
         if (livingEntity instanceof Player) {
             return ((Player) livingEntity).fishing != null;
         }
-        return TouhouLittleMaidCompat.isMaidSitting(livingEntity);
+        return context.geoInstance() instanceof ShowcaseMaidAnimatable maid && maid.maidFishing();
     }
 
     private static boolean isChargedCrossbow(IContext<LivingEntity> context, InteractionHand interactionHand) {

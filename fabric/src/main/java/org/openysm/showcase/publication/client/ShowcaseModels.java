@@ -19,6 +19,7 @@ import org.openysm.showcase.geckolib3.core.molang.storage.VariableStorage;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.geckolib3.core.molang.value.IValue;
 import org.openysm.showcase.geckolib3.resource.GeckoLibCache;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidAnimatable;
 import org.openysm.showcase.model.BundledModels;
 import org.openysm.showcase.publication.LookPackage;
 import org.openysm.showcase.resource.YSMClientMapper;
@@ -202,18 +203,25 @@ public final class ShowcaseModels {
                     || !look.model().equals(cap.getModelId())) {
                 return;
             }
-            String source = formSource(findForm(assembly, action.buttonId(), action.index()), action.input());
-            if (source == null) return;
-            var parser = GeckoLibCache.getMolangParser();
-            try {
-                IValue expression = parser.parsePublishedExpression(source, false);
-                // If the model is replaced before evaluation, discard the queued command.
-                cap.executeExpression(evaluator -> cap.getModelAssembly() == assembly
-                        ? expression.evalSafe(evaluator) : null, true, false, null);
-            } finally {
-                GeckoLibCache.releaseParser(parser);
-            }
+            executePublishedForm(cap, assembly, action);
         });
+    }
+
+    static void applyMaidForm(ShowcaseMaidAnimatable maid, LookProtocol.FormInput action) {
+        executePublishedForm(maid, maid.getModelAssembly(), action);
+    }
+
+    private static void executePublishedForm(GeoEntity<?> entity, ModelAssembly assembly, LookProtocol.FormInput action) {
+        String source = formSource(findForm(assembly, action.buttonId(), action.index()), action.input());
+        if (source == null) return;
+        var parser = GeckoLibCache.getMolangParser();
+        try {
+            IValue expression = parser.parsePublishedExpression(source, false);
+            entity.executeExpression(evaluator -> entity.getModelAssembly() == assembly
+                    ? expression.evalSafe(evaluator) : null, true, false, null);
+        } finally {
+            GeckoLibCache.releaseParser(parser);
+        }
     }
 
     private static AbstractConfig findForm(ModelAssembly assembly, String buttonId, int index) {
@@ -252,10 +260,42 @@ public final class ShowcaseModels {
         else cap.requestModelSwitch(action, elapsedTicks);
     }
 
+    /** A downloaded model keeps the same execution limits when an editor opens its controls. */
+    public static IValue parseConfiguration(AnimatableEntity<?> model, String source)
+            throws org.openysm.showcase.molang.parser.ParseException {
+        if (!(model instanceof GeoEntity<?> geo) || !geo.hasTransientModel()
+                || !geo.getModelId().startsWith("showcase:")) return GeckoLibCache.parseSimpleExpression(source);
+        var parser = GeckoLibCache.getMolangParser();
+        try {
+            return parser.parsePublishedExpression(source, false);
+        } finally {
+            GeckoLibCache.releaseParser(parser);
+        }
+    }
+
     /** Own model controls keep their immediate execution and scalar snapshots. */
     public static boolean applyConfiguration(AnimatableEntity<?> model, IValue value, String buttonId, int formIndex,
                                              AbstractConfig expectedForm, float input) {
         var client = Minecraft.getInstance();
+        if (model instanceof ShowcaseMaidAnimatable maid) {
+            var assembly = maid.getModelAssembly();
+            if (!ShowcaseMaidClient.canEditCosmetics(maid) || findForm(assembly, buttonId, formIndex) != expectedForm) return true;
+            String source = formSource(expectedForm, input);
+            if (source == null) return true;
+            if (ShowcaseMaidClient.shouldSendCosmetics(maid) && !GeckoLibCache.isRoamingVariableAssignment(source)) {
+                try {
+                    ShowcaseMaidClient.sendForm(maid, new LookProtocol.FormInput(buttonId, formIndex, input));
+                } catch (IllegalArgumentException ignored) {
+                    return true;
+                }
+            }
+            IValue apply = publishScalarWrites(value, changed -> {
+                if (maid.getModelAssembly() == assembly) ShowcaseMaidClient.sendValues(maid, changed);
+            });
+            maid.executeExpression(evaluator -> maid.getModelAssembly() == assembly && ShowcaseMaidClient.canEditCosmetics(maid)
+                    ? apply.evalSafe(evaluator) : null, true, false, null);
+            return true;
+        }
         if (model.getEntity() != client.player || !ShowcaseClient.isLocalOverride()) return false;
         var assembly = model instanceof GeoEntity<?> entity ? entity.getModelAssembly() : null;
         IValue command = value;
@@ -272,26 +312,30 @@ public final class ShowcaseModels {
                     if (action != null) ShowcaseClient.sendFormAction(action);
                 }
             }
-            command = evaluator -> {
-                if (!(evaluator.entity() instanceof IContext<?> context)
-                        || !(context.scopedStorage() instanceof VariableStorage storage)) return value.evalSafe(evaluator);
-                var changed = new LinkedHashMap<String, Float>();
-                Object result = storage.captureScalarWrites(() -> value.evalSafe(evaluator), (name, number) -> {
-                    String field = StringPool.getString(name);
-                    if (field == null || !SCALAR_NAME.matcher(field).matches() || "roaming".equals(field)
-                            || !Float.isFinite(number) || Math.abs(number) > 1_000_000) return;
-                    String key = "v." + field;
-                    if (changed.size() < LookProtocol.MAX_VALUES || changed.containsKey(key)) changed.put(key, number);
-                });
-                if (!changed.isEmpty()) client.execute(() -> {
-                    if (client.player == model.getEntity() && model instanceof GeoEntity<?> entity
-                            && entity.getModelAssembly() == assembly) ShowcaseClient.sendValues(changed);
-                });
-                return result;
-            };
+            command = publishScalarWrites(value, changed -> {
+                if (client.player == model.getEntity() && model instanceof GeoEntity<?> entity
+                        && entity.getModelAssembly() == assembly) ShowcaseClient.sendValues(changed);
+            });
         }
         model.executeExpression(command, true, false, null);
         return true;
+    }
+
+    private static IValue publishScalarWrites(IValue value, java.util.function.Consumer<Map<String, Float>> publish) {
+        return evaluator -> {
+            if (!(evaluator.entity() instanceof IContext<?> context)
+                    || !(context.scopedStorage() instanceof VariableStorage storage)) return value.evalSafe(evaluator);
+            var changed = new LinkedHashMap<String, Float>();
+            Object result = storage.captureScalarWrites(() -> value.evalSafe(evaluator), (name, number) -> {
+                String field = StringPool.getString(name);
+                if (field == null || !SCALAR_NAME.matcher(field).matches() || "roaming".equals(field)
+                        || !Float.isFinite(number) || Math.abs(number) > 1_000_000) return;
+                String key = "v." + field;
+                if (changed.size() < LookProtocol.MAX_VALUES || changed.containsKey(key)) changed.put(key, number);
+            });
+            if (!changed.isEmpty()) Minecraft.getInstance().execute(() -> publish.accept(changed));
+            return result;
+        };
     }
 
     /** Returns false for the existing server-catalog action path. */

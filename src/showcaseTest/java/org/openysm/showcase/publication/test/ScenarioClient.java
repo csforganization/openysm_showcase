@@ -538,11 +538,15 @@ public final class ScenarioClient implements ClientModInitializer {
     }
 
     private static CycleButton<?> limitsMode(Screen screen) {
-        var cycle = limitsCycle(screen, LookProtocol.Mode.class);
-        if (!hasCycleLabel(cycle.getMessage().getContents(), LIMITS_DEFAULT_MODE)) {
-            throw new IllegalStateException("Expected the default appearance mode label");
+        var modes = screen.children().stream().filter(widget -> widget instanceof CycleButton<?> cycle
+                && cycle.getValue() instanceof LookProtocol.Mode).toList();
+        if (modes.size() != 2 || modes.stream().noneMatch(widget -> hasCycleLabel(
+                ((CycleButton<?>) widget).getMessage().getContents(), LOOK_MENU + "limits.default_maid_mode"))) {
+            throw new IllegalStateException("Expected separate player and maid settings mode cycles");
         }
-        return cycle;
+        return modes.stream().map(widget -> (CycleButton<?>) widget)
+                .filter(cycle -> hasCycleLabel(cycle.getMessage().getContents(), LIMITS_DEFAULT_MODE))
+                .findFirst().orElseThrow(() -> new IllegalStateException("Missing player default appearance mode"));
     }
 
     private static CycleButton<?> limitsCycle(Screen screen, Class<?> type) {
@@ -889,7 +893,8 @@ public final class ScenarioClient implements ClientModInitializer {
                 managerProbeId = nextAdminRequest();
                 send(new LookProtocol.ChangeLimits(managerProbeId, 0, expected,
                         cap ? withUploadCap(limits, Integer.parseInt(input[1])) : limits,
-                        mode, cap ? mode : LookProtocol.Mode.valueOf(input[1])));
+                        mode, cap ? mode : LookProtocol.Mode.valueOf(input[1]),
+                        policy.defaultMaidMode(), policy.defaultMaidMode()));
             }
             case "inspect-raw" -> {
                 inspectionProbeId = nextAdminRequest();

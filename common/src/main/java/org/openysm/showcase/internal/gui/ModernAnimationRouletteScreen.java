@@ -5,6 +5,7 @@ import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.capability.PlayerCapability;
 import org.openysm.showcase.client.event.AnimationLockEvent;
 import org.openysm.showcase.client.gui.ModelMetadataPresenter;
+import org.openysm.showcase.client.gui.button.FlatColorButton;
 import org.openysm.showcase.client.gui.custom.ExtraAnimationButtons;
 import org.openysm.showcase.client.input.AnimationRouletteKey;
 import org.openysm.showcase.client.input.ExtraAnimationKey;
@@ -38,6 +39,8 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.MutablePair;
 import org.apache.commons.lang3.tuple.Pair;
 import org.openysm.showcase.internal.api.client.KeyMappingFactory;
+import org.jetbrains.annotations.Nullable;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.client.MaidRoulette;
 import org.openysm.showcase.internal.gpu.Pie;
 
 import java.util.LinkedList;
@@ -50,8 +53,11 @@ public class ModernAnimationRouletteScreen extends Screen {
     private static final Identifier lockIcon = Identifier.fromNamespaceAndPath(OpenYsmShowcase.MOD_ID, "texture/lock.png");
     private static final Identifier unlockIcon = Identifier.fromNamespaceAndPath(OpenYsmShowcase.MOD_ID, "texture/unlock.png");
 
-    private static final LinkedList<Pair<String, Integer>> navigationStack = Lists.newLinkedList();
+    private static final LinkedList<Pair<String, Integer>> playerNavigation = Lists.newLinkedList();
     private static String lastModelId = StringPool.EMPTY;
+
+    private final LinkedList<Pair<String, Integer>> navigationStack;
+    private final @Nullable MaidRoulette maid;
 
     private int centerX;
     private int centerY;
@@ -71,15 +77,22 @@ public class ModernAnimationRouletteScreen extends Screen {
     private final ModelAssembly renderContext;
 
     public ModernAnimationRouletteScreen(String modelId, ModelAssembly modelAssembly, AnimatableEntity<?> animatable) {
-        super(Component.literal("YSM Roulette"));
+        this(modelAssembly, animatable, playerNavigationFor(modelId), null);
+    }
+
+    public ModernAnimationRouletteScreen(MaidRoulette maid) {
+        this(maid.assembly(), maid.animatable(), new LinkedList<>(), maid);
+    }
+
+    private ModernAnimationRouletteScreen(ModelAssembly modelAssembly, AnimatableEntity<?> animatable,
+                                          LinkedList<Pair<String, Integer>> navigation, @Nullable MaidRoulette maid) {
+        super(maid == null ? Component.literal("YSM Roulette") : maid.title());
+        this.navigationStack = navigation;
+        this.maid = maid;
         this.renderContext = modelAssembly;
         this.animatableModel = animatable;
         this.textProperties = modelAssembly.getModelData().getModelProperties().getExtraAnimationClassify();
         this.renderGroups = modelAssembly.getModelData().getModelProperties().getExtraAnimationButtons();
-        if (!lastModelId.equals(modelId)) {
-            navigationStack.clear();
-            lastModelId = modelId;
-        }
         if (navigationStack.isEmpty()) navigationStack.add(MutablePair.of(StringPool.EMPTY, 0));
         this.currentNavEntry = navigationStack.peekLast();
         if (this.textProperties.containsKey(this.currentNavEntry.getLeft())) {
@@ -92,11 +105,29 @@ public class ModernAnimationRouletteScreen extends Screen {
         }
     }
 
+    private static LinkedList<Pair<String, Integer>> playerNavigationFor(String modelId) {
+        if (!lastModelId.equals(modelId)) {
+            playerNavigation.clear();
+            lastModelId = modelId;
+        }
+        return playerNavigation;
+    }
+
     @Override
     protected void init() {
         this.centerX = this.width / 2;
         this.centerY = this.height / 2;
         if (currentNavEntry.getRight() >= pageCount()) currentNavEntry.setValue(0);
+        if (maid != null) {
+            addRenderableWidget(new FlatColorButton(centerX + 52, Math.min(centerY + 101, height - 19), 60, 18,
+                    Component.translatable("gui.openysm_showcase.roulette.stop"), button -> maid.play("")));
+        }
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (maid != null) maid.ensureValid();
     }
 
     private int pageCount() {
@@ -123,7 +154,7 @@ public class ModernAnimationRouletteScreen extends Screen {
         updateHover(mouseX, mouseY);
         renderSlices(g);
         renderLabels(g);
-        renderCenter(g);
+        renderCenter(g, mouseX, mouseY);
         renderPageButtons(g);
         renderPathAndPage(g, mouseX, mouseY);
         super.extractRenderState(g, mouseX, mouseY, partialTick);
@@ -208,7 +239,7 @@ public class ModernAnimationRouletteScreen extends Screen {
             if (StringUtils.isBlank(text)) continue;
             MutableComponent comp = Component.literal(text);
             if (isSubmenuLink) comp = comp.withStyle(ChatFormatting.GOLD);
-            boolean showKey = page() == 0 && navigationStack.size() == 1 && absoluteIdx < ExtraAnimationKey.KEY_MAPPINGS.size();
+            boolean showKey = maid == null && page() == 0 && navigationStack.size() == 1 && absoluteIdx < ExtraAnimationKey.KEY_MAPPINGS.size();
             int wrapWidth = (int) ((100.0f - (hasGear ? 46.0f : 22.0f)) * 0.9f);
             List<FormattedCharSequence> lines = this.font.split(comp, wrapWidth);
             int totalH = lines.size() * 9 + (showKey ? 10 : 0);
@@ -243,10 +274,14 @@ public class ModernAnimationRouletteScreen extends Screen {
         return ModelMetadataPresenter.getLocalizedModelString(renderContext, "properties.extra_animation.%s".formatted(key), display);
     }
 
-    private void renderCenter(GuiGraphicsExtractor g) {
-        if (animatableModel.getEntity() instanceof Player) {
-            Identifier tex = AnimationLockEvent.isLocked() ? lockIcon : unlockIcon;
+    private void renderCenter(GuiGraphicsExtractor g, int mouseX, int mouseY) {
+        if (maid != null || animatableModel.getEntity() instanceof Player) {
+            boolean locked = maid != null ? maid.locked() : AnimationLockEvent.isLocked();
+            Identifier tex = locked ? lockIcon : unlockIcon;
             g.blit(RenderPipelines.GUI_TEXTURED, tex, centerX - 16, centerY - 16, 0.0f, 0.0f, 32, 32, 64, 64, 64, 64);
+            if (maid != null && isCenter(mouseX, mouseY)) {
+                g.setTooltipForNextFrame(font, maid.lockLabel(), mouseX, mouseY);
+            }
         } else {
             g.centeredText(this.font, Component.translatable("gui.openysm_showcase.roulette.stop"), centerX, centerY - 4, 0xFFFFFFFF);
         }
@@ -273,6 +308,11 @@ public class ModernAnimationRouletteScreen extends Screen {
 
     private void layoutAndDrawPath(GuiGraphicsExtractor g, int mouseX, int mouseY) {
         int pathY = centerY - 118;
+        if (maid != null) {
+            int titleY = Math.max(2, centerY - 132);
+            g.centeredText(font, getTitle(), centerX, titleY, 0xFFFFCC55);
+            pathY = Math.max(pathY, titleY + 12);
+        }
         String prefix = Component.translatable("gui.openysm_showcase.roulette.path.prefix").getString();
         String rootLabel = Component.translatable("gui.openysm_showcase.roulette.path.root").getString();
         int prefixW = this.font.width(prefix);
@@ -311,6 +351,7 @@ public class ModernAnimationRouletteScreen extends Screen {
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
         if (event.button() != 0) return super.mouseClicked(event, doubleClick);
+        if (maid != null && (!maid.ensureValid() || super.mouseClicked(event, doubleClick))) return true;
         double mouseX = event.x(), mouseY = event.y();
         updateHover((int) mouseX, (int) mouseY);
         if (hoveredPrev) {
@@ -334,7 +375,8 @@ public class ModernAnimationRouletteScreen extends Screen {
             if (value.startsWith("#")) {
                 String sub = value.substring(1);
                 if (renderGroups.containsKey(sub)) {
-                    Minecraft.getInstance().gui.setScreen(new ModelSettingsScreen(renderContext, animatableModel, this, sub));
+                    if (maid != null) maid.openSettings(this, sub);
+                    else Minecraft.getInstance().gui.setScreen(new ModelSettingsScreen(renderContext, animatableModel, this, sub));
                     return true;
                 }
             }
@@ -347,10 +389,10 @@ public class ModernAnimationRouletteScreen extends Screen {
             else playAnimation(key);
             return true;
         }
-        double cdx = mouseX - centerX;
-        double cdy = mouseY - centerY;
-        if (cdx * cdx + cdy * cdy <= 22.0 * 22.0) {
-            if (animatableModel.getEntity() instanceof Player) {
+        if (isCenter(mouseX, mouseY)) {
+            if (maid != null) {
+                maid.toggleLock();
+            } else if (animatableModel.getEntity() instanceof Player) {
                 AnimationLockEvent.toggleLock();
             } else {
                 NetworkHandler.sendToServer(C2SPlayAnimationPacket.createWithIndex(animatableModel.getEntity().getId()));
@@ -358,12 +400,18 @@ public class ModernAnimationRouletteScreen extends Screen {
             }
             return true;
         }
-        return super.mouseClicked(event, doubleClick);
+        return maid == null && super.mouseClicked(event, doubleClick);
+    }
+
+    private boolean isCenter(double mouseX, double mouseY) {
+        double dx = mouseX - centerX;
+        double dy = mouseY - centerY;
+        return dx * dx + dy * dy <= 22.0 * 22.0;
     }
 
     private void navigateTo(int targetIndex) {
         while (navigationStack.size() > targetIndex + 1) navigationStack.removeLast();
-        Minecraft.getInstance().gui.setScreen(new ModernAnimationRouletteScreen(lastModelId, renderContext, animatableModel));
+        reopenGroup();
     }
 
     @Override
@@ -383,7 +431,7 @@ public class ModernAnimationRouletteScreen extends Screen {
 
     @Override
     public boolean keyPressed(KeyEvent event) {
-        if (KeyMappingFactory.isActiveAndMatches(AnimationRouletteKey.KEY_ROULETTE, event)) {
+        if (maid == null && KeyMappingFactory.isActiveAndMatches(AnimationRouletteKey.KEY_ROULETTE, event)) {
             onClose();
             return true;
         }
@@ -399,20 +447,28 @@ public class ModernAnimationRouletteScreen extends Screen {
         String sub = value.substring(1);
         if (textProperties.get(sub) != null) {
             navigationStack.addLast(MutablePair.of(sub, 0));
-            Minecraft.getInstance().gui.setScreen(new ModernAnimationRouletteScreen(lastModelId, renderContext, animatableModel));
+            reopenGroup();
         }
     }
 
     private void navigateBack() {
         if (navigationStack.size() > 1) {
             navigationStack.removeLast();
-            Minecraft.getInstance().gui.setScreen(new ModernAnimationRouletteScreen(lastModelId, renderContext, animatableModel));
+            reopenGroup();
             return;
         }
         Minecraft.getInstance().gui.setScreen(null);
     }
 
+    private void reopenGroup() {
+        Minecraft.getInstance().gui.setScreen(new ModernAnimationRouletteScreen(renderContext, animatableModel, navigationStack, maid));
+    }
+
     private void playAnimation(String key) {
+        if (maid != null) {
+            maid.play(key);
+            return;
+        }
         LocalPlayer player = Minecraft.getInstance().player;
         boolean handled = animatableModel.getEntity() == player && ShowcaseModels.playSelectedAction(key);
         if (!handled && NetworkHandler.isClientConnected()) {

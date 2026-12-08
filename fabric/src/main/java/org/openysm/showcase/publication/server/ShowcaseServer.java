@@ -62,6 +62,7 @@ public final class ShowcaseServer {
     private final Map<Peer, ActiveInspection> inspections = new LinkedHashMap<>();
     private Limits limits = ServerConfig.getShowcaseLimits();
     private Mode defaultMode = ServerConfig.getShowcaseDefaultMode();
+    private Mode defaultMaidMode = ServerConfig.getShowcaseDefaultMaidMode();
     private Defaults defaults = currentDefaults();
     private int untilPolicyPoll = POLICY_POLL_TICKS;
 
@@ -217,6 +218,10 @@ public final class ShowcaseServer {
                 if (select.action() == MaidAction.CANCEL || peer.directoryRate.take(now)) maids.select(peer, select);
                 else if (select.requestId() > 0) send(peer, new UploadResult(-select.requestId(), false, "rate_limited"));
             }
+            case MaidAct action -> { if (peer.cosmeticsRate.take(now)) maids.act(peer, action); }
+            case MaidValues values -> { if (peer.cosmeticsRate.take(now)) maids.values(peer, values); }
+            case MaidForm form -> { if (peer.eventRate.take(now)) maids.form(peer, form); }
+            case MaidEvent event -> { if (peer.eventRate.take(now)) maids.event(peer, event); }
             case Restore restore -> restore(peer, restore, now);
             case Offer offer -> {
                 if (peer.offerRate.take(now)) {
@@ -668,14 +673,17 @@ public final class ShowcaseServer {
     private void refreshSettings() {
         Limits current = ServerConfig.getShowcaseLimits();
         Mode initial = ServerConfig.getShowcaseDefaultMode();
-        if (!limits.equals(current) || defaultMode != initial) applySettings(current, initial);
+        Mode initialMaid = ServerConfig.getShowcaseDefaultMaidMode();
+        if (!limits.equals(current) || defaultMode != initial || defaultMaidMode != initialMaid) {
+            applySettings(current, initial, initialMaid);
+        }
     }
 
     private void manage(Peer peer, int page, long requestId, Request request, long now) {
         if (requestId <= 0 || !peer.managerRate.take(now)) return;
         if (!operator(peer)) {
             sendPolicy(peer);
-            send(peer, new ManagerPage(requestId, 0, false, limits, defaultMode, "denied", List.of()));
+            send(peer, new ManagerPage(requestId, 0, false, limits, defaultMode, defaultMaidMode, "denied", List.of()));
             return;
         }
         String status = switch (request) {
@@ -693,23 +701,25 @@ public final class ShowcaseServer {
             return "invalid_limits";
         }
         refreshSettings();
-        if (!limits.equals(change.expected()) || defaultMode != change.expectedMode()) return "limits_changed";
+        if (!limits.equals(change.expected()) || defaultMode != change.expectedMode()
+                || defaultMaidMode != change.expectedMaidMode()) return "limits_changed";
         try {
-            ServerConfig.saveShowcaseSettings(requested, change.defaultMode());
+            ServerConfig.saveShowcaseSettings(requested, change.defaultMode(), change.defaultMaidMode());
         } catch (RuntimeException e) {
             OpenYsmShowcase.LOGGER.warn("[Showcase] Operator {} could not save Showcase settings", actor.id, e);
             return "save_failed";
         }
-        OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} updated default mode from {} to {} and limits from {} to {}",
-                actor.id, defaultMode, change.defaultMode(), limits, requested);
-        applySettings(requested, change.defaultMode());
+        OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} changed player default to {}, maid default to {}, and limits to {}",
+                actor.id, change.defaultMode(), change.defaultMaidMode(), requested);
+        applySettings(requested, change.defaultMode(), change.defaultMaidMode());
         return "updated";
     }
 
-    private void applySettings(Limits next, Mode initial) {
+    private void applySettings(Limits next, Mode initial, Mode initialMaid) {
         boolean limitsChanged = !limits.equals(next);
         limits = next;
         defaultMode = initial;
+        defaultMaidMode = initialMaid;
         for (Peer peer : peers.values()) {
             if (limitsChanged) transfers.enforceUploadPolicy(peer);
             sendPolicy(peer);
@@ -740,7 +750,7 @@ public final class ShowcaseServer {
         int page = Math.clamp(requestedPage, 0, Math.max(0, (rows.size() - 1) / PAGE_ROWS));
         int from = page * PAGE_ROWS;
         int to = Math.min(rows.size(), from + PAGE_ROWS);
-        send(actor, new ManagerPage(requestId, page, to < rows.size(), limits, defaultMode, status, rows.subList(from, to)));
+        send(actor, new ManagerPage(requestId, page, to < rows.size(), limits, defaultMode, defaultMaidMode, status, rows.subList(from, to)));
     }
 
     private Row savedRow(UUID owner, ShowcaseSavedLooks.Snapshot snapshot) {
@@ -834,7 +844,7 @@ public final class ShowcaseServer {
     }
 
     private void sendPolicy(Peer peer) {
-        send(peer, new Policy(files.scope, limits, defaults.model, defaults.texture, operator(peer), defaultMode, peer.maidModels));
+        send(peer, new Policy(files.scope, limits, defaults.model, defaults.texture, operator(peer), defaultMode, peer.maidModels, defaultMaidMode));
     }
 
     private Appearance appearance(Peer peer) {
@@ -895,7 +905,7 @@ public final class ShowcaseServer {
         @Override public int bandwidthMbps() { return ServerConfig.BANDWIDTH_LIMIT.get(); }
         @Override public boolean canChoose(Peer peer) { return ShowcaseServer.this.canChoose(peer); }
         @Override public boolean currentUpload(Peer peer, long intent) {
-            return intent < 0 ? maids.validUpload(peer, intent) : ShowcaseTransfers.Host.super.currentUpload(peer, intent);
+            return intent < 0 ? maids.currentUpload(peer, intent) : ShowcaseTransfers.Host.super.currentUpload(peer, intent);
         }
         @Override public boolean canUpload(Peer peer, long intent) {
             return intent < 0 ? maids.validUpload(peer, intent) : canChoose(peer);
@@ -967,7 +977,7 @@ public final class ShowcaseServer {
         });
     }
 
-    private static boolean safeKey(String key) {
+    static boolean safeKey(String key) {
         return !key.isEmpty() && key.length() <= 48 && key.chars().allMatch(c ->
                 c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.');
     }

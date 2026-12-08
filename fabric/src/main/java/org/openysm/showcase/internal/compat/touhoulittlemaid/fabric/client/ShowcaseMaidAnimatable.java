@@ -4,30 +4,40 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.TamableAnimal;
 import org.openysm.showcase.client.animation.IAnimationPredicate;
+import org.openysm.showcase.client.animation.predicate.ArmorPredicate;
 import org.openysm.showcase.client.entity.LivingAnimatable;
 import org.openysm.showcase.client.event.ClientTickEvent;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.geckolib3.core.AnimatableEntity;
 import org.openysm.showcase.geckolib3.core.builder.ILoopType;
 import org.openysm.showcase.geckolib3.core.controller.CompositeAnimationController;
+import org.openysm.showcase.geckolib3.core.controller.PredicateBasedController;
 import org.openysm.showcase.geckolib3.core.enums.PlayState;
 import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
 import org.openysm.showcase.geckolib3.core.molang.context.AnimationContext;
 import org.openysm.showcase.geckolib3.model.provider.data.EntityModelData;
+import org.openysm.showcase.publication.client.ShowcaseMaidClient;
 import org.openysm.showcase.publication.client.ShowcaseMaidClient.RenderLook;
 
 import java.util.TreeSet;
 
 /** A render-thread animatable for one real maid. Each draw samples the same entity as Tsumugi. */
 public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal> {
-    private static final float MIN_WALK_SPEED = 0.05f;
     private static final IAnimationPredicate<ShowcaseMaidAnimatable> STOP = (event, evaluator) -> PlayState.STOP;
 
     private final int clockStart = ClientTickEvent.getTickCount();
+    private final MaidAnimationPlayback playback = new MaidAnimationPlayback(this);
+    private final MaidGait gait = new MaidGait();
+    final MaidSeatSupport seatSupport = new MaidSeatSupport();
     private RenderLook look;
     private boolean begging;
+    private boolean sitting;
+    private boolean fishing;
+    private boolean backpack;
+    private String taskId = "";
     private boolean carriedByPlayer;
     private int previousSwingTime = -1;
 
@@ -53,7 +63,12 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
 
     void animate(LivingEntityRenderState state, TsumugiMaidRenderAccess access) {
         RenderSystem.assertOnRenderThread();
+        playback.bind(ShowcaseMaidClient.playback(entity));
         begging = access.begging(state);
+        sitting = access.sitting(state);
+        fishing = access.fishing(state);
+        backpack = access.hasBackpack(state);
+        taskId = access.taskId(state);
         carriedByPlayer = access.carriedByPlayer(state);
 
         // The entity's age and walkAnimation can stall on a non-ticking client replica.
@@ -63,7 +78,8 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
         float frameTime = partialTick == 1.0f
                 ? Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false) : partialTick;
         EntityModelData data = new EntityModelData();
-        data.isSitting = access.sitting(state) || entity.isPassenger();
+        data.isSitting = sitting || entity.isPassenger();
+        gait.sample(entity, state, tick, data.isSitting);
         data.isChild = entity.isBaby();
         data.rawHeadPitch = state.xRot;
         data.headPitch = -state.xRot;
@@ -73,10 +89,37 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
         data.lerpedAge = state.ageInTicks;
         var event = new AnimationEvent<AnimatableEntity<TamableAnimal>>(this, state.walkAnimationPos,
                 state.walkAnimationSpeed, tick, partialTick, frameTime,
-                state.walkAnimationSpeed > MIN_WALK_SPEED, false, data);
+                gait.moving(), false, data);
         var context = new AnimationContext<>(entity, this, event, data);
         context.setLogger(getLogger());
         setCustomAnimations(context, event);
+    }
+
+    @Override
+    public void setupAnim(float seekTime, boolean evaluated) {
+        super.setupAnim(seekTime, evaluated);
+        playback.setup();
+    }
+
+    @Override
+    public void afterSetupAnim(float seekTime, boolean evaluated) {
+        super.afterSetupAnim(seekTime, evaluated);
+        playback.flushRoaming();
+    }
+
+    public boolean isHandlingMaidEvent() { return playback.handlingEvent(); }
+    public boolean maidBegging() { return begging; }
+    public boolean maidSitting() { return sitting; }
+    public boolean maidFishing() { return fishing; }
+    public boolean maidHasBackpack() { return backpack; }
+    public String maidTaskId() { return taskId; }
+
+    public boolean playingMaidAction() {
+        return !ShowcaseMaidClient.playback(entity).action().isEmpty();
+    }
+
+    public void executeMaidEvent(float[] arguments) {
+        playback.runEvent(arguments);
     }
 
     @Override
@@ -92,6 +135,7 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
 
     @Override
     public void registerAnimationControllers() {
+        playback.reset();
         previousSwingTime = -1;
         addParallelControllers("pre_parallel");
         addAuthoredSlots("pre_main");
@@ -107,6 +151,17 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
         addAuthoredSlots("pre_use");
         addController("use", 0.1f, (event, evaluator) -> use(event));
         addAuthoredSlots("post_use");
+        var armor = getModelConfig().getArmor();
+        for (EquipmentSlot slot : EquipmentSlot.values()) {
+            String name = "armor_" + slot.getName();
+            if (hasAuthoring("maid." + name) || hasAuthoring("player." + name)
+                    || slot.getType() == EquipmentSlot.Type.HUMANOID_ARMOR
+                    && (getAnimation(slot.getName() + ":default") != null || armor != null && armor.hasFilter(slot))) {
+                addController(name, 0, new ArmorPredicate<>(slot));
+            }
+        }
+        addAuthoredSlots("vehicle");
+        addAnimationController(new PredicateBasedController<>(this, "maid.action", 0, playback::animate));
         addParallelControllers("parallel");
     }
 
@@ -164,7 +219,12 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
         if (entity.isSwimming()) return play(event, "swim", "walk", "idle");
         if (entity.isFallFlying()) return play(event, "elytra_fly", "fly", "idle");
         if (event.isMoving()) {
-            return entity.isSprinting() ? play(event, "run", "walk", "idle") : play(event, "walk", "idle");
+            boolean run = gait.fast() && getAnimation("run") != null;
+            String clip = run ? "run" : "walk";
+            if (getAnimation(clip) != null) {
+                event.getController().setPlaybackRate(gait.playbackRate(run));
+                return IAnimationPredicate.predicate(event, clip);
+            }
         }
         return play(event, "idle");
     }

@@ -22,6 +22,9 @@ abstract class MaidNativeDrawMixin {
                     target = "Lcom/github/tartaricacid/touhoulittlemaid/client/renderer/entity/gecko/GeckoEntityMaidRenderer;submit(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V")}, require = 2)
     private void showcase$observed(EntityMaidRenderState state, PoseStack poses, SubmitNodeCollector collector,
                                    CameraRenderState camera, CallbackInfo info) {
+        if (net.minecraft.client.Minecraft.getInstance().gui.screen() == null && state.maid != null) {
+            MaidFixtureClient.observeOutline(state.maid, state.outlineColor);
+        }
         var texture = ((EntityMaidRenderer) (Object) this).getTextureLocation(state);
         MaidFixtureClient.observe(state.maid, "native:" + state.modelType + ":" + state.modelId + ":" + texture);
     }

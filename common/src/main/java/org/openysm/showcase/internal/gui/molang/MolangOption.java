@@ -60,7 +60,7 @@ public final class MolangOption {
 
     private static void evaluate(AnimatableEntity<?> animatable, String expr, Consumer<String> consumer) {
         try {
-            animatable.executeExpression(GeckoLibCache.parseSimpleExpression(expr), true, false, consumer);
+            animatable.executeExpression(ShowcaseModels.parseConfiguration(animatable, expr), true, false, consumer);
         } catch (ParseException e) {
             OpenYsmShowcase.LOGGER.error(e);
         }
@@ -69,7 +69,7 @@ public final class MolangOption {
     public static void executeForm(AnimatableEntity<?> animatable, String groupId, int formIndex,
                                    AbstractConfig form, float input, String expr) {
         try {
-            var value = GeckoLibCache.parseSimpleExpression(expr);
+            var value = ShowcaseModels.parseConfiguration(animatable, expr);
             if (ShowcaseModels.applyConfiguration(animatable, value, groupId, formIndex, form, input)) return;
             animatable.executeExpression(value, true, false, null);
             if (!GeckoLibCache.isRoamingVariableAssignment(expr) && NetworkHandler.isClientConnected() && !ServerConfig.LOW_BANDWIDTH_USAGE.get()) {

@@ -1122,6 +1122,12 @@ public class ClientModelManager {
         return packs;
     }
 
+    /** Looks up ready data without issuing an asset request or extending its cache lifetime. */
+    public static @Nullable ModelAssembly peekLoadedModel(String id) {
+        ModelAssembly assembly = modelAssemblyMap.get(id);
+        return assembly instanceof LazyModelAssembly ? null : assembly;
+    }
+
     public static Optional<ModelAssembly> getModelContext(String str) {
         ModelAssembly assembly = modelAssemblyMap.get(str);
         if (assembly instanceof LazyModelAssembly lazyAssembly) {

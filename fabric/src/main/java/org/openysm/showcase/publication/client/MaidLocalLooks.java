@@ -6,6 +6,7 @@ import com.google.gson.reflect.TypeToken;
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.client.ClientModelCatalog;
 import org.openysm.showcase.model.ServerModelManager;
+import org.openysm.showcase.publication.LookProtocol.Mode;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -27,7 +28,7 @@ final class MaidLocalLooks {
     private static final Gson GSON = new Gson();
     private static final int MAX_BYTES = 1024 * 1024;
     private static final int MAX_CHOICES = 2048;
-    private static final java.lang.reflect.Type CHOICES = new TypeToken<Map<UUID, Choice>>() {}.getType();
+    private static final java.lang.reflect.Type PREFERENCES = new TypeToken<Map<UUID, Preference>>() {}.getType();
 
     record Choice(String model, String texture) {
         boolean valid() {
@@ -37,8 +38,20 @@ final class MaidLocalLooks {
         }
     }
 
+    /** Flat fields let existing Choice files supply a LOCAL selection without a rewrite. */
+    private record Preference(String model, String texture, Mode mode) {
+        Choice choice() {
+            return model == null ? null : new Choice(model, texture);
+        }
+
+        boolean valid() {
+            Choice choice = choice();
+            return mode != Mode.PUBLIC && (choice != null ? choice.valid() : texture == null && mode != null);
+        }
+    }
+
     private final Path file;
-    private final Map<UUID, Choice> choices = new HashMap<>();
+    private final Map<UUID, Preference> choices = new HashMap<>();
     private boolean read;
 
     MaidLocalLooks(String scope, UUID account) {
@@ -56,20 +69,41 @@ final class MaidLocalLooks {
 
     Choice get(UUID maid) {
         load();
-        return choices.get(maid);
+        Preference preference = choices.get(maid);
+        return preference == null ? null : preference.choice();
     }
 
-    boolean set(UUID maid, Choice choice) {
+    Mode mode(UUID maid) {
         load();
-        Choice previous = choices.get(maid);
-        if (java.util.Objects.equals(previous, choice)) return true;
-        if (file == null || choice != null && (!choice.valid() || previous == null && choices.size() >= MAX_CHOICES)) {
+        Preference preference = choices.get(maid);
+        if (preference == null) return Mode.VANILLA;
+        return preference.mode() == null ? Mode.LOCAL : preference.mode();
+    }
+
+    boolean setMode(UUID maid, Mode mode) {
+        return set(maid, get(maid), mode);
+    }
+
+    boolean setChoice(UUID maid, Choice choice, boolean selectLocal) {
+        load();
+        Preference preference = choices.get(maid);
+        Mode explicit = selectLocal ? Mode.LOCAL : preference == null ? null : preference.mode();
+        return set(maid, choice, explicit);
+    }
+
+    private boolean set(UUID maid, Choice choice, Mode mode) {
+        load();
+        Preference next = choice == null && mode == null ? null
+                : new Preference(choice == null ? null : choice.model(), choice == null ? null : choice.texture(), mode);
+        Preference previous = choices.get(maid);
+        if (java.util.Objects.equals(previous, next)) return true;
+        if (file == null || next != null && (!next.valid() || previous == null && choices.size() >= MAX_CHOICES)) {
             return false;
         }
-        replace(maid, choice);
+        replace(maid, next);
         Path temp = null;
         try {
-            byte[] data = GSON.toJson(choices, CHOICES).getBytes(StandardCharsets.UTF_8);
+            byte[] data = GSON.toJson(choices, PREFERENCES).getBytes(StandardCharsets.UTF_8);
             if (data.length > MAX_BYTES) return false;
             Files.createDirectories(file.getParent());
             temp = Files.createTempFile(file.getParent(), ".maid-", ".tmp");
@@ -79,7 +113,7 @@ final class MaidLocalLooks {
             } catch (AtomicMoveNotSupportedException ignored) {
                 Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
             }
-            previous = choice;
+            previous = next;
             return true;
         } catch (IOException failure) {
             OpenYsmShowcase.LOGGER.warn("[Showcase] Could not save local maid appearance", failure);
@@ -96,7 +130,7 @@ final class MaidLocalLooks {
         }
     }
 
-    private void replace(UUID maid, Choice choice) {
+    private void replace(UUID maid, Preference choice) {
         if (choice == null) choices.remove(maid);
         else choices.put(maid, choice);
     }
@@ -108,9 +142,9 @@ final class MaidLocalLooks {
         try (var source = Files.newInputStream(file, NOFOLLOW_LINKS)) {
             byte[] data = source.readNBytes(MAX_BYTES + 1);
             if (data.length > MAX_BYTES) return;
-            Map<UUID, Choice> restored = GSON.fromJson(new String(data, StandardCharsets.UTF_8), CHOICES);
-            if (restored != null && restored.size() <= MAX_CHOICES) restored.forEach((id, choice) -> {
-                if (id != null && choice != null && choice.valid()) choices.put(id, choice);
+            Map<UUID, Preference> restored = GSON.fromJson(new String(data, StandardCharsets.UTF_8), PREFERENCES);
+            if (restored != null && restored.size() <= MAX_CHOICES) restored.forEach((id, preference) -> {
+                if (id != null && preference != null && preference.valid()) choices.put(id, preference);
             });
         } catch (IOException | JsonParseException failure) {
             OpenYsmShowcase.LOGGER.warn("[Showcase] Could not load local maid appearances", failure);

@@ -383,7 +383,8 @@ public final class ShowcaseAdminScreen extends Screen {
     private void openLimits() {
         if (permitted() && deadline == 0 && page != null) {
             var policy = ShowcaseClient.policy();
-            minecraft.gui.setScreen(new ShowcaseLimitsScreen(this, page.page(), policy.limits(), policy.defaultMode()));
+            minecraft.gui.setScreen(new ShowcaseLimitsScreen(this, page.page(), policy.limits(),
+                    policy.defaultMode(), policy.defaultMaidMode()));
         }
     }
 

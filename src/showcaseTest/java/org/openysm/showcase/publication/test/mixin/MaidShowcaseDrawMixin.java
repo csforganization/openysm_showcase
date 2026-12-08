@@ -8,12 +8,50 @@ import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.MaidR
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidRenderer;
 import org.openysm.showcase.publication.test.MaidFixtureClient;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(value = ShowcaseMaidRenderer.class, remap = false)
 abstract class MaidShowcaseDrawMixin {
+    @Unique private static float showcase$entityY;
+    @Unique private static float showcase$footY;
+    @Unique private static float showcase$footLift;
+
+    @Inject(method = "submit", at = @At("HEAD"))
+    private static void showcase$start(Object renderer, LivingEntityRenderState state, PoseStack poses,
+                                       SubmitNodeCollector collector, ShowcaseMaidRenderer.RotationSetup rotations,
+                                       CallbackInfoReturnable<Boolean> result) {
+        showcase$entityY = poses.last().pose().m31();
+        showcase$footY = Float.NaN;
+        showcase$footLift = Float.NaN;
+    }
+
+    @Inject(method = "submit", at = @At(value = "INVOKE", ordinal = 0,
+            target = "Lorg/openysm/showcase/geckolib3/geo/NativeModelRenderer;submitMesh("
+                    + "Lnet/minecraft/client/renderer/SubmitNodeCollector;Lcom/mojang/blaze3d/vertex/PoseStack;"
+                    + "Lnet/minecraft/client/renderer/rendertype/RenderType;Lnet/minecraft/resources/Identifier;"
+                    + "Lorg/openysm/showcase/geckolib3/geo/render/built/GeoModel;[F[FIIIFFFF)V"))
+    private static void showcase$contact(Object renderer, LivingEntityRenderState state, PoseStack poses,
+                                         SubmitNodeCollector collector, ShowcaseMaidRenderer.RotationSetup rotations,
+                                         CallbackInfoReturnable<Boolean> result) {
+        if (!(state instanceof EntityMaidRenderState nativeState)
+                || !((Object) nativeState.maid instanceof MaidRenderAttachment attached)) return;
+        var model = attached.openysm_showcase$getAnimatable();
+        if (model == null || model.getCurrentModel() == null) return;
+        var animated = model.getCurrentModel();
+        var bones = animated.getGeoModel().bakedBones();
+        for (int i = 0; i < bones.size(); i++) {
+            var bone = bones.get(i);
+            if (!bone.name.equals("foot_probe")) continue;
+            // The authored foot is a root bone with unit scale, zero rotation and a vertex at Y=0.
+            showcase$footLift = animated.getMatrixData()[i * 12 + 4];
+            var worldFoot = poses.last().pose().transformPosition(new org.joml.Vector3f(0, showcase$footLift / 16, 0));
+            showcase$footY = worldFoot.y - showcase$entityY;
+        }
+    }
+
     @Inject(method = "submit", at = @At("RETURN"))
     private static void showcase$observed(Object renderer, LivingEntityRenderState state, PoseStack poses,
                                           SubmitNodeCollector collector, ShowcaseMaidRenderer.RotationSetup rotations,
@@ -21,20 +59,29 @@ abstract class MaidShowcaseDrawMixin {
         if (net.minecraft.client.Minecraft.getInstance().gui.screen() == null && result.getReturnValueZ()
                 && state instanceof EntityMaidRenderState nativeState
                 && (Object) nativeState.maid instanceof MaidRenderAttachment attached) {
+            MaidFixtureClient.observeOutline(nativeState.maid, state.outlineColor);
             var model = attached.openysm_showcase$getAnimatable();
             if (model == null || model.getCurrentModel() == null) return;
             var animated = model.getCurrentModel();
             var bones = animated.getGeoModel().bakedBones();
             int cubeCount = 0;
             float roll = Float.NaN;
+            float syncPitch = Float.NaN;
             for (int i = 0; i < bones.size(); i++) {
                 var bone = bones.get(i);
                 cubeCount += bone.cubes.size();
                 // The native submission consumes this same per-bone rotation (XYZ radians, stride 12).
-                if (bone.name.equals("replay_probe")) roll = animated.getMatrixData()[i * 12 + 2];
+                if (bone.name.equals("replay_probe")) {
+                    syncPitch = animated.getMatrixData()[i * 12];
+                    roll = animated.getMatrixData()[i * 12 + 2];
+                }
             }
+            var controller = model.getAnimationData().getAnimationControllerByName("maid.main");
+            if (controller == null) controller = model.getAnimationData().getAnimationControllerByName("player.main");
+            String clip = controller == null ? "missing main controller" : controller.getCurrentAnimation();
             MaidFixtureClient.observe(nativeState.maid, model.getModelId() + ":" + model.getCurrentTextureName(),
-                    cubeCount, model.getTextureLocation().toString(), roll, nativeState.sitting, state.walkAnimationSpeed);
+                    cubeCount, model.getTextureLocation().toString(), roll, syncPitch, nativeState.sitting, state.walkAnimationSpeed,
+                     showcase$footY, showcase$footLift, clip);
         }
     }
 }
