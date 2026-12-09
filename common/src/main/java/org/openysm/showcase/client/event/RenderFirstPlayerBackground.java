@@ -1,6 +1,5 @@
 package org.openysm.showcase.client.event;
 
-import org.openysm.showcase.client.renderer.FirstPersonBody;
 import org.openysm.showcase.client.renderer.RendererManager;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
@@ -17,10 +16,7 @@ public class RenderFirstPlayerBackground {
         LocalPlayer player = client.player;
         if (player == null) return;
         var cap = ReplacePlayerHandRenderEvent.activeCapability(player);
-        if (cap == null) return;
-        var armMesh = cap.getModelAssembly().getAnimationBundle().getArmModel();
-        // Single-mesh imports already draw this branch as part of their world avatar.
-        if (!armMesh.hasCustomLimbs || FirstPersonBody.drewMesh(player, armMesh)) return;
+        if (cap == null || !cap.getModelAssembly().getAnimationBundle().getArmModel().hasCustomLimbs) return;
         var pose = RendererManager.getHandRenderer().prepareHandPose(player, cap, partialTick);
         if (pose == null) return;
         poses.pushPose();

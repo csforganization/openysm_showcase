@@ -66,6 +66,18 @@ public class Vector3v {
         );
     }
 
+    boolean sameConstant(Vector3v other) {
+        return expressions == null && other.expressions == null && x == other.x && y == other.y && z == other.z;
+    }
+
+    int zeroAxes() {
+        int mask = 0;
+        if (x == 0 && (expressions == null || expressions[0] == null)) mask |= 1;
+        if (y == 0 && (expressions == null || expressions[1] == null)) mask |= 2;
+        if (z == 0 && (expressions == null || expressions[2] == null)) mask |= 4;
+        return mask;
+    }
+
     private record ConstantKey(int x, int y, int z) {
     }
 }

@@ -17,6 +17,16 @@ public class LinearKeyFrame extends BoneKeyFrame {
     }
 
     @Override
+    protected boolean hasConstantPoint() {
+        return beginPoint.sameConstant(endPoint) && beginPoint.sameConstant(postPoint);
+    }
+
+    @Override
+    public int zeroAxes() {
+        return beginPoint.zeroAxes() & endPoint.zeroAxes() & postPoint.zeroAxes();
+    }
+
+    @Override
     public Vector3f evaluate(ExpressionEvaluator<?> evaluator, float percentCompleted, Vector3f target) {
         if (isBegin(percentCompleted)) {
             return this.beginPoint.eval(evaluator, target);

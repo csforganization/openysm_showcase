@@ -2,8 +2,8 @@ package org.openysm.showcase.geckolib3.geo;
 
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.client.renderer.CustomEntityTranslucentRenderType;
-import org.openysm.showcase.client.renderer.RenderContext;
 import org.openysm.showcase.config.GeneralConfig;
+import org.openysm.showcase.geckolib3.geo.animated.AnimatedGeoModel;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoModel;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -36,19 +36,11 @@ public final class NativeModelRenderer {
     public static void submitMesh(SubmitNodeCollector collector, PoseStack poses, RenderType renderType, Identifier texture,
                                   GeoModel mesh, float[] animation, float[] locatorState, int mask,
                                   int light, int overlay, float red, float green, float blue, float alpha) {
-        submitMesh(collector, poses, renderType, texture, mesh, animation, locatorState, mask,
-                light, overlay, red, green, blue, alpha, false);
-    }
-
-    public static void submitMesh(SubmitNodeCollector collector, PoseStack poses, RenderType renderType, Identifier texture,
-                                  GeoModel mesh, float[] animation, float[] locatorState, int mask,
-                                  int light, int overlay, float red, float green, float blue, float alpha, boolean hideHead) {
         if (mesh.bakedBones().isEmpty() || animation.length < mesh.bakedBones().size() * (long) ANIM_STRIDE) return;
         // Submission and drawing are distinct phases. Animation is mutated by subsequent
         // submissions, and item layers need the requested locator state immediately.
         fillRequestedLocators(mesh, animation, locatorState);
         float[] frozenAnimation = animation.clone();
-        if (hideHead) suppressBranch(frozenAnimation, mesh.firstPersonHead());
         if (mask == LayerTypeConstants.TYPE_LEFT || mask == LayerTypeConstants.TYPE_RIGHT) {
             // Background has its own camera-space submission and can also be nested under an arm.
             suppressBranch(frozenAnimation, mesh.firstPersonBackground());
@@ -79,11 +71,8 @@ public final class NativeModelRenderer {
     private static void submit(SubmitNodeCollector collector, PoseStack poses, RenderType material, GeoModel mesh,
                                float[] animation, int mask, int light, int overlay, float red, float green, float blue,
                                float alpha, boolean useNative) {
-        boolean clipNearCamera = RenderContext.isFirstPersonBody();
-        collector.submitCustomGeometry(poses, material, (pose, consumer) -> {
-            VertexConsumer target = clipNearCamera ? new CameraBodyVertices(consumer) : consumer;
-            draw(target, pose, mesh, animation, mask, light, overlay, red, green, blue, alpha, useNative);
-        });
+        collector.submitCustomGeometry(poses, material, (pose, consumer) ->
+                draw(consumer, pose, mesh, animation, mask, light, overlay, red, green, blue, alpha, useNative));
     }
 
     private static void draw(VertexConsumer consumer, PoseStack.Pose pose, GeoModel mesh,
@@ -134,6 +123,10 @@ public final class NativeModelRenderer {
                 }
             }
         }
+    }
+
+    public static void resolveLocators(AnimatedGeoModel model) {
+        fillRequestedLocators(model.getGeoModel(), model.getMatrixData(), model.getAbsPivotData());
     }
 
     private static void fillRequestedLocators(GeoModel mesh, float[] animation, float[] state) {

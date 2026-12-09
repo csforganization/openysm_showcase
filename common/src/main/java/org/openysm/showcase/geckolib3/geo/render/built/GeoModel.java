@@ -15,6 +15,9 @@ import org.jetbrains.annotations.NotNull;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.BitSet;
 import java.util.List;
 
 /**
@@ -89,7 +92,6 @@ public class GeoModel {
     private List<BakedBone> bakedBones = List.of();
     private int[] evaluationOrder = new int[0];
     private int surfaceKinds;
-    private int firstPersonHead = -1;
     private int firstPersonBackground = -1;
     public static final int CULLABLE = 0x10;
     public static final int TWO_SIDED = 0x20;
@@ -97,7 +99,6 @@ public class GeoModel {
 
     public List<BakedBone> bakedBones() { return bakedBones; }
     public int boneAtEvaluationStep(int step) { return evaluationOrder[step]; }
-    public int firstPersonHead() { return firstPersonHead; }
     public int firstPersonBackground() { return firstPersonBackground; }
 
     public void setBakedBones(List<BakedBone> bones) {
@@ -123,20 +124,44 @@ public class GeoModel {
                 order[count++] = bone;
             }
         }
-        int head = -1;
         for (int index : order) {
             BakedBone bone = bones.get(index);
-            if ("AllHead".equals(bone.name)) firstPersonHead = index;
-            else if ("Head".equals(bone.name)) head = index;
-            else if ("Background".equals(bone.name)) firstPersonBackground = index;
+            if ("Background".equals(bone.name)) firstPersonBackground = index;
             if (bone.partMask == 0 && bone.parentIdx >= 0) bone.partMask = bones.get(bone.parentIdx).partMask;
             for (BakedCube cube : bone.cubes) {
                 if (!cube.quads.isEmpty()) surfaceKinds |= cube.cullable ? CULLABLE : TWO_SIDED;
             }
         }
-        if (firstPersonHead < 0) firstPersonHead = head;
         evaluationOrder = order;
         bakedBones = List.copyOf(bones);
+    }
+
+    /** Creates a render-only mesh with the original bone indices and selected surfaces. */
+    public GeoModel geometrySubset(BitSet selection) {
+        String[][] noLocators = new String[35][];
+        Arrays.fill(noLocators, new String[0]);
+        var mesh = new GeoModel(bones.toArray(GeoBone[]::new), noLocators, new boolean[3], properties, translucentTexture);
+        var selected = new ArrayList<BakedBone>(bakedBones.size());
+        for (int i = 0; i < bakedBones.size(); i++) {
+            var bone = bakedBones.get(i);
+            if (selection.get(i) || bone.cubes.isEmpty()) {
+                selected.add(bone);
+            } else {
+                var transform = new BakedBone();
+                transform.name = bone.name;
+                transform.parentIdx = bone.parentIdx;
+                transform.pivotX = bone.pivotX;
+                transform.pivotY = bone.pivotY;
+                transform.pivotZ = bone.pivotZ;
+                transform.rotX = bone.rotX;
+                transform.rotY = bone.rotY;
+                transform.rotZ = bone.rotZ;
+                transform.partMask = bone.partMask;
+                selected.add(transform);
+            }
+        }
+        mesh.setBakedBones(selected);
+        return mesh;
     }
 
     public static class BakedBone {

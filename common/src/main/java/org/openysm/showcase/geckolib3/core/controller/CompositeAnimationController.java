@@ -98,6 +98,16 @@ public class CompositeAnimationController<T extends AnimatableEntity<?>> impleme
     }
 
     @Override
+    public @org.jetbrains.annotations.Nullable org.openysm.showcase.geckolib3.core.builder.Animation selectedClip() {
+        return activeController.selectedClip();
+    }
+
+    @Override
+    public boolean isPosePaused() {
+        return activeController.isPosePaused();
+    }
+
+    @Override
     public boolean isDeprecatedMode() {
         return this.activeController.isDeprecatedMode();
     }

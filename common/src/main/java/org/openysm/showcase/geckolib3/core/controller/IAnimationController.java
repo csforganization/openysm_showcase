@@ -1,6 +1,8 @@
 package org.openysm.showcase.geckolib3.core.controller;
 
+import org.jetbrains.annotations.Nullable;
 import org.openysm.showcase.geckolib3.core.AnimatableEntity;
+import org.openysm.showcase.geckolib3.core.builder.Animation;
 import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
 import org.openysm.showcase.geckolib3.core.molang.value.IValue;
 import org.openysm.showcase.geckolib3.core.snapshot.BoneTopLevelSnapshot;
@@ -15,6 +17,12 @@ public interface IAnimationController<T extends AnimatableEntity<?>> {
     String getName();
 
     String getCurrentAnimation();
+
+    /** The unambiguous clip selected by this controller, not its HUD label. */
+    default @Nullable Animation selectedClip() { return null; }
+
+    /** The selected clip remains valid, but supplies no transforms in this pose. */
+    default boolean isPosePaused() { return false; }
 
     void init(List<BoneTopLevelSnapshot> list, Object2ReferenceMap<String, List<IValue>> object2ReferenceMap);
 

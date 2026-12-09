@@ -151,6 +151,16 @@ public class PredicateBasedController<T extends AnimatableEntity<?>> implements 
         return "Coded -> " + this.transitionInterpolator.getCurrentAnimation().animationName;
     }
 
+    @Override
+    public @Nullable org.openysm.showcase.geckolib3.core.builder.Animation selectedClip() {
+        return transitionInterpolator.getCurrentAnimation();
+    }
+
+    @Override
+    public boolean isPosePaused() {
+        return needsReset;
+    }
+
     public void setAnimation(String animationName) {
         this.transitionInterpolator.setAnimation(animationName, null);
     }

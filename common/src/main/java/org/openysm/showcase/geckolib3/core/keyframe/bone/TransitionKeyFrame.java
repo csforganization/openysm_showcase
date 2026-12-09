@@ -13,6 +13,16 @@ public class TransitionKeyFrame extends BoneKeyFrame {
     }
 
     @Override
+    protected boolean hasConstantPoint() {
+        return beginPoint.sameConstant(postPoint);
+    }
+
+    @Override
+    public int zeroAxes() {
+        return beginPoint.zeroAxes() & postPoint.zeroAxes();
+    }
+
+    @Override
     public Vector3f evaluate(ExpressionEvaluator<?> evaluator, float percentCompleted, Vector3f target) {
         if (!isEnd(percentCompleted)) {
             return this.beginPoint.eval(evaluator, target);

@@ -1,7 +1,13 @@
 package org.openysm.showcase.mixin.client;
 
 import org.openysm.showcase.client.entity.EntityRenderCache;
-import org.openysm.showcase.client.renderer.FirstPersonBody;
+import org.openysm.showcase.OpenYsmShowcase;
+import org.openysm.showcase.capability.PlayerCapability;
+import org.openysm.showcase.config.GeneralConfig;
+import org.openysm.showcase.internal.compat.firstperson.FirstPersonCompat;
+import org.openysm.showcase.internal.compat.gun.swarfare.SWarfareCompat;
+import org.openysm.showcase.internal.compat.realcamera.RealCameraCompat;
+import org.openysm.showcase.publication.client.ShowcaseClient;
 import org.openysm.showcase.client.renderer.RendererManager;
 import org.openysm.showcase.publication.client.ShowcaseModels;
 import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
@@ -23,12 +29,12 @@ public class WorldRendererMixin {
                                           Operation<Void> original) {
         var client = Minecraft.getInstance();
         float partialTick = client.getDeltaTracker().getGameTimeDeltaPartialTick(true);
-        FirstPersonBody.beginFrame();
+        if (OpenYsmShowcase.isAvailable()) RendererManager.getHandRenderer().beginWorldFrame();
         ModelPreviewRenderer.setFirstPersonMode(true);
         try {
             EntityRenderCache.tick(partialTick);
             original.call(poses, state, collector);
-            openysm_showcase$submitOwnBody(client, state, poses, collector, partialTick);
+            openysm_showcase$submitOwnEffects(client, state, poses, collector, partialTick);
         } finally {
             EntityRenderCache.clear();
             ModelPreviewRenderer.setFirstPersonMode(false);
@@ -36,16 +42,22 @@ public class WorldRendererMixin {
     }
 
     @Unique
-    private static void openysm_showcase$submitOwnBody(Minecraft client, LevelRenderState state, PoseStack poses,
-                                                                SubmitNodeCollector collector, float partialTick) {
+    private static void openysm_showcase$submitOwnEffects(Minecraft client, LevelRenderState state, PoseStack poses,
+                                                         SubmitNodeCollector collector, float partialTick) {
         var player = client.player;
-        if (player == null || state.cameraRenderState.isPanoramicMode || !FirstPersonBody.canSubmit(player)) return;
-        // Another renderer may already submit the camera player in the world pass.
+        if (!OpenYsmShowcase.isAvailable() || player == null || client.getCameraEntity() != player
+                || !client.options.getCameraType().isFirstPerson() || state.cameraRenderState.isPanoramicMode
+                || player.isSpectator() || player.isInvisible() || player.isSleeping()
+                || ShowcaseClient.isLocalVanilla() || GeneralConfig.DISABLE_SELF_MODEL.get()
+                || FirstPersonCompat.isFirstPersonActive() || RealCameraCompat.isActive() || SWarfareCompat.isPlayerAiming(player)) return;
         for (var submitted : state.entityRenderStates) {
             if (submitted instanceof AvatarRenderState avatar && avatar.id == player.getId()) return;
         }
-        if (ShowcaseModels.prepareWorldAppearance(player)) {
-            RendererManager.getPlayerRenderer().submitFirstPersonBody(player, state.cameraRenderState, partialTick, poses, collector);
+        if (!ShowcaseModels.prepareWorldAppearance(player)) return;
+        var capability = PlayerCapability.get(player).orElse(null);
+        if (capability != null && capability.isModelActive() && capability.isModelReady()) {
+            RendererManager.getPlayerRenderer().submitFirstPersonAttackEffects(player, capability,
+                    state.cameraRenderState, partialTick, poses, collector);
         }
     }
 }

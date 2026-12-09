@@ -1,12 +1,10 @@
 package org.openysm.showcase.client.renderer.layer;
 
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
-import net.minecraft.world.InteractionHand;
 import org.openysm.showcase.internal.compat.slashblade.SlashBladeRenderer;
 import org.openysm.showcase.internal.compat.slashblade.SlashBladeCompat;
 import org.openysm.showcase.internal.compat.gun.swarfare.SWarfareCompat;
 import org.openysm.showcase.client.entity.CustomPlayerEntity;
-import org.openysm.showcase.client.renderer.FirstPersonBody;
 import org.openysm.showcase.client.renderer.RenderContext;
 import org.openysm.showcase.geckolib3.geo.GeoLayerRenderer;
 import org.openysm.showcase.geckolib3.geo.animated.AnimatedGeoModel;
@@ -38,13 +36,9 @@ public class CustomPlayerItemInHandLayer extends GeoLayerRenderer<CustomPlayerEn
         }
         ItemStack offhandItem = entity.getOffhandItem();
         ItemStack mainHandItem = entity.getMainHandItem();
-        boolean cameraBody = RenderContext.isFirstPersonBody(entity);
-        boolean main = !cameraBody || FirstPersonBody.usesWorldItem(animatedGeoModel, InteractionHand.MAIN_HAND, mainHandItem);
-        boolean off = !cameraBody || FirstPersonBody.usesWorldItem(animatedGeoModel, InteractionHand.OFF_HAND, offhandItem);
         if (!offhandItem.isEmpty() || !mainHandItem.isEmpty()) {
             poseStack.pushPose();
-            if (main && (!animatedGeoModel.rightHandBones().isEmpty()
-                    || cameraBody && !animatedGeoModel.leftHandChains().isEmpty())) {
+            if (!animatedGeoModel.rightHandBones().isEmpty()) {
                 if (SlashBladeCompat.isSlashBladeItem(mainHandItem)) {
                     SlashBladeRenderer.renderOnEntity(entity, animatedGeoModel, poseStack, bufferSource, packedLightIn, mainHandItem, partialTick);
                 } else {
@@ -53,8 +47,7 @@ public class CustomPlayerItemInHandLayer extends GeoLayerRenderer<CustomPlayerEn
                     TacCompat.handleItemSound(mainHandItem);
                 }
             }
-            if (off && (!animatedGeoModel.leftHandBones().isEmpty()
-                    || cameraBody && !animatedGeoModel.rightHandChain().isEmpty())) {
+            if (!animatedGeoModel.leftHandBones().isEmpty()) {
                 if (SlashBladeCompat.isSlashBladeItem(offhandItem)) {
                     SlashBladeRenderer.renderRightWaist(animatedGeoModel, poseStack, bufferSource, packedLightIn, offhandItem);
                 } else {
@@ -64,10 +57,8 @@ public class CustomPlayerItemInHandLayer extends GeoLayerRenderer<CustomPlayerEn
                 }
             }
             poseStack.popPose();
-            if (off) {
-                TacCompat.applyItemTransform(offhandItem, animatedGeoModel, entity, poseStack, packedLightIn, partialTick);
-                SWarfareCompat.applyGunTransform(offhandItem, animatedGeoModel, entity, poseStack, packedLightIn, partialTick);
-            }
+            TacCompat.applyItemTransform(offhandItem, animatedGeoModel, entity, poseStack, packedLightIn, partialTick);
+            SWarfareCompat.applyGunTransform(offhandItem, animatedGeoModel, entity, poseStack, packedLightIn, partialTick);
         }
     }
 

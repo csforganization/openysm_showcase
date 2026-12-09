@@ -1,6 +1,8 @@
 package org.openysm.showcase.geckolib3.core.processor;
 
 import org.openysm.showcase.audio.AudioPlayerManager;
+import org.openysm.showcase.capability.PlayerCapability;
+import net.minecraft.client.Minecraft;
 import org.openysm.showcase.geckolib3.core.manager.AnimationData;
 import org.openysm.showcase.geckolib3.core.controller.IAnimationController;
 import org.openysm.showcase.geckolib3.geo.animated.AnimatedGeoModel;
@@ -69,6 +71,8 @@ public class AnimationProcessor<TEntity extends Entity> {
     private ExpressionEvaluator<AnimationContext<?>> currentEvaluator;
     private float currentSeekTime;
     private boolean currentDeprecatedMode;
+    private FirstPersonVisibility firstPersonVisibility;
+    private FirstPersonVisibility visibilityCapture;
     private final EulerNlerpScratch rotScratch = new EulerNlerpScratch();
 
     public AnimationProcessor(AnimatableEntity<TEntity> animatable) {
@@ -91,6 +95,13 @@ public class AnimationProcessor<TEntity extends Entity> {
         AnimationData manager = this.animatable.getAnimationData();
         this.currentEvaluator = evaluator;
         this.currentSeekTime = seekTime;
+        PlayerCapability local = animatable instanceof PlayerCapability cap && cap.isLocalPlayerModel()
+                && Minecraft.getInstance().options.getCameraType().isFirstPerson() ? cap : null;
+        if (local != null) {
+            if (firstPersonVisibility == null) firstPersonVisibility = new FirstPersonVisibility(local.getCurrentModel().getGeoModel());
+            visibilityCapture = firstPersonVisibility;
+            visibilityCapture.begin();
+        }
         for (IAnimationController controller : manager.getAnimationControllers()) {
             if (this.needsInit) {
                 controller.init(this.bones, this.initExpressions);
@@ -99,8 +110,13 @@ public class AnimationProcessor<TEntity extends Entity> {
                 controller.process(event, evaluator, z2);
             }
             this.currentDeprecatedMode = controller.isDeprecatedMode();
+            if (local != null) {
+                var player = local.getEntity();
+                visibilityCapture.controller(controller, player.swingingArm, player.getUsedItemHand());
+            }
             controller.forEachTransform(this.transformConsumer);
         }
+        visibilityCapture = null;
         this.currentEvaluator = null;
         this.needsInit = false;
         Iterator<BoneTopLevelSnapshot> iterator = this.modelRendererList.iterator();
@@ -210,7 +226,13 @@ public class AnimationProcessor<TEntity extends Entity> {
             }
             snapshot.mostRecentResetScaleTick = seekTime;
             scale.applyLinearBlendTo(snapshot.scale);
+            if (visibilityCapture != null) visibilityCapture.scale(snapshot.boneId, scale);
         }
+    }
+
+    @Nullable
+    public FirstPersonVisibility firstPersonVisibility() {
+        return firstPersonVisibility;
     }
 
     @Nullable
@@ -226,6 +248,8 @@ public class AnimationProcessor<TEntity extends Entity> {
         this.animationStorage.initialize(null);
         this.initExpressions = Object2ReferenceMaps.emptyMap();
         this.pendingExpressions.clear();
+        this.firstPersonVisibility = null;
+        this.visibilityCapture = null;
         this.audioPlayerManager.stopAll();
     }
 

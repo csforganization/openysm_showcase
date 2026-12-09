@@ -29,6 +29,7 @@ public class PlayerModelBundle {
 
     private final Int2IntOpenHashMap dedicatedArmParts = new Int2IntOpenHashMap();
     private int animatedArmParts;
+    private FirstPersonParts firstPersonParts;
 
     private final Object2ReferenceMap<String, Animation> mainAnimations;
 
@@ -82,7 +83,13 @@ public class PlayerModelBundle {
         return this.mainModel;
     }
 
-    public void freeNativeCaches() {
+    public synchronized FirstPersonParts firstPersonParts() {
+        if (firstPersonParts == null) firstPersonParts = new FirstPersonParts(mainModel, mainAnimations);
+        return firstPersonParts;
+    }
+
+    public synchronized void freeNativeCaches() {
+        if (firstPersonParts != null) firstPersonParts.freeNativeCaches();
         mainModel.freeNativeCache();
         armModel.freeNativeCache();
     }

@@ -2,7 +2,6 @@ package org.openysm.showcase.fabric.mixin.client;
 
 import org.openysm.showcase.client.event.RenderFirstPlayerBackground;
 import org.openysm.showcase.client.event.ReplacePlayerHandRenderEvent;
-import org.openysm.showcase.client.renderer.FirstPersonBody;
 import org.openysm.showcase.client.renderer.RendererManager;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.world.InteractionHand;
@@ -72,9 +71,8 @@ public class HandBackgroundMixin {
     private boolean openysm_showcase$submitOverlayItem(ItemInHandRenderer renderer, LivingEntity entity, ItemStack stack,
                                                        ItemDisplayContext context, PoseStack poses,
                                                        SubmitNodeCollector collector, int light) {
-        if (!(entity instanceof AbstractClientPlayer player) || !context.firstPerson()) return true;
-        var arm = context == ItemDisplayContext.FIRST_PERSON_LEFT_HAND ? HumanoidArm.LEFT : HumanoidArm.RIGHT;
-        var hand = arm == player.getMainArm() ? InteractionHand.MAIN_HAND : InteractionHand.OFF_HAND;
-        return !FirstPersonBody.ownsItem(player, hand, stack);
+        if (!(entity instanceof LocalPlayer player) || !context.firstPerson()) return true;
+        var hands = RendererManager.getHandRenderer();
+        return hands == null || !hands.submitHeldItem(player, stack, context, poses, collector, light);
     }
 }

@@ -1,7 +1,6 @@
 package org.openysm.showcase.geckolib3.geo;
 
 import org.openysm.showcase.client.renderer.CustomEntityTranslucentRenderType;
-import org.openysm.showcase.client.renderer.RenderContext;
 import org.openysm.showcase.geckolib3.core.AnimatableEntity;
 import org.openysm.showcase.geckolib3.core.util.Color;
 import org.openysm.showcase.geckolib3.geo.animated.AnimatedGeoModel;
@@ -31,8 +30,7 @@ public interface IGeoRenderer<T extends AnimatableEntity<?>> {
     default void renderWithBoneAndRenderType(AnimatedGeoModel model, T animatable, float partialTick, RenderType renderType, Identifier texture, PoseStack poseStack, @Nullable SubmitNodeCollector bufferSource, int i, @Nullable VertexConsumer vertexConsumer, int i2, int i3, float f2, float f3, float f4, float f5) {
         animatable.resetAnimationState();
         NativeModelRenderer.submitMesh(bufferSource, poseStack, renderType, texture, model.getGeoModel(),
-                model.getMatrixData(), model.getAbsPivotData(), 0, i2, i3, f2, f3, f4, f5,
-                RenderContext.isFirstPersonBody(animatable.getEntity()));
+                model.getMatrixData(), model.getAbsPivotData(), 0, i2, i3, f2, f3, f4, f5);
         setCurrentModelRenderCycle(EModelRenderCycle.REPEATED);
     }
 

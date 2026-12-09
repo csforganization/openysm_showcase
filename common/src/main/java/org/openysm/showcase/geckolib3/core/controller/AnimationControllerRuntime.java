@@ -157,6 +157,15 @@ public class AnimationControllerRuntime<T extends AnimatableEntity<?>> implement
         return "(null)";
     }
 
+    @Override
+    public @Nullable org.openysm.showcase.geckolib3.core.builder.Animation selectedClip() {
+        if (currentEntry == null) return null;
+        if (currentEntry.getSubName() != null && childController != null) return childController.selectedClip();
+        if (activeSlotCount != 1) return null;
+        var slot = animationSlots.getFirst();
+        return slot.getCondition().isActive() ? slot.animationControllerInstance.getCurrentAnimation() : null;
+    }
+
     private void updateDisplayName(String stateName) {
         if (this.depth > 1) {
             this.displayName = String.format("[%s] %s", this.parentName, stateName);

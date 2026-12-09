@@ -13,12 +13,9 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.ItemUseAnimation;
-import org.apache.commons.lang3.StringUtils;
 
 import java.util.Locale;
-import java.util.Objects;
 import java.util.Optional;
-import java.util.stream.Stream;
 
 public class ConditionHold {
 
@@ -27,6 +24,8 @@ public class ConditionHold {
     private static final String EMPTY_OFFHAND = "hold_offhand:empty";
 
     private static final String EMPTY = "";
+
+    private final InteractionHand hand;
 
     private final int preSize;
 
@@ -40,11 +39,12 @@ public class ConditionHold {
 
     private final ReferenceArrayList<TagKey<Item>> tagTest = new ReferenceArrayList<>();
 
-    private final ReferenceOpenHashSet<ItemUseAnimation> extraTes = new ReferenceOpenHashSet<>();
+    private final ReferenceOpenHashSet<ItemUseAnimation> extraTests = new ReferenceOpenHashSet<>();
 
     private final ObjectOpenHashSet<String> innerTest = new ObjectOpenHashSet<>();
 
     public ConditionHold(InteractionHand hand) {
+        this.hand = hand;
         if (hand == InteractionHand.MAIN_HAND) {
             this.idPre = "hold_mainhand$";
             this.tagPre = "hold_mainhand#";
@@ -73,59 +73,49 @@ public class ConditionHold {
             return;
         }
         Optional<ItemUseAnimation> optional = EquipmentUtil.getItemUseAnimationByName(strSubstring);
-        Objects.requireNonNull(this.extraTes);
-        optional.ifPresent(extraTes::add);
+        optional.ifPresent(extraTests::add);
         this.innerTest.add(name);
     }
 
     public String doTest(LivingEntity entity, InteractionHand hand) {
-        if (entity.getItemInHand(hand).isEmpty()) {
-            return hand == InteractionHand.MAIN_HAND ? EMPTY_MAINHAND : EMPTY_OFFHAND;
-        }
-        String result = doIdTest(entity, hand);
-        if (result.isEmpty()) {
-            result = doTagTest(entity, hand);
-            if (result.isEmpty()) {
-                return doExtraTest(entity, hand);
-            }
-            return result;
-        }
-        return result;
+        return doTest(entity.getItemInHand(hand), hand);
     }
 
-    private String doIdTest(LivingEntity livingEntity, InteractionHand interactionHand) {
+    public String doTest(ItemStack stack) {
+        return doTest(stack, this.hand);
+    }
+
+    private String doTest(ItemStack stack, InteractionHand hand) {
+        if (stack.isEmpty()) {
+            return hand == InteractionHand.MAIN_HAND ? EMPTY_MAINHAND : EMPTY_OFFHAND;
+        }
+        String result = doIdTest(stack);
+        if (!result.isEmpty()) {
+            return result;
+        }
+        result = doTagTest(stack);
+        if (!result.isEmpty()) {
+            return result;
+        }
+        return InnerClassify.testExtra(this.extraPre, stack, this.innerTest, this.extraTests);
+    }
+
+    private String doIdTest(ItemStack stack) {
         if (this.idTest.isEmpty()) {
             return EMPTY;
         }
-        Identifier key = BuiltInRegistries.ITEM.getKey(livingEntity.getItemInHand(interactionHand).getItem());
+        Identifier key = BuiltInRegistries.ITEM.getKey(stack.getItem());
         if (key != null && this.idTest.contains(key)) {
             return this.idPre + key;
         }
         return EMPTY;
     }
 
-    private String doTagTest(LivingEntity livingEntity, InteractionHand interactionHand) {
+    private String doTagTest(ItemStack stack) {
         if (this.tagTest.isEmpty()) {
             return EMPTY;
         }
-        ItemStack itemInHand = livingEntity.getItemInHand(interactionHand);
-        Stream<TagKey<Item>> stream = this.tagTest.stream();
-        Objects.requireNonNull(itemInHand);
-        return stream.filter(itemInHand::is).findFirst().map(tagKey -> this.tagPre + tagKey.location()).orElse("");
-    }
-
-    private String doExtraTest(LivingEntity entity, InteractionHand hand) {
-        if (this.extraTes.isEmpty() && this.innerTest.isEmpty()) {
-            return EMPTY;
-        }
-        String innerName = InnerClassify.doClassifyTest(this.extraPre, entity, hand);
-        if (StringUtils.isNotBlank(innerName) && this.innerTest.contains(innerName)) {
-            return innerName;
-        }
-        ItemUseAnimation anim = entity.getItemInHand(hand).getUseAnimation();
-        if (this.extraTes.contains(anim)) {
-            return this.extraPre + anim.name().toLowerCase(Locale.US);
-        }
-        return EMPTY;
+        return this.tagTest.stream().filter(stack::is).findFirst()
+                .map(tagKey -> this.tagPre + tagKey.location()).orElse(EMPTY);
     }
 }

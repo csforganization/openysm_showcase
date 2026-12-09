@@ -2,10 +2,7 @@ package org.openysm.showcase.geckolib3.geo;
 
 import org.openysm.showcase.capability.VehicleCapability;
 import org.openysm.showcase.client.entity.LivingAnimatable;
-import org.openysm.showcase.client.renderer.FirstPersonBody;
 import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
-import org.openysm.showcase.client.renderer.RenderContext;
-import net.minecraft.client.player.LocalPlayer;
 import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
 import org.openysm.showcase.geckolib3.core.util.Color;
 import org.openysm.showcase.geckolib3.extended.LivingEntityRendererAccessor;
@@ -153,9 +150,6 @@ public abstract class GeoReplacedEntityRenderer<TEntity extends Player, T extend
             }
             if (renderType != null) {
                 renderWithBoneAndRenderType(animatedGeoModel, t, partialTick, renderType, identifier == null ? t.getTextureLocation() : identifier, poseStack, multiBufferSource, textureIndex, null, packedLight, packOverlayCoords(entity, getHurtOverlayProgress(entity, partialTick)), color.getRed() / 255.0f, color.getGreen() / 255.0f, color.getBlue() / 255.0f, color.getAlpha() / 255.0f);
-                if (entity instanceof LocalPlayer player && RenderContext.isFirstPersonBody(player)) {
-                    FirstPersonBody.didSubmit(player, animatedGeoModel);
-                }
             }
             if (!useExtraPlayer && !entity.isSpectator()) {
                 render(t, state, partialTick, poseStack, multiBufferSource, packedLight, event, modelData);

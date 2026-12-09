@@ -1,6 +1,8 @@
 package org.openysm.showcase.client.renderer;
 
 import org.openysm.showcase.capability.PlayerCapability;
+import org.openysm.showcase.geckolib3.geo.NativeModelRenderer;
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import org.openysm.showcase.client.entity.PlayerPreviewEntity;
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
 import net.minecraft.network.chat.Component;
@@ -57,18 +59,39 @@ public class CustomPlayerRenderer extends GeoReplacedEntityRenderer<Player, Cust
         renderEntityWithTexture(capability, renderState, renderEvent.getTextureLocation(), entityYaw, partialTick, poseStack, bufferSource, packedLight);
     }
 
-    public void submitFirstPersonBody(LocalPlayer player, CameraRenderState camera, float partialTick,
-                                      PoseStack poses, SubmitNodeCollector collector) {
+    public void submitFirstPersonAttackEffects(LocalPlayer player, PlayerCapability capability, CameraRenderState camera,
+                                              float partialTick, PoseStack poses, SubmitNodeCollector collector) {
+        var renderEvent = new SpecialPlayerRenderEvent(player, capability, capability.getModelId());
+        if (SpecialPlayerRenderEvent.post(renderEvent).isFalse()) return;
+        var event = capability.processAnimation(partialTick);
+        var model = capability.getCurrentModel();
+        if (event == null || model == null) return;
+        capability.resetAnimationState();
+        NativeModelRenderer.resolveLocators(model);
+        var visibility = capability.getEvaluationContext().firstPersonVisibility();
+        var bundle = capability.getModelAssembly().getAnimationBundle();
+        if (visibility == null || bundle.getMainModel() != model.getGeoModel()) return;
+        Identifier texture = renderEvent.getTextureLocation();
+        int textureIndex = texture == null ? capability.getTextureIndex() : 0;
+        if (texture == null) texture = capability.getTextureLocation();
+        var material = getRenderType(texture, true, false, model.getGeoModel().isTranslucentTexture(textureIndex));
+        if (material == null) return;
+        var hands = RendererManager.getHandRenderer();
+        var effects = hands.prepareItemsAndEffects(player, capability, model, visibility, texture, material);
+        if (effects == null) return;
+
         var vanilla = Minecraft.getInstance().getEntityRenderDispatcher().getPlayerRenderer(player);
         var state = vanilla.createRenderState(player, partialTick);
         var offset = vanilla.getRenderOffset(state);
         poses.pushPose();
-        RenderContext.enterFirstPerson(collector, camera, player);
         try {
             poses.translate(state.x - camera.pos.x + offset.x, state.y - camera.pos.y + offset.y, state.z - camera.pos.z + offset.z);
-            render(player, state, player.getYRot(), partialTick, poses, collector, state.lightCoords);
+            applyEntityPose(player, state, poses, event.getModelData(), partialTick);
+            float width = capability.getHeightScale();
+            poses.scale(width, capability.getWidthScale(), width);
+            NativeModelRenderer.submitMesh(collector, poses, material, texture, effects, model.getMatrixData(),
+                    null, 0, state.lightCoords, OverlayTexture.NO_OVERLAY, 1, 1, 1, 1);
         } finally {
-            RenderContext.exit();
             poses.popPose();
         }
     }

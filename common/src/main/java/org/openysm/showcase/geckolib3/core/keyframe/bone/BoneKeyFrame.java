@@ -23,6 +23,16 @@ public abstract class BoneKeyFrame {
 
     public abstract Vector3f evaluate(ExpressionEvaluator<?> evaluator, float percentCompleted, Vector3f target);
 
+    /** Axes that stay zero for the entire authored segment. */
+    public abstract int zeroAxes();
+
+    protected abstract boolean hasConstantPoint();
+
+    /** Returns a fixed segment value without running any MoLang. */
+    public final @org.jetbrains.annotations.Nullable Vector3f constantPoint() {
+        return hasConstantPoint() ? beginPoint.eval(null) : null;
+    }
+
     public float getStartTick() {
         return this.startTick;
     }
