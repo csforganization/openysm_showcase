@@ -182,14 +182,13 @@ public final class ShowcaseModels {
 
     private static @Nullable ModelAssembly directoryAssembly(String model) {
         if (!ClientModelCatalog.isDirectoryKey(model)) return null;
-        ClientModelManager.requestDirectoryModel(model);
-        return ClientModelManager.getModelContext(model).orElse(null);
+        return ClientModelManager.getAppearanceModelContext(model).orElse(null);
     }
 
     private static boolean bind(PlayerCapability cap, LookProtocol.Appearance look, ModelAssembly assembly,
                                 String model, boolean transientBody) {
         var previous = APPLIED.get(cap);
-        boolean modelChanged = cap.getModelAssembly() != assembly || !cap.isModelReady()
+        boolean modelChanged = cap.getModelAssembly() != assembly || !cap.isModelReady() || !cap.isModelInitialized()
                 || !model.equals(cap.getModelId()) || cap.hasTransientModel() != transientBody;
         if (modelChanged || look != previous) cap.awaitAsyncResult();
         if (modelChanged) {

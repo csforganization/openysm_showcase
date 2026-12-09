@@ -85,6 +85,7 @@ public final class ServerModelManager {
      */
     public static final Path BUILT = FOLDER.resolve("built");
     public static final Path CUSTOM = FOLDER.resolve("custom");
+    public static final Path SERVER_MODELS = FOLDER.resolve("server-models");
     public static final Path AUTH = FOLDER.resolve("auth");
     public static final Path EXPORT = FOLDER.resolve("export");
 
@@ -230,6 +231,7 @@ public final class ServerModelManager {
         createFolder(FOLDER);
         createFolder(BUILT);
         createFolder(CUSTOM);
+        createFolder(SERVER_MODELS);
         createFolder(AUTH);
         createFolder(EXPORT);
 
@@ -518,8 +520,7 @@ public final class ServerModelManager {
             packs.clear();
             pool.submit(() -> {
                 scanBundledModels(scan, false);
-                scanSource(BUILT, scan, false);
-                scanSource(CUSTOM, scan, false);
+                scanSource(SERVER_MODELS, scan, false);
                 scanSource(AUTH, scan, true);
             }).get();
 
@@ -1624,8 +1625,7 @@ public final class ServerModelManager {
 
     private static String computeModelSourceState() throws IOException {
         MessageDigest digest = newSha256();
-        addSourceTreeState(BUILT, "built", digest);
-        addSourceTreeState(CUSTOM, "custom", digest);
+        addSourceTreeState(SERVER_MODELS, "server-models", digest);
         addSourceTreeState(AUTH, "auth", digest);
         return HexFormat.of().formatHex(digest.digest());
     }

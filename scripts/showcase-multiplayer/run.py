@@ -28,7 +28,7 @@ GAMETEST = "4.0.23+4a7fa0819e"
 MINIMUM_FABRIC = ("0.19.3", "0.154.0+26.2", "4.0.21+4a7fa0819e")
 ROLES = ("Publisher", "ViewerA", "ViewerB")
 STRESS_PUBLISHERS = ("Publisher", "LoadA", "LoadB", "LoadC")
-DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.32+mc26.2.jar"
+DEFAULT_MOD = ROOT / "build/libs/openysm-showcase-fabric-1.2.0-dev.33+mc26.2.jar"
 
 
 def artifact(cache, coordinate, filename=None):
@@ -520,10 +520,10 @@ def run(args, work):
         if args.action_source:
             source = args.action_source.resolve(strict=True)
             action_id += source.suffix
-            for instance in (client_dirs["Publisher"], serv_dir):
-                custom = instance / "config/openysm_showcase/custom"
-                custom.mkdir(parents=True)
-                shutil.copyfile(source, custom / action_id)
+            for instance, source_dir in ((client_dirs["Publisher"], "custom"), (serv_dir, "server-models")):
+                model_dir = instance / "config/openysm_showcase" / source_dir
+                model_dir.mkdir(parents=True)
+                shutil.copyfile(source, model_dir / action_id)
         elif args.maid_mod and args.maid_model:
             source = args.maid_model.resolve(strict=True)
             if not source.is_file(): raise RuntimeError("Expected a regular .ysm model file")
@@ -553,7 +553,10 @@ def run(args, work):
             make_model(client_dirs["Publisher"], with_action=True, size=1152, alternate_texture=True)
             make_model(client_dirs["Publisher"], name="replacement-fixture", size=32, seed=1208)
             make_model(client_dirs["ViewerA"], name="private-fixture", size=32, alternate_texture=True)
-            make_model(serv_dir, name="directory-fixture", size=32, alternate_texture=True)
+            make_model(serv_dir, name="directory-fixture", size=32, alternate_texture=True, source_dir="server-models")
+            make_model(serv_dir, name="server-private-fixture", size=32)
+            make_model(serv_dir, name="server-built-fixture", size=32, source_dir="built")
+            make_model(serv_dir, name="server-auth-fixture", size=32, source_dir="auth")
         elif args.local_model:
             source = args.local_model.resolve(strict=True)
             custom = client_dirs["Publisher"] / "config/openysm_showcase/custom"
@@ -582,16 +585,16 @@ def run(args, work):
         if restart_policy or args.default_mode:
             make_model(client_dirs["ViewerA"])
         if args.default_mode:
-            make_model(serv_dir, name="directory-fixture", size=32)
+            make_model(serv_dir, name="directory-fixture", size=32, source_dir="server-models")
         if args.player_cache:
             for role in ("Publisher", "ViewerB"):
                 make_model(client_dirs[role], name="showcase-shared", seed=1208)
         if args.actions:
             make_model(client_dirs["ViewerA"], name="settings-fixture", size=32, alternate_texture=True)
         if args.actions and not args.action_source:
-            make_model(serv_dir)
+            make_model(serv_dir, source_dir="server-models")
         if args.old_peer:
-            make_model(serv_dir, name="showcase-directory")
+            make_model(serv_dir, name="showcase-directory", source_dir="server-models")
             make_model(serv_dir, name="old-data-model", storage="yes_steve_model")
             make_model(client_dirs["ViewerB"], name="old-data-model", storage="yes_steve_model")
 

@@ -23,6 +23,7 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.LevelData;
 import org.openysm.showcase.config.ServerConfig;
+import org.openysm.showcase.model.ServerModelManager;
 
 /** The official headless GameTest server does not bind by default. Bind it only in this fixture. */
 public final class ShowcaseGameTest {
@@ -358,6 +359,19 @@ public final class ShowcaseGameTest {
                 var catalog = org.openysm.showcase.model.ServerModelManager.getServerModelInfo();
                 if (!catalog.containsKey("showcase-directory") || catalog.containsKey("old-data-model")) {
                     throw new IllegalStateException("Standalone server indexed the wrong data directory: " + catalog.keySet());
+                }
+            }
+            case "catalog-reload" -> command(server, "openysm_showcase model reload");
+            case "catalog-scope" -> {
+                var catalog = ServerModelManager.getServerModelInfo();
+                var auth = ServerModelManager.getAuthModels();
+                if (!catalog.containsKey("directory-fixture") || !catalog.containsKey("server-auth-fixture")
+                        || !catalog.containsKey("//openysm-builtin/misc/1_alex")
+                        || !auth.contains("server-auth-fixture") || auth.contains("directory-fixture")
+                        || catalog.containsKey("server-private-fixture") || catalog.containsKey("server-built-fixture")
+                        || catalog.containsKey("server-reload-fixture") != input[1].equals("added")) {
+                    throw new IllegalStateException("Unexpected server catalog during " + input[1] + ": "
+                            + catalog.keySet() + " (auth: " + auth + ")");
                 }
             }
             case "directory" -> command(server, "openysm_showcase model set Publisher showcase-directory surface true");

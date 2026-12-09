@@ -427,6 +427,7 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("ownTexture=").append(self != null && self.isModelReady() ? self.getCurrentTextureName() : "").append('\n')
                 .append("bundledBoyReady=").append(ClientModelManager.peekLoadedModel(
                         ClientModelCatalog.builtinKey("misc/3_default_boy")) != null).append('\n')
+                .append("liveCatalogFixture=").append(ClientModelManager.isServerDirectoryModel("server-reload-fixture")).append('\n')
                 .append("directoryFixtureReady=").append(ClientModelManager.isServerDirectoryModel("directory-fixture")
                         && !ClientModelManager.isDirectoryModelDeferred("directory-fixture")).append('\n')
                 .append("ownCardReady=").append(screen instanceof PlayerModelScreen

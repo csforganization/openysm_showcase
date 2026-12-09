@@ -19,9 +19,9 @@ LOW_UPLOAD_BYTES = 1 << 17
 
 
 def make_model(instance, name="showcase-fixture", with_action=False, storage="openysm_showcase", sound=None,
-               size=256, seed=1206, alternate_texture=False):
+               size=256, seed=1206, alternate_texture=False, source_dir="custom"):
     """Generate a legacy folder model with a small multi-window runtime texture."""
-    model = instance / "config" / storage / "custom" / name
+    model = instance / "config" / storage / source_dir / name
     model.mkdir(parents=True)
     geometry = {
         "format_version": "1.12.0",
@@ -161,6 +161,23 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
         return tuple(int(owner[key]) for key in ("packCalls", "offers", "up"))
 
     wait("Showcase policy on all peers", lambda: all(get(role, "ready") == "1" for role in (PUBLISHER, *VIEWERS)))
+    server("catalog-scope startup")
+    fixture_server = work / "server"
+    make_model(fixture_server, name="server-reload-fixture", size=32, source_dir="server-models")
+    server("catalog-reload add")
+    server("catalog-scope added")
+    wait("online clients receive the newly added model", lambda: all(
+        get(role, "liveCatalogFixture") == "true" for role in (PUBLISHER, *VIEWERS)))
+    added = fixture_server / "config/openysm_showcase/server-models/server-reload-fixture"
+    removed = work / "removed-server-reload-fixture"
+    require(added.resolve(strict=True) == added and added.is_relative_to(work) and not removed.exists(),
+            "Server reload fixture removal target is not isolated")
+    added.rename(removed)
+    server("catalog-reload remove")
+    server("catalog-scope removed")
+    wait("online clients drop the removed model", lambda: all(
+        get(role, "liveCatalogFixture") == "false" for role in (PUBLISHER, *VIEWERS)))
+    note("The existing reload command added and removed a server-models entry on all connected clients without a restart. The server kept bundled and authorized entries and excluded its custom and built fixtures.")
     server("stage")
     if args.bundled_models:
         server("experience-near bundled")
@@ -168,6 +185,16 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
         client(PUBLISHER, "motion-camera bundled")
         peers = (PUBLISHER, *VIEWERS)
         measured = []
+        try:
+            wait("Public default is submitted on every client before anyone selects a model", lambda: all(
+                get(role, "publisherKind") == "DEFAULT" and get(role, "worldDrawCurrent") == "true"
+                and get(role, "worldDrawModel") == get(role, "defaultModel") for role in peers))
+        except Exception:
+            keys = ("publisherKind", "publisherModel", "defaultModel", "worldDrawCurrent", "worldDrawModel",
+                    "publisherBoundModel", "publisherModelReady", "inLevel")
+            note(str({role: {key: get(role, key) for key in keys} for role in peers}))
+            raise
+        note("Switching to Public without selecting a model submitted the server default on the owner and both observers.")
         for path, expected_texture, width in (
                 ("1_alex", "minecraft:textures/entity/player/slim/alex.png", 3),
                 ("2_steve", "minecraft:textures/entity/player/wide/steve.png", 4)):

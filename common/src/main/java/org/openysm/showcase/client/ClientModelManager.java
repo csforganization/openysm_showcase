@@ -982,8 +982,19 @@ public class ClientModelManager {
 
     /** Called on the client thread from an explicit preview, selection or main world render. */
     public static boolean requestDirectoryModel(String id) {
+        if (id == null || "default".equals(id) || BundledModels.reserved(id)) return false;
         var catalog = directoryCatalog;
-        return id != null && catalog != null && catalog.request(id);
+        return catalog != null && catalog.request(id);
+    }
+
+    /** The packaged default is queued at client startup, independently of the server catalog. */
+    public static Optional<ModelAssembly> getAppearanceModelContext(String id) {
+        if ("default".equals(id) && !modelAssemblyMap.containsKey(id)) {
+            runPendingModelCallback();
+            flushPendingModels();
+        }
+        requestDirectoryModel(id);
+        return getModelContext(id);
     }
 
     public static void receiveDirectoryPart(Connection connection, S2CCatalogPart part) {

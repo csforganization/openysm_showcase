@@ -21,7 +21,9 @@ public final class OpenYsmGameTest {
         helper.succeedWhen(() -> {
             if (NativeLibLoader.isLoaded()) helper.fail("A dedicated server loaded the rendering library");
             if (ServerModelManager.getCurrentServer() != helper.getLevel().getServer()) helper.fail("Server lifecycle not attached");
-            if (!ServerModelManager.getServerModelInfo().containsKey("default")) helper.fail("Default model not in server catalog");
+            if (!ServerModelManager.getServerModelInfo().containsKey(org.openysm.showcase.model.BundledModels.key("misc/1_alex"))) {
+                helper.fail("Packaged Alex model not in server catalog");
+            }
             if (ModelInfoCapability.get(helper.makeMockServerPlayerInLevel()).isEmpty()) helper.fail("Player has no model component");
         });
     }

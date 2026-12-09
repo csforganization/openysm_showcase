@@ -5,15 +5,15 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 ## 安装与试用
 
 1. 在 Minecraft 26.2 实例中安装 Fabric Loader 0.19.3 或更新的兼容版本，以及 Fabric API 0.154.0+26.2 或更新的 26.2 版本。客户端和专服安装同一版 Showcase。随包已提供 Architectury API、Forge Config API Port 和所需的 Cardinal Components 模块。
-2. 把 `openysm-showcase-fabric-1.2.0-dev.32+mc26.2.jar` 放进实例的 `mods`。更新时用新版替换原 JAR，保留原实例的 `config/`。旧 OpenYSM 或 Yes Steve Model 可保留在另一实例。若同一实例装了两个模组，Fabric 会在启动时报告冲突。
-3. 将 `.ysm`、`.mxc`、模型目录、ZIP 或 7z 复制到本实例的 `config/openysm_showcase/custom/`。归档可直接包含模型文件，也可用子目录包裹或组织多个模型。按 **Y → 刷新模型** 可以重新扫描本机文件和更新列表。专服的目录由服主使用 `/openysm_showcase model reload` 更新。
+2. 把 `openysm-showcase-fabric-1.2.0-dev.33+mc26.2.jar` 放进实例的 `mods`。更新时用新版替换原 JAR，保留原实例的 `config/`。旧 OpenYSM 或 Yes Steve Model 可保留在另一实例。若同一实例装了两个模组，Fabric 会在启动时报告冲突。
+3. 将 `.ysm`、`.mxc`、模型目录、ZIP 或 7z 复制到本实例的 `config/openysm_showcase/custom/`。归档可直接包含模型文件，也可用子目录包裹或组织多个模型。按 **Y → 刷新模型** 可以重新扫描本机文件和更新列表。服主在主机的 `config/openysm_showcase/server-models/` 增删公开目录模型后，运行 `/openysm_showcase model reload` 即可更新在线玩家的列表，无需重启。
 4. 游戏里按 **Y → 外观模式** 选择原版、本地或公开。Android 也可从暂停菜单打开选模。没有保存偏好时，进服应用服务器设置的默认模式。默认为本地，可恢复本机的模型和贴图。进入公开模式先显示服务器默认模型，选择本机模型时才会准备发布。重连同一服务器时恢复该账号上次选择的模式、模型和贴图，无需重新打包或上传。同一连接内死亡重生和跨维度也保留外观。按 **Y → 设置 → HUD** 或默认快捷键 **P**，可拖动、缩放、隐藏和保存 HUD 人偶。
 
 设置页的「应用」和「保存」会写入实例的 `config/openysm_showcase-client.toml`，首次提示的确认也写入同一文件。 「锁定轮盘」「打开动画调试」和「打开额外玩家渲染配置」在新实例中默认未绑定。Minecraft 保存的已有键位可继续使用。
 
 选模列表按模型原有路径展示。本机根目录的模型直接显示在首页，作者自建的文件夹保留。同名本机和服端模型各有一张卡片，可在提示中看来源。原有本机选择和收藏可以继续读取。 模组随包的四款杂项模型各显示一次。公开使用时仅同步模型标识和贴图，不上传或下载这些模型的正文。 艾力克斯和史蒂夫分别使用所选模型的细手臂和宽手臂。玩家有布局匹配的自定义皮肤时使用该皮肤，否则使用对应的原版贴图。普通玩家可直接选择服务端目录里的公开模型；这一操作不受玩家上传开关影响，仍遵守服主的换模及单独授权规则。
 
-如果外观模式提示找不到匹配的频道，请核对服务端和客户端实际加载的 OpenYSM Showcase 版本。频道已匹配但尚未收到回复时，客户端会继续低频重试。服务器要求登录时，正常完成登录后可以留在当前连接等待。dev.32 使用 `appearance_v15` 和 LOOK v5。公开模式需要服务端和客户端协商到同一协议。如果日志提示 Zstandard 加载故障，查看第一条 Showcase 异常的 `Caused by`，可区分缺失本地库和接口版本冲突。
+如果外观模式提示找不到匹配的频道，请核对服务端和客户端实际加载的 OpenYSM Showcase 版本。频道已匹配但尚未收到回复时，客户端会继续低频重试。服务器要求登录时，正常完成登录后可以留在当前连接等待。dev.33 使用 `appearance_v15` 和 LOOK v5。公开模式需要服务端和客户端协商到同一协议。如果日志提示 Zstandard 加载故障，查看第一条 Showcase 异常的 `Caused by`，可区分缺失本地库和接口版本冲突。
 
 ## 车万女仆
 
@@ -37,7 +37,7 @@ OP 从 **Y → 服务器管理** 查看这个世界已保存公开模型的玩�
 
 ## 模型、配置和缓存目录
 
-`config/openysm_showcase/` 下，`custom/`、`built/`、`auth/` 和 `export/` 保留原有导入与导出位置，`preferences/` 保存本地选择、按服务器区分的外观偏好和私人动作状态，`keys/` 单独保存加密密钥。启动时识别旧偏好与密钥位置并迁移，发现目标已有不同内容时保留两份。TOML 管理位置不变。服务器公开外观及动作状态按世界保存在 `<world>/openysm_showcase/saved-looks/`。
+`config/openysm_showcase/` 下，`custom/` 和 `built/` 供本机选模，主机从 `server-models/` 读取服主提供的公开目录模型。模组随包提供内置模型，`auth/` 继续保存单独授权的模型，`export/` 存放导出的模型。已有文件保留原位，服主可以手动将要公开的模型复制到 `server-models/`。`preferences/` 保存本地选择、按服务器区分的外观偏好和私人动作状态，`keys/` 单独保存加密密钥。启动时识别旧偏好与密钥位置并迁移，发现目标已有不同内容时保留两份。TOML 管理位置不变。服务器公开外观及动作状态按世界保存在 `<world>/openysm_showcase/saved-looks/`。
 
 `cache/local-picker` 是本机选模派生缓存。`cache/server` 只有在启动单人世界、局域网主机或专服时才生成，只联机的客户端不会再多扫一份。`cache/client` 保存实际下载的服务端目录模型，`cache/showcase-client` 保存接收到的公开模型包。升级不会清空旧缓存。需要腾出空间时可以在完全退出游戏和本实例服务器后清理派生缓存，它们会按需重建；不要删除模型来源、偏好或世界数据。
 
