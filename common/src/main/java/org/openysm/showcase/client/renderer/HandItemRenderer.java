@@ -44,19 +44,21 @@ public class HandItemRenderer {
     }
 
     private static @Nullable String itemBinding(LocalPlayer player, PlayerCapability cap, FirstPersonParts parts,
-                                                FirstPersonVisibility visibility, InteractionHand hand, boolean gripHidden) {
+                                                FirstPersonVisibility visibility, InteractionHand hand, boolean gripHidden,
+                                                boolean otherGripHidden) {
         if (GeneralConfig.DISABLE_SELF_HANDS.get()) return null;
         var stack = player.getItemInHand(hand);
         boolean main = hand == InteractionHand.MAIN_HAND;
         if (stack.isEmpty() || stack.has(DataComponents.MAP_ID)) return null;
 
         var config = cap.getModelConfig();
+        String hold = (main ? config.getHoldMainhand() : config.getHoldOffhand()).doTest(stack);
+        boolean holding = hold.equals(visibility.activeHold(hand));
         if (gripHidden && player.isUsingItem() && player.getUsedItemHand() == hand) {
             String use = (main ? config.getUseMainhand() : config.getUseOffhand()).doTest(stack);
-            if (use.equals(visibility.activeUse(hand)) && parts.hasBinding(use)) return use;
+            if (use.equals(visibility.activeUse(hand)) && parts.hasUseBinding(use, holding ? hold : null, otherGripHidden)) return use;
         }
-        String hold = (main ? config.getHoldMainhand() : config.getHoldOffhand()).doTest(stack);
-        if (hold.equals(visibility.activeHold(hand)) && parts.hasBinding(hold)) return hold;
+        if (holding && parts.hasBinding(hold)) return hold;
         if (player.swinging && player.swingingArm == hand) {
             String swing = (main ? config.getSwingMainhand() : config.getSwingOffhand()).doTest(stack);
             if (swing.equals(visibility.activeSwing(hand)) && parts.hasBinding(swing)) return swing;
@@ -72,21 +74,33 @@ public class HandItemRenderer {
         boolean offHidden = !offGrip.isEmpty() && RenderUtils.isLocatorHidden(offGrip);
         var parts = capability.getModelAssembly().getAnimationBundle().firstPersonParts();
         var selection = parts.select(model.getMatrixData(), visibility,
-                itemBinding(player, capability, parts, visibility, InteractionHand.MAIN_HAND, mainHidden),
-                itemBinding(player, capability, parts, visibility, InteractionHand.OFF_HAND, offHidden), mainHidden, offHidden);
+                itemBinding(player, capability, parts, visibility, InteractionHand.MAIN_HAND, mainHidden, offHidden),
+                itemBinding(player, capability, parts, visibility, InteractionHand.OFF_HAND, offHidden, mainHidden), mainHidden, offHidden);
         float[] pose = selection.mainItem() != null || selection.offItem() != null ? selection.itemPose().clone() : null;
-        var main = selection.mainBound() ? heldItem(player.getMainHandItem(), selection.mainItem(), pose, mainGrip, selection.mainPaused()) : null;
-        var off = selection.offBound() ? heldItem(player.getOffhandItem(), selection.offItem(), pose, offGrip, selection.offPaused()) : null;
+        var main = selection.mainBound() ? heldItem(player.getMainHandItem(), selection.mainItem(), pose, mainGrip, selection.mainPaused(), parts) : null;
+        var off = selection.offBound() ? heldItem(player.getOffhandItem(), selection.offItem(), pose, offGrip, selection.offPaused(), parts) : null;
         if (main != null || off != null) heldItems = new HeldItems(player, texture, material, main, off);
         return selection.effects();
     }
 
     private static @Nullable HeldItem heldItem(ItemStack stack, @Nullable GeoModel mesh, float[] pose,
-                                               List<IBone> grip, boolean pausedHold) {
+                                               List<IBone> grip, boolean pausedHold, FirstPersonParts parts) {
         if (stack.isEmpty() || grip.isEmpty()) return null;
         if (mesh != null && pose == null) return null;
         var gripPose = new PoseStack();
-        for (int i = 0; i < grip.size() - 1; i++) RenderUtils.prepMatrixForBone(gripPose, grip.get(i));
+        for (int i = 0; i < grip.size() - 1; i++) {
+            var bone = grip.get(i);
+            if (parts.isNonDrawingBone(bone.getBoneId()) && bone.getScaleX() == 0f
+                    && bone.getScaleY() == 0f && bone.getScaleZ() == 0f) {
+                // A collapsed locator-only parent hides the stack but does not collapse any
+                // rendered descendant. Preserve its pivot/rotation without the hide scale.
+                RenderUtils.translateMatrixToBone(gripPose, bone);
+                RenderUtils.translateAndRotateMatrixForBone(gripPose, bone);
+                RenderUtils.translateAwayFromPivotPoint(gripPose, bone);
+            } else {
+                RenderUtils.prepMatrixForBone(gripPose, bone);
+            }
+        }
         var locator = grip.getLast();
         RenderUtils.translateMatrixToBone(gripPose, locator);
         RenderUtils.translateAndRotateMatrixForBone(gripPose, locator);

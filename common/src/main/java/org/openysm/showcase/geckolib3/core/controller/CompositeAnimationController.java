@@ -1,6 +1,7 @@
 package org.openysm.showcase.geckolib3.core.controller;
 
 import org.openysm.showcase.client.animation.IAnimationPredicate;
+import org.openysm.showcase.geckolib3.core.builder.Animation;
 import org.openysm.showcase.geckolib3.core.builder.AnimationController;
 import org.openysm.showcase.geckolib3.core.AnimatableEntity;
 import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
@@ -100,6 +101,11 @@ public class CompositeAnimationController<T extends AnimatableEntity<?>> impleme
     @Override
     public @org.jetbrains.annotations.Nullable org.openysm.showcase.geckolib3.core.builder.Animation selectedClip() {
         return activeController.selectedClip();
+    }
+
+    @Override
+    public void forEachSelectedClip(Consumer<Animation> consumer) {
+        activeController.forEachSelectedClip(consumer);
     }
 
     @Override

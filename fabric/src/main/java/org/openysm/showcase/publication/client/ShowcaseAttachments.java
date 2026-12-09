@@ -7,20 +7,25 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.TamableAnimal;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Projectile;
+import org.openysm.showcase.capability.PlayerCapability;
 import org.openysm.showcase.capability.ProjectileCapability;
 import org.openysm.showcase.capability.fabric.client.ProjectileCapabilityClientStore;
 import org.openysm.showcase.capability.fabric.client.VehicleCapabilityClientStore;
 import org.openysm.showcase.client.ClientModelManager;
+import org.openysm.showcase.client.animation.molang.struct.RoamingStruct;
 import org.openysm.showcase.client.entity.AttachedGeoEntity;
 import org.openysm.showcase.client.event.ClientTickEvent;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
 import org.openysm.showcase.config.GeneralConfig;
+import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.MaidIntegration;
 import org.openysm.showcase.publication.LookProtocol.Appearance;
 import org.openysm.showcase.publication.LookProtocol.Kind;
+import org.openysm.showcase.publication.LookProtocol.Mode;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -29,6 +34,7 @@ import java.util.Set;
 @Environment(EnvType.CLIENT)
 public final class ShowcaseAttachments {
     private static final int IDLE_TICKS = 100;
+    private static final long LOCAL_MODEL_REVISION = -1;
     private static final Set<AttachedGeoEntity<?>> BOUND = Collections.newSetFromMap(new IdentityHashMap<>());
 
     private ShowcaseAttachments() {}
@@ -86,6 +92,12 @@ public final class ShowcaseAttachments {
                 || (owner.isInvisibleTo(client.player) && !client.shouldEntityAppearGlowing(owner))))) {
             return clear(capability);
         }
+        if (projectile && owner == client.player) {
+            if (ShowcaseClient.isLocalVanilla()) return clear(capability);
+            if (ShowcaseClient.mode() == Mode.LOCAL && !ShowcaseClient.isServerForced()) {
+                return bindLocalProjectile(capability, owner, observe);
+            }
+        }
         Appearance look = ShowcaseClient.appearance(owner.getUUID());
         if (look == null || look.kind() != Kind.CUSTOM) return clear(capability);
         if (observe && owner != client.player) ShowcaseClient.observe(owner);
@@ -95,6 +107,22 @@ public final class ShowcaseAttachments {
             if (model != null) assembly = ClientModelManager.getModelContext(model).orElse(null);
         }
         return bind(capability, owner, look.revision(), assembly, look.values(), observe);
+    }
+
+    private static boolean bindLocalProjectile(AttachedGeoEntity<?> capability, Player owner, boolean observe) {
+        var player = PlayerCapability.get(owner).orElse(null);
+        if (GeneralConfig.DISABLE_SELF_MODEL.get() || player == null || !player.isModelActive() || !player.isModelReady()) {
+            return clear(capability);
+        }
+        // Use the applied local look, not an advertised appearance or a pending selection.
+        var assembly = player.getModelAssembly();
+        Map<String, ?> values = Map.of();
+        if (player.getServerVarContainer() instanceof RoamingStruct roaming) {
+            var snapshot = new HashMap<String, Object>();
+            roaming.forEachVar(name -> snapshot.put("v.roaming." + name, roaming.getProperty(StringPool.getName(name))));
+            values = snapshot;
+        }
+        return bind(capability, owner, LOCAL_MODEL_REVISION, assembly, values, observe);
     }
 
     private static boolean bind(AttachedGeoEntity<?> capability, Entity owner, long revision,

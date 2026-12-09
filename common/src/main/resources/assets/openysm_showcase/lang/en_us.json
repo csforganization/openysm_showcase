@@ -65,6 +65,8 @@
   "gui.openysm_showcase.config.disable_other_model": "Prevents rendering of other player's model",
   "gui.openysm_showcase.config.print_animation_roulette_msg": "Whether to print animation roulette play message",
   "gui.openysm_showcase.config.disable_self_hands": "Prevents rendering of self player's hands",
+  "gui.openysm_showcase.config.enable_first_person_appearance": "First-person items and effects",
+  "gui.openysm_showcase.config.enable_first_person_appearance.desc": "Off by default. Show supported held items and attack effects in your first-person view. Arms, third-person rendering and fired projectiles are unchanged.",
   "gui.openysm_showcase.config.handshake_timeout": "Handshake timeout",
   "gui.openysm_showcase.config.search_suggestion_count": "Search suggestion count",
   "gui.openysm_showcase.config.force_client_mode": "Force client-only mode",

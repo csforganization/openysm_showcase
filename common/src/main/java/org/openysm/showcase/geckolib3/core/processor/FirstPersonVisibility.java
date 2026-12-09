@@ -2,12 +2,17 @@ package org.openysm.showcase.geckolib3.core.processor;
 
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.LivingEntity;
+import org.openysm.showcase.client.animation.condition.ConditionManager;
+import org.openysm.showcase.client.model.FirstPersonParts;
+import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3f;
 import org.openysm.showcase.geckolib3.core.controller.IAnimationController;
 import org.openysm.showcase.geckolib3.core.util.TransitionVector3f;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoModel;
 
 import java.util.Arrays;
+import java.util.BitSet;
 
 /** Records the visibility contributed by item actions while the normal pose is evaluated. */
 public final class FirstPersonVisibility {
@@ -15,14 +20,18 @@ public final class FirstPersonVisibility {
     public static final int OFF = 2;
     private static final int ATTACK = 4;
 
+    private final FirstPersonParts parts;
     private final Int2IntOpenHashMap boneIndices;
     private final Vector3f[] heldScales;
     private final byte[] contributions;
+    private final BitSet delegatedScales = new BitSet();
+    private final BitSet mixedScales = new BitSet();
     private int slot;
     private int pausedHolds;
     private final String[] activeItemAnimations = new String[6];
 
-    FirstPersonVisibility(GeoModel mesh) {
+    FirstPersonVisibility(GeoModel mesh, FirstPersonParts parts) {
+        this.parts = parts;
         int size = mesh.topLevelBones().size();
         boneIndices = new Int2IntOpenHashMap(size);
         boneIndices.defaultReturnValue(-1);
@@ -43,8 +52,10 @@ public final class FirstPersonVisibility {
         }
     }
 
-    void controller(IAnimationController<?> controller, InteractionHand swingHand, InteractionHand useHand) {
+    void controller(IAnimationController<?> controller, LivingEntity player, ConditionManager items) {
         String name = controller.getName();
+        InteractionHand swingHand = player.swingingArm;
+        InteractionHand useHand = player.getUsedItemHand();
         int selector = switch (name) {
             case "player.hold_mainhand" -> 0;
             case "player.hold_offhand" -> 1;
@@ -70,13 +81,50 @@ public final class FirstPersonVisibility {
             case "player.use", "player.pre_use", "player.post_use", "player.fire" -> ATTACK | bit(useHand);
             default -> 0;
         };
+        // Some authors signal a combo from the item action and play its geometry in a
+        // parallel controller. Don't classify parallel idle/costume tracks as attacks.
+        delegatedScales.clear();
+        if (slot == 0 && name.startsWith("player.parallel_")) {
+            String swing = delegatedHold(player, items, swingHand, false);
+            String use = delegatedHold(player, items, useHand, true);
+            if (swing != null || use != null) {
+                mixedScales.clear();
+                controller.forEachSelectedClip(clip -> {
+                    boolean attack = swing != null && parts.drivesBoundItem(clip, swing, swingHand)
+                            || use != null && parts.drivesBoundItem(clip, use, useHand);
+                    BitSet scales = attack ? delegatedScales : mixedScales;
+                    for (var track : clip.boneAnimations) {
+                        int index = boneIndices.get(track.boneId);
+                        if (index >= 0 && !track.scaleKeyFrames.isEmpty()) scales.set(index);
+                    }
+                });
+                // The animation engine already blended these sources. Treat a scale shared
+                // with an unrelated slot as part of the baseline rather than guessing its origin.
+                delegatedScales.andNot(mixedScales);
+            }
+        }
+    }
+
+    private @Nullable String delegatedHold(LivingEntity player, ConditionManager items, InteractionHand hand, boolean use) {
+        if (hand == null) return null;
+        boolean main = hand == InteractionHand.MAIN_HAND;
+        String hold = activeHold(hand);
+        if (hold == null || !parts.hasBinding(hold)) return null;
+        var stack = player.getItemInHand(hand);
+        if (!(main ? items.getHoldMainhand() : items.getHoldOffhand()).doTest(stack).equals(hold)) return null;
+        String action = use ? activeUse(hand) : activeSwing(hand);
+        if (action == null) return null;
+        String expected = use ? (main ? items.getUseMainhand() : items.getUseOffhand()).doTest(stack)
+                : (main ? items.getSwingMainhand() : items.getSwingOffhand()).doTest(stack);
+        return expected.equals(action) ? hold : null;
     }
 
     void scale(int boneId, TransitionVector3f value) {
         int index = boneIndices.get(boneId);
         if (index < 0) return;
-        if ((slot & ATTACK) == 0) value.applyLinearBlendTo(heldScales[index]);
-        contributions[index] |= (byte) slot;
+        int contribution = delegatedScales.get(index) ? ATTACK : slot;
+        if ((contribution & ATTACK) == 0) value.applyLinearBlendTo(heldScales[index]);
+        contributions[index] |= (byte) contribution;
     }
 
     public String activeHold(InteractionHand hand) {

@@ -486,8 +486,16 @@ public final class ScenarioClient implements ClientModInitializer {
         var arrow = client.level.getEntity(Integer.parseInt(parts[1]));
         var vehicle = cart == null ? null : VehicleCapability.get(cart).orElse(null);
         var projectile = arrow == null ? null : ProjectileCapability.get(arrow).orElse(null);
+        String arrowState = attachmentState(projectile, remote);
+        if (arrowState.equals("other") && projectile.resolveAttachmentOwner() == client.player
+                && ShowcaseClient.mode() == LookProtocol.Mode.LOCAL && projectile.isModelReady()) {
+            var own = PlayerCapability.get(client.player).orElse(null);
+            if (own != null && own.isModelReady() && projectile.getRenderShape().context == own.getModelAssembly()) {
+                arrowState = "local";
+            }
+        }
         state.append("cartState=").append(attachmentState(vehicle, remote)).append('\n')
-                .append("arrowState=").append(attachmentState(projectile, remote)).append('\n');
+                .append("arrowState=").append(arrowState).append('\n');
     }
 
     private static String attachmentState(GeoEntity<?> entity, ModelAssembly remote) {

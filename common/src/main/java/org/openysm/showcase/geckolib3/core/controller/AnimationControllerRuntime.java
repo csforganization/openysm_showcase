@@ -1,6 +1,7 @@
 package org.openysm.showcase.geckolib3.core.controller;
 
 import org.openysm.showcase.geckolib3.core.keyframe.TransitionPoint;
+import org.openysm.showcase.geckolib3.core.builder.Animation;
 import org.openysm.showcase.geckolib3.core.builder.AnimationState;
 import org.openysm.showcase.geckolib3.core.builder.AnimationController;
 import org.openysm.showcase.audio.PlaybackFlags;
@@ -164,6 +165,20 @@ public class AnimationControllerRuntime<T extends AnimatableEntity<?>> implement
         if (activeSlotCount != 1) return null;
         var slot = animationSlots.getFirst();
         return slot.getCondition().isActive() ? slot.animationControllerInstance.getCurrentAnimation() : null;
+    }
+
+    @Override
+    public void forEachSelectedClip(Consumer<Animation> consumer) {
+        if (currentEntry == null) return;
+        if (currentEntry.getSubName() != null && childController != null) {
+            childController.forEachSelectedClip(consumer);
+            return;
+        }
+        for (int i = 0; i < activeSlotCount; i++) {
+            var slot = animationSlots.get(i);
+            var clip = slot.animationControllerInstance.getCurrentAnimation();
+            if (clip != null && slot.condition.isActive()) consumer.accept(clip);
+        }
     }
 
     private void updateDisplayName(String stateName) {

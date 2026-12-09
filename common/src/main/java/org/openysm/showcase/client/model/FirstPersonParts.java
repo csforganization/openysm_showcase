@@ -24,17 +24,19 @@ public final class FirstPersonParts {
     private static final byte EXCLUDED = 4;
     private final GeoModel source;
     private final BitSet skeleton = new BitSet();
+    private final IntOpenHashSet nonDrawingBones = new IntOpenHashSet();
+    private final Map<Integer, Integer> boneIndices = new HashMap<>();
     private final Map<String, ItemBinding> openedByAction = new HashMap<>();
+    private final Map<String, ItemBinding> centeredByUse = new HashMap<>();
     private final LinkedHashMap<BitSet, GeoModel> selectedMeshes = new LinkedHashMap<>(16, 0.75f, true);
 
     FirstPersonParts(GeoModel source, Map<String, Animation> animations) {
         this.source = source;
         var bones = source.bakedBones();
         var indices = new HashMap<String, Integer>();
-        var byId = new HashMap<Integer, Integer>();
         for (int i = 0; i < bones.size(); i++) {
             indices.put(bones.get(i).name, i);
-            byId.put(source.topLevelBones().get(i).getBoneId(), i);
+            boneIndices.put(source.topLevelBones().get(i).getBoneId(), i);
         }
         var anchors = new IntOpenHashSet(source.headIds);
         anchors.addAll(source.rightHandIds);
@@ -46,15 +48,19 @@ public final class FirstPersonParts {
             int i = source.boneAtEvaluationStep(step);
             var bone = bones.get(i);
             subtreeGeometry[i] |= !bone.cubes.isEmpty();
+            if (!subtreeGeometry[i]) nonDrawingBones.add(source.topLevelBones().get(i).getBoneId());
             if (bone.parentIdx >= 0) subtreeGeometry[bone.parentIdx] |= subtreeGeometry[i];
             if (skeleton.get(i) || anchors.contains(source.topLevelBones().get(i).getBoneId())
-                    || bone.name.equals("RightArm") || bone.name.equals("LeftArm")) {
+                    || switch (bone.name) {
+                        case "RightArm", "LeftArm", "RightForeArm", "LeftForeArm", "RightHand", "LeftHand" -> true;
+                        default -> false;
+                    }) {
                 skeleton.set(i);
                 if (bone.parentIdx >= 0) skeleton.set(bone.parentIdx);
             }
         }
         // A face/hood branch must not become an attack effect when the author swaps it during a swing.
-        int head = source.headIds.isEmpty() ? -1 : byId.getOrDefault(source.headIds.getInt(source.headIds.size() - 1), -1);
+        int head = source.headIds.isEmpty() ? -1 : boneIndices.getOrDefault(source.headIds.getInt(source.headIds.size() - 1), -1);
         BitSet excludedSubtrees = new BitSet();
         for (int step = 0; step < bones.size(); step++) {
             int i = source.boneAtEvaluationStep(step);
@@ -63,15 +69,20 @@ public final class FirstPersonParts {
                     || bone.parentIdx >= 0 && excludedSubtrees.get(bone.parentIdx)) excludedSubtrees.set(i);
         }
         skeleton.or(excludedSubtrees);
+        int bothArms = sharedArmParent(indices, bones);
         animations.forEach((name, clip) -> {
             InteractionHand hand = hand(name);
             if (hand == null || clip.boneAnimations.isEmpty()) return;
-            IntList path = hand == InteractionHand.MAIN_HAND ? source.rightHandIds : source.leftHandIds;
-            if (path.isEmpty()) return;
-            int locator = byId.getOrDefault(path.getInt(path.size() - 1), -1);
+            IntList path = gripPath(hand);
+            int locator = gripIndex(path);
             if (locator < 0) return;
-            ItemBinding binding = boundItemBranch(clip, indices, bones, subtreeGeometry, path, locator, hand);
+            int sharedFrame = name.startsWith("use_") ? bothArms : -1;
+            ItemBinding binding = boundItemBranch(clip, bones, subtreeGeometry, path, locator, hand, -1);
             if (binding != null) openedByAction.put(name, binding);
+            if (sharedFrame >= 0) {
+                ItemBinding centered = boundItemBranch(clip, bones, subtreeGeometry, path, locator, hand, sharedFrame);
+                if (centered != null) centeredByUse.put(name, centered);
+            }
         });
     }
 
@@ -89,49 +100,94 @@ public final class FirstPersonParts {
         return null;
     }
 
-    private @Nullable ItemBinding boundItemBranch(Animation animation, Map<String, Integer> indices,
-                                                    List<GeoModel.BakedBone> bones, boolean[] subtreeGeometry,
-                                                    IntList locatorPath, int locator, InteractionHand hand) {
+    private IntList gripPath(InteractionHand hand) {
+        return hand == InteractionHand.MAIN_HAND ? source.rightHandIds : source.leftHandIds;
+    }
+
+    private int gripIndex(IntList path) {
+        return path.isEmpty() ? -1 : boneIndices.getOrDefault(path.getInt(path.size() - 1), -1);
+    }
+
+    private static int sharedArmParent(Map<String, Integer> names, List<GeoModel.BakedBone> bones) {
+        Integer left = names.get("LeftArm"), right = names.get("RightArm");
+        if (left == null || right == null) return -1;
+        int parent = bones.get(left).parentIdx;
+        return parent >= 0 && bones.get(right).parentIdx == parent && bones.get(parent).cubes.isEmpty() ? parent : -1;
+    }
+
+    private @Nullable ItemBinding boundItemBranch(Animation animation, List<GeoModel.BakedBone> bones,
+                                                    boolean[] subtreeGeometry, IntList path, int locator,
+                                                    InteractionHand hand, int sharedFrame) {
         var candidates = new BitSet(bones.size());
         var keyed = new BitSet(bones.size());
+        var collapsed = new BitSet(bones.size());
         List<BoneKeyFrame> locatorScale = List.of();
+        boolean centered = sharedFrame >= 0;
+        IntList otherPath = centered ? gripPath(hand == InteractionHand.MAIN_HAND ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND)
+                : IntList.of();
+        int otherLocator = gripIndex(otherPath);
+        boolean controlsGrip = false, controlsOtherGrip = false;
         for (var track : animation.boneAnimations) {
-            Integer index = indices.get(track.boneName);
-            if (index == null) continue;
+            int index = boneIndices.getOrDefault(track.boneId, -1);
+            if (index < 0) continue;
             keyed.set(index);
-            if (index == locator) locatorScale = track.scaleKeyFrames;
-            if (!skeleton.get(index) && subtreeGeometry[index]
-                    && track.scaleKeyFrames.stream().anyMatch(frame -> frame.zeroAxes() != 7)
-                    && sharesHandFrame(index, locator, locatorPath, hand, bones)) candidates.set(index);
+            var frames = track.scaleKeyFrames;
+            if (index == locator) locatorScale = frames;
+            if (frames.isEmpty()) continue;
+            if (frames.stream().anyMatch(FirstPersonParts::mayHideGrip)) {
+                controlsGrip |= isGripTrack(track.boneId, index, locator, path);
+                controlsOtherGrip |= isGripTrack(track.boneId, index, otherLocator, otherPath);
+            }
+            if (frames.stream().allMatch(frame -> frame.zeroAxes() == 7)) {
+                collapsed.set(index);
+                continue;
+            }
+            if (skeleton.get(index) || !subtreeGeometry[index]) continue;
+            if (centered ? inSeparateArmBranch(index, sharedFrame, bones) : sharesHandFrame(index, locator, path, hand, bones)) {
+                candidates.set(index);
+            }
         }
-        if (candidates.isEmpty() || locatorScale.stream().noneMatch(frame -> frame.zeroAxes() == 7)) return null;
-        int root = -1;
+        // A centered use must hide both grips and displace the same stack's resting prop.
+        if (!controlsGrip || candidates.isEmpty() || centered && (!controlsOtherGrip || collapsed.isEmpty())) return null;
+        BitSet roots = new BitSet(bones.size());
         for (int i = candidates.nextSetBit(0); i >= 0; i = candidates.nextSetBit(i + 1)) {
             boolean hasSelectedAncestor = false;
             for (int parent = bones.get(i).parentIdx; parent >= 0; parent = bones.get(parent).parentIdx) {
                 if (candidates.get(parent)) { hasSelectedAncestor = true; break; }
             }
-            if (hasSelectedAncestor) continue;
-            if (root >= 0) return null; // Multiple unrelated branches in the hand frame are ambiguous.
-            root = i;
+            if (!hasSelectedAncestor) roots.set(i);
         }
         BitSet mesh = new BitSet(bones.size());
         for (int step = 0; step < bones.size(); step++) {
             int i = source.boneAtEvaluationStep(step);
             int parent = bones.get(i).parentIdx;
-            if (!skeleton.get(i) && (i == root || parent >= 0 && mesh.get(parent))) mesh.set(i);
+            if (!skeleton.get(i) && (roots.get(i) || parent >= 0 && mesh.get(parent))) mesh.set(i);
         }
         var stableScales = new HashMap<Integer, Vector3f>();
-        if (locatorScale.stream().allMatch(frame -> frame.zeroAxes() == 7)) {
+        if (!centered && !locatorScale.isEmpty()
+                && locatorScale.stream().allMatch(frame -> frame.zeroAxes() == 7)) {
             for (var track : animation.boneAnimations) {
-                Integer index = indices.get(track.boneName);
-                if (index == null || !mesh.get(index)) continue;
+                int index = boneIndices.getOrDefault(track.boneId, -1);
+                if (index < 0 || !mesh.get(index)) continue;
                 var fixed = constantScale(track.scaleKeyFrames);
                 if (fixed != null) stableScales.put(index, fixed);
             }
         }
         keyed.and(mesh);
-        return new ItemBinding(mesh, keyed, locator, root, stableScales);
+        return new ItemBinding(mesh, keyed, locator, roots, stableScales, centered ? collapsed : null);
+    }
+
+    private boolean isGripTrack(int id, int index, int locator, IntList path) {
+        // A locator-only parent may hide the stack. A body collapse is not a replacement signal.
+        return index == locator || isNonDrawingBone(id) && path.contains(id);
+    }
+
+    private boolean inSeparateArmBranch(int index, int sharedFrame, List<GeoModel.BakedBone> bones) {
+        for (int parent = bones.get(index).parentIdx; parent >= 0; parent = bones.get(parent).parentIdx) {
+            if (parent == sharedFrame) return true;
+            if (skeleton.get(parent)) break;
+        }
+        return false;
     }
 
     private boolean sharesHandFrame(int index, int locator, IntList path, InteractionHand hand, List<GeoModel.BakedBone> bones) {
@@ -144,6 +200,12 @@ public final class FirstPersonParts {
         return false;
     }
 
+    private static boolean mayHideGrip(BoneKeyFrame frame) {
+        // Dynamic tracks are candidates only; replacing the stack still requires the evaluated
+        // grip to be hidden in this frame. No author expression is evaluated here.
+        return frame.zeroAxes() == 7 || frame.constantPoint() == null;
+    }
+
     private static @Nullable Vector3f constantScale(List<BoneKeyFrame> frames) {
         Vector3f value = null;
         for (var frame : frames) {
@@ -154,14 +216,48 @@ public final class FirstPersonParts {
         return value;
     }
 
+    /** A locator-only scale can hide the vanilla prop without scaling any authored surfaces. */
+    public boolean isNonDrawingBone(int boneId) {
+        return nonDrawingBones.contains(boneId);
+    }
+
+    /** A delegated action must control both the grip and a matching held branch. */
+    public boolean drivesBoundItem(Animation clip, @Nullable String heldAction, InteractionHand hand) {
+        var binding = openedByAction.get(heldAction);
+        if (binding == null) return false;
+        var path = gripPath(hand);
+        boolean grip = false, item = false;
+        for (var track : clip.boneAnimations) {
+            if (track.scaleKeyFrames.isEmpty()) continue;
+            int index = boneIndices.getOrDefault(track.boneId, -1);
+            if (index < 0) continue;
+            if (binding.roots().get(index)) item = true;
+            if (isGripTrack(track.boneId, index, binding.locator(), path)
+                    && track.scaleKeyFrames.stream().anyMatch(FirstPersonParts::mayHideGrip)) grip = true;
+            if (grip && item) return true;
+        }
+        return false;
+    }
+
     public boolean hasBinding(String action) {
         return openedByAction.containsKey(action);
     }
 
+    public boolean hasUseBinding(String action, @Nullable String hold, boolean otherGripHidden) {
+        return binding(action, hold, otherGripHidden) != null;
+    }
+
+    private @Nullable ItemBinding binding(@Nullable String action, @Nullable String hold, boolean otherGripHidden) {
+        var centered = otherGripHidden ? centeredByUse.get(action) : null;
+        var resting = centered == null ? null : openedByAction.get(hold);
+        if (resting != null && centered.replacedRoots().intersects(resting.roots())) return centered;
+        return openedByAction.get(action);
+    }
+
     public Selection select(float[] pose, FirstPersonVisibility visibility, @Nullable String mainAction, @Nullable String offAction,
                             boolean mainGripHidden, boolean offGripHidden) {
-        var main = openedByAction.get(mainAction);
-        var off = openedByAction.get(offAction);
+        var main = binding(mainAction, visibility.activeHold(InteractionHand.MAIN_HAND), offGripHidden);
+        var off = binding(offAction, visibility.activeHold(InteractionHand.OFF_HAND), mainGripHidden);
         boolean shared = main != null && off != null && main.mesh().intersects(off.mesh());
         boolean continueMain = !shared && pausedHold(main, mainAction, visibility, InteractionHand.MAIN_HAND);
         boolean continueOff = !shared && pausedHold(off, offAction, visibility, InteractionHand.OFF_HAND);
@@ -175,9 +271,10 @@ public final class FirstPersonParts {
         // stack was released, removed, or is no longer drawing in the hand. That fade-out is not FX.
         BitSet itemTracks = new BitSet();
         for (var hand : InteractionHand.values()) {
-            reserveItemTracks(itemTracks, visibility.activeHold(hand), false);
-            reserveItemTracks(itemTracks, visibility.activeUse(hand), true);
-            reserveItemTracks(itemTracks, visibility.activeSwing(hand), true);
+            String hold = visibility.activeHold(hand);
+            reserveItemTracks(itemTracks, hold, false, null);
+            reserveItemTracks(itemTracks, visibility.activeUse(hand), true, hold);
+            reserveItemTracks(itemTracks, visibility.activeSwing(hand), true, null);
         }
         var bones = source.bakedBones();
         boolean[] rawVisible = new boolean[bones.size()];
@@ -214,24 +311,30 @@ public final class FirstPersonParts {
             }
         }
         return new Selection(mesh(effects), mesh(mainItem), mesh(offItem), itemPose,
-                drawMain, drawOff, continueMain, continueOff);
+                drawMain && (mainGripHidden || !mainItem.isEmpty()), drawOff && (offGripHidden || !offItem.isEmpty()),
+                continueMain, continueOff);
     }
 
-    private void reserveItemTracks(BitSet tracks, @Nullable String clip, boolean attack) {
-        var binding = openedByAction.get(clip);
+    private void reserveItemTracks(BitSet tracks, @Nullable String clip, boolean attack, @Nullable String hold) {
+        var binding = binding(clip, hold, true);
         if (binding == null) return;
         // A bound attack clip also drives FX under the weapon. Its grip-bound root proves
         // item ownership; only non-attack hold tracks establish it for individual children.
-        if (attack) tracks.set(binding.root());
+        if (attack) tracks.or(binding.roots());
         else tracks.or(binding.keyed());
     }
 
     private static boolean pausedHold(@Nullable ItemBinding binding, @Nullable String action, FirstPersonVisibility visibility,
                                       InteractionHand hand) {
-        if (binding == null || action == null || !action.equals(visibility.activeHold(hand)) || !visibility.holdPaused(hand)
-                || visibility.attackChanges(binding.locator()) || visibility.attackChanges(binding.root())) return false;
-        var fixed = binding.stableScales().get(binding.root());
-        return fixed != null && validScale(fixed.x) && validScale(fixed.y) && validScale(fixed.z);
+        if (binding == null || binding.stableScales().isEmpty() || action == null
+                || !action.equals(visibility.activeHold(hand)) || !visibility.holdPaused(hand)
+                || visibility.attackChanges(binding.locator())) return false;
+        for (int root = binding.roots().nextSetBit(0); root >= 0; root = binding.roots().nextSetBit(root + 1)) {
+            var fixed = binding.stableScales().get(root);
+            if (!visibility.attackChanges(root) && fixed != null
+                    && validScale(fixed.x) && validScale(fixed.y) && validScale(fixed.z)) return true;
+        }
+        return false;
     }
 
     private static void restoreScales(float[] pose, ItemBinding binding, FirstPersonVisibility visibility) {
@@ -272,7 +375,8 @@ public final class FirstPersonParts {
         selectedMeshes.clear();
     }
 
-    private record ItemBinding(BitSet mesh, BitSet keyed, int locator, int root, Map<Integer, Vector3f> stableScales) {}
+    private record ItemBinding(BitSet mesh, BitSet keyed, int locator, BitSet roots, Map<Integer, Vector3f> stableScales,
+                              @Nullable BitSet replacedRoots) {}
 
     public record Selection(@Nullable GeoModel effects, @Nullable GeoModel mainItem, @Nullable GeoModel offItem,
                             float[] itemPose, boolean mainBound, boolean offBound, boolean mainPaused, boolean offPaused) {}

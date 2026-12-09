@@ -80,6 +80,7 @@ public class ExtraPlayerConfigScreen extends OptionScreen {
 
         disableHud = Option.ofBoolean("disable_player_render", ExtraPlayerRenderConfig.DISABLE_PLAYER_RENDER);
         OptionGroup rendering = new OptionGroup("rendering")
+                .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("enable_first_person_appearance", GeneralConfig.ENABLE_FIRST_PERSON_APPEARANCE)))
                 .add(new BooleanOptionRow(0, 0, 0, 22, disableHud))
                 .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("disable_player_render_third_person", ExtraPlayerRenderConfig.DISABLE_PLAYER_RENDER_THIRD_PERSON)))
                 .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("disable_projectile_model", GeneralConfig.DISABLE_PROJECTILE_MODEL)))

@@ -2,6 +2,7 @@ package org.openysm.showcase.geckolib3.core.processor;
 
 import org.openysm.showcase.audio.AudioPlayerManager;
 import org.openysm.showcase.capability.PlayerCapability;
+import org.openysm.showcase.config.GeneralConfig;
 import net.minecraft.client.Minecraft;
 import org.openysm.showcase.geckolib3.core.manager.AnimationData;
 import org.openysm.showcase.geckolib3.core.controller.IAnimationController;
@@ -96,9 +97,13 @@ public class AnimationProcessor<TEntity extends Entity> {
         this.currentEvaluator = evaluator;
         this.currentSeekTime = seekTime;
         PlayerCapability local = animatable instanceof PlayerCapability cap && cap.isLocalPlayerModel()
+                && GeneralConfig.ENABLE_FIRST_PERSON_APPEARANCE.get()
                 && Minecraft.getInstance().options.getCameraType().isFirstPerson() ? cap : null;
         if (local != null) {
-            if (firstPersonVisibility == null) firstPersonVisibility = new FirstPersonVisibility(local.getCurrentModel().getGeoModel());
+            if (firstPersonVisibility == null) {
+                firstPersonVisibility = new FirstPersonVisibility(local.getCurrentModel().getGeoModel(),
+                        local.getModelAssembly().getAnimationBundle().firstPersonParts());
+            }
             visibilityCapture = firstPersonVisibility;
             visibilityCapture.begin();
         }
@@ -112,7 +117,7 @@ public class AnimationProcessor<TEntity extends Entity> {
             this.currentDeprecatedMode = controller.isDeprecatedMode();
             if (local != null) {
                 var player = local.getEntity();
-                visibilityCapture.controller(controller, player.swingingArm, player.getUsedItemHand());
+                visibilityCapture.controller(controller, player, local.getModelConfig());
             }
             controller.forEachTransform(this.transformConsumer);
         }

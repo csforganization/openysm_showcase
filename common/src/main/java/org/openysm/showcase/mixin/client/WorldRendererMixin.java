@@ -45,7 +45,8 @@ public class WorldRendererMixin {
     private static void openysm_showcase$submitOwnEffects(Minecraft client, LevelRenderState state, PoseStack poses,
                                                          SubmitNodeCollector collector, float partialTick) {
         var player = client.player;
-        if (!OpenYsmShowcase.isAvailable() || player == null || client.getCameraEntity() != player
+        if (!OpenYsmShowcase.isAvailable() || !GeneralConfig.ENABLE_FIRST_PERSON_APPEARANCE.get()
+                || player == null || client.getCameraEntity() != player
                 || !client.options.getCameraType().isFirstPerson() || state.cameraRenderState.isPanoramicMode
                 || player.isSpectator() || player.isInvisible() || player.isSleeping()
                 || ShowcaseClient.isLocalVanilla() || GeneralConfig.DISABLE_SELF_MODEL.get()

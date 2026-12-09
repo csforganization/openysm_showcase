@@ -1263,15 +1263,16 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
     await_state("already-tracked arrow binds when the publisher becomes its owner", lambda:
                 attachments_are("vanilla", "remote"))
     server("swap-owner")
-    await_state("already-tracked arrow returns to vanilla for a different owner", lambda:
-                attachments_are("vanilla", "vanilla"))
+    await_state("the new arrow owner alone binds their local appearance", lambda:
+                state("ViewerA").get("arrowState") == "vanilla" and state("ViewerB").get("arrowState") == "local"
+                and all(state(role).get("cartState") == "vanilla" for role in VIEWERS))
     server("restore-owner before withdrawal")
     await_state("already-tracked arrow binds once more for the publisher", lambda:
                 attachments_are("vanilla", "remote"))
     send(PUBLISHER, "local withdraw attachments")
     await_state("publication withdrawal clears the arrow renderer", lambda: attachments_are("vanilla", "vanilla"))
-    note("Both observers bound the remote model to a stock minecart and arrow. The cart released on dismount. "
-         "The arrow followed owner changes on the same tracked entity and released on publication withdrawal.")
+    note("Both observers bound the public cart and arrow. The cart released on dismount. "
+         "The arrow followed owner changes, used the new owner's LOCAL appearance only on that client, and released for observers on withdrawal.")
 
     send(PUBLISHER, "model-menu")
     await_state("the model menu initializes its model filter controls", lambda:
@@ -1321,11 +1322,13 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
     def client_config():
         return tomllib.loads(config_path.read_text(encoding="utf-8"))
 
+    require(client_config()["general"]["EnableFirstPersonAppearance"] is False, "Fresh client first-person appearance was enabled")
     send(viewer, "settings-disclaimer")
     require(client_config()["general"]["DisclaimerShow"] is False, "Disclaimer acknowledgement did not write immediately")
     send(viewer, "settings-edit apply")
     applied = client_config()
-    require(applied["general"]["DisableSelfHands"] is True
+    require(applied["general"]["EnableFirstPersonAppearance"] is True
+            and applied["general"]["DisableSelfHands"] is True
             and applied["extra_player_render"]["DisablePlayerRenderThirdPerson"] is True
             and applied["loading_state_screen"]["LoadingStatePosition"] == "BOTTOM_RIGHT",
             "Apply did not persist settings across groups")
@@ -1335,7 +1338,7 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
     send(viewer, "settings-edit cancel")
     require(client_config() == saved_config, "An undone or cancelled settings draft reached disk")
     send(viewer, "settings-read saved")
-    note("The disclaimer checkbox, Apply across three groups, and configure-only Save each updated the client TOML. Undo and Cancel discarded drafts.")
+    note("First-person appearance defaulted off. Its checkbox and Apply wrote the client TOML. Undo and Cancel discarded drafts.")
 
     await_state("ViewerA sees its isolated local model source", lambda: state(viewer).get("settingsSource") == "true")
     send(viewer, "settings-select")
@@ -1359,6 +1362,7 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
 
     def check_preferences(stage):
         send(viewer, f"settings-read {stage}")
+        require(client_config()["general"]["EnableFirstPersonAppearance"] is True, f"First-person appearance setting lost {stage}")
         send(viewer, f"hud-read {stage}")
         require(hud_state.read_text() == saved_hud, f"ViewerA lost the HUD settings {stage}")
 

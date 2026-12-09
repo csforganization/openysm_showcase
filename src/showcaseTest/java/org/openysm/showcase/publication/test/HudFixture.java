@@ -21,6 +21,8 @@ import org.openysm.showcase.internal.gui.OptionRow;
 
 /** Drives the actual disclaimer, settings and paper-doll screens on the client thread. */
 final class HudFixture {
+    private static final String FIRST_PERSON = "enable_first_person_appearance";
+
     private HudFixture() {}
 
     static void edit(Minecraft client, boolean save) {
@@ -75,6 +77,9 @@ final class HudFixture {
         switch (action) {
             case "apply" -> {
                 screen.draft("general", "disable_self_hands", true);
+                check(Boolean.FALSE.equals(screen.option("rendering", FIRST_PERSON).get()), "First-person appearance must default to off");
+                screen.toggleFirstPerson();
+                check(Boolean.TRUE.equals(screen.option("rendering", FIRST_PERSON).get()), "First-person checkbox did not toggle");
                 screen.draft("rendering", "disable_player_render_third_person", true);
                 screen.draft("misc", "loading_state_position", LoadingStateConfig.Position.BOTTOM_RIGHT);
             }
@@ -87,6 +92,8 @@ final class HudFixture {
                 clickCenter(screen, widget(screen, "gui.openysm_showcase.config.undo"));
                 check(volume.get().equals(saved) && !volume.isDirty(), "Undo did not reset the settings draft");
                 screen.draft("general", "sound_volume", 19.0);
+                screen.toggleFirstPerson();
+                check(Boolean.FALSE.equals(screen.option("rendering", FIRST_PERSON).get()), "First-person checkbox did not toggle off");
             }
             default -> throw new IllegalArgumentException("Unknown settings action: " + action);
         }
@@ -102,6 +109,7 @@ final class HudFixture {
         var screen = new SettingsScreen(null);
         client.gui.setScreen(screen);
         check(screen.option("general", "disable_self_hands").get().equals(true), "Apply lost the hands setting");
+        check(Boolean.TRUE.equals(screen.option("rendering", FIRST_PERSON).get()), "Saved first-person appearance did not survive reopening or restart");
         check(screen.option("rendering", "disable_player_render_third_person").get().equals(true), "Apply lost HUD third-person visibility");
         check(screen.option("misc", "loading_state_position").get() == LoadingStateConfig.Position.BOTTOM_RIGHT,
                 "Apply lost the enum setting");
@@ -116,6 +124,12 @@ final class HudFixture {
 
         void showGeneral() {
             selectGroup(groups.getFirst());
+        }
+
+        void toggleFirstPerson() {
+            selectGroup(groups.stream().filter(g -> g.getTranslationKey().equals("rendering")).findFirst().orElseThrow());
+            var row = activeRows.stream().filter(r -> r.getOption() == option("rendering", FIRST_PERSON)).findFirst().orElseThrow();
+            click(this, row.getX() + row.getWidth() - 12, row.getY() + row.getHeight() / 2.0 - rowScrollDisplay);
         }
 
         Option<?> option(String group, String key) {

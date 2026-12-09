@@ -16,6 +16,8 @@ public class GeneralConfig {
 
     public static ModConfigSpec.BooleanValue DISABLE_SELF_HANDS;
 
+    public static ModConfigSpec.BooleanValue ENABLE_FIRST_PERSON_APPEARANCE;
+
     public static ModConfigSpec.BooleanValue DISABLE_PROJECTILE_MODEL;
 
     public static ModConfigSpec.BooleanValue DISABLE_VEHICLE_MODEL;
@@ -112,6 +114,8 @@ public class GeneralConfig {
         DISABLE_OTHER_MODEL = builder.define("DisableOtherModel", false);
         builder.comment("Prevents rendering of self player's hand");
         DISABLE_SELF_HANDS = builder.define("DisableSelfHands", false);
+        builder.comment("Show authored held items and attack effects in your own first-person view.");
+        ENABLE_FIRST_PERSON_APPEARANCE = builder.define("EnableFirstPersonAppearance", false);
         builder.comment("Prevents rendering of projectile model");
         DISABLE_PROJECTILE_MODEL = builder.define("DisableProjectileModel", false);
         builder.comment("Prevents rendering of vehicle model");

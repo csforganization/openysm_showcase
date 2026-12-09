@@ -38,6 +38,8 @@
   "gui.openysm_showcase.config.disable_other_model": "阻止渲染其他玩家模型",
   "gui.openysm_showcase.config.print_animation_roulette_msg": "是否顯示輪盤動畫播放資訊",
   "gui.openysm_showcase.config.disable_self_hands": "阻止渲染玩家自身手臂",
+  "gui.openysm_showcase.config.enable_first_person_appearance": "第一人稱持物與特效",
+  "gui.openysm_showcase.config.enable_first_person_appearance.desc": "預設關閉。開啟後，本人的第一人稱會顯示模型支援的持物材質與攻擊特效，不影響手臂、第三人稱或射出的投擲物。",
   "gui.openysm_showcase.config.handshake_timeout": "握手逾時",
   "gui.openysm_showcase.config.search_suggestion_count": "搜尋建議數量",
   "gui.openysm_showcase.config.force_client_mode": "強制純客戶端模式",
