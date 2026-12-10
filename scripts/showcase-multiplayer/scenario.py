@@ -2483,6 +2483,15 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
         no_publication(role)
     note("The dedicated JVM reopened the same world with Vanilla and the 6 MB limit from TOML. The untoggled player followed Vanilla, the saved Local player stayed Local, and the saved Public custom model restored with zero reupload.")
 
+    action("force-directory-fixture")
+    wait("the operator's directory override is applied", lambda: get(editor, "selfWireKind") == "FORCED_DIRECTORY")
+    restart(editor, suffix="-forced-directory")
+    wait("the directory handshake preserves the operator's override across reconnect", lambda:
+         get(editor, "selfWireKind") == "FORCED_DIRECTORY" and get(editor, "selfModel") == "directory-fixture")
+    action("clear-directory-fixture")
+    wait("the operator can explicitly clear the override", lambda: get(editor, "selfWireKind") != "FORCED_DIRECTORY")
+    note("A persisted administrator override survived a fresh client and was cleared by the administrator.")
+
 
 def make_maid_models(instance, sound):
     for name, seed, cubes in (("maid-a", 1206, 2), ("maid-b", 1208, 1)):

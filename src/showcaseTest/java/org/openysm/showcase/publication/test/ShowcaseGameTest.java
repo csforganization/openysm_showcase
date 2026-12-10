@@ -439,7 +439,9 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
                     throw new IllegalStateException("Removed authorization command is still registered");
                 }
             }
-            case "directory" -> command(server, "openysm_showcase model set Publisher showcase-directory surface true");
+            case "directory" -> command(server, "openysm_showcase model set Publisher showcase-directory surface");
+            case "force-directory-fixture" -> command(server, "openysm_showcase model set ViewerA directory-fixture surface");
+            case "clear-directory-fixture" -> command(server, "openysm_showcase model clear ViewerA");
             case "attachments" -> {
                 var publisher = server.getPlayerList().getPlayer("Publisher");
                 var level = server.overworld();
