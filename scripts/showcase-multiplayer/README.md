@@ -14,7 +14,7 @@ python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SE
 python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" --minimum-fabric --lan-split
 python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" --minimum-fabric --experience --bundled-models
 python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --minimum-fabric --appearance-handshake older-server \
-  --server-mod dist/archives/legacy-single-jar/openysm-showcase-fabric-1.2.0-dev.16+mc26.2.jar
+  --server-mod "${OLD_SERVER_JAR:?Set OLD_SERVER_JAR to a historical server with an older appearance protocol}"
 ```
 
 ### CFS pack verification
@@ -41,7 +41,7 @@ python3 -B scripts/showcase-multiplayer/run.py --appearance-handshake late-polic
 
 # Check that a different appearance generation keeps Public disabled and reports a missing channel.
 python3 -B scripts/showcase-multiplayer/run.py --appearance-handshake older-server \
-  --server-mod dist/archives/legacy-single-jar/openysm-showcase-fabric-1.2.0-dev.16+mc26.2.jar
+  --server-mod "${OLD_SERVER_JAR:?Set OLD_SERVER_JAR to a historical server with an older appearance protocol}"
 
 # Verify native maid controls, runtime state, and persistence with a late third client.
 python3 -B scripts/showcase-multiplayer/run.py --native \
