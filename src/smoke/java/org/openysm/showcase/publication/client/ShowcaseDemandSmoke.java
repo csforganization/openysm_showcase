@@ -1,6 +1,7 @@
 package org.openysm.showcase.publication.client;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.openysm.showcase.publication.client.ShowcaseClientTransfers.Demand;
@@ -14,6 +15,14 @@ public final class ShowcaseDemandSmoke {
         var offscreen = new Wanted(new UUID(0, 1), 1, hash, 20, 60, 1, false, 0);
         var player = new Wanted(new UUID(0, 2), 2, hash, 20, 60, 2, true, 0);
         var maid = new Wanted(new UUID(0, 3), 3, hash, 20, 60, 3, true, 0, true);
+        var inspection = new Wanted(player.owner(), 2, hash, 20, 60, -1, true, 5);
+        var ordinaryCooldown = Map.of(hash, 200L);
+        if (ShowcaseClientTransfers.canAttempt(player, 10, 100, ordinaryCooldown, Map.of())
+                || !ShowcaseClientTransfers.canAttempt(inspection, 10, 100, ordinaryCooldown, Map.of())
+                || ShowcaseClientTransfers.canAttempt(inspection, 10, 0, Map.of(), ordinaryCooldown)
+                || !ShowcaseClientTransfers.canAttempt(player, 10, 0, Map.of(), ordinaryCooldown)) {
+            throw new AssertionError("Inspection and world backoff must be isolated in both directions");
+        }
         demand.add(offscreen);
         demand.add(player);
         demand.add(maid);

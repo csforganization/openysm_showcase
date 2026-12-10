@@ -486,6 +486,19 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
         client(private, "menu-close inspection-directory")
         note("An ordinary player applied a cold directory model on the first click. The Misc folder contained exactly four bundled tiles; applying and inspecting the bundled model sent no Showcase package.")
 
+        before_pull = int(get(staff, "inspectionPulls"))
+        client(staff, "inspection-memory-budget 1")
+        client(staff, "inspect-row Publisher budget-blocked")
+        wait("the cold preview reports that the local memory budget is too small", lambda:
+             get(staff, "inspectionStatus") == "model_memory_limit")
+        require(int(get(staff, "inspectionPulls")) == before_pull and get(staff, "previewModel") == "false",
+                "The over-budget preview started a pull or bound a model")
+        client(staff, "admin-close budget-blocked")
+        client(staff, "inspection-memory-budget 30")
+        client(staff, "admin-open after-budget")
+        wait("the OP roster reloads after the memory limit probe", lambda: "Publisher:true:CUSTOM:" in get(staff, "roster"))
+        note("A 1 MB client budget reported the exact OP preview block immediately without downloading the model.")
+
         before_stop = int(get(staff, "inspectionStops"))
         client(staff, "inspect-cancel-on-pull Publisher")
         wait("closing a cold selected custom preview cancels its live inspection", lambda:
@@ -494,9 +507,11 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
         require(int(get(staff, "down")) < size, "Closed cold inspection already accepted a complete body")
         client(staff, "admin-open custom-retry")
         wait("roster is available after reopening", lambda: "Publisher:true:CUSTOM:" in get(staff, "roster"))
+        cold_started = time.monotonic()
         client(staff, "inspect-row Publisher custom")
         wait("OP renders the inspected custom model and exact texture in a detached preview", lambda:
              preview_matches("CUSTOM", "showcase-fixture", texture) and get(staff, "previewModel") == "true")
+        note(f"Cold cross-dimension OP preview rendered the {size}-byte approved LOOK in {time.monotonic() - cold_started:.2f}s.")
         require(get(staff, "inLevel") == "false" and get(staff, "publisherKind") == "NONE"
                 and get(staff, "pulls") == get(staff, "inspectionPulls"), "Custom preview used ordinary world tracking")
         yaw = get(staff, "previewYaw")
@@ -532,8 +547,26 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
          f"initial pending model {rejoined['firstPendingModel']!r}.")
     require(publication_work() == (1, 1, size), "Same-server reconnect repacked or reuploaded a saved appearance")
     require(rejoined["ownModelLocal"] == "true", "Unchanged source was not bound to the restored owner")
+    wait("restore status finishes after an exact local source was bound", lambda:
+         get(PUBLISHER, "clientStatus") == "published" and owner_bound())
     server("experience-near after-rejoin")
     wait("both observers see the same look after rejoin", observers_bound)
+    server("op-publisher own-preview")
+    wait("publisher can open the OP roster", lambda: get(PUBLISHER, "operator") == "true")
+    client(PUBLISHER, "model-menu own-preview")
+    client(PUBLISHER, "admin-open own-preview")
+    wait("publisher can see their approved appearance row", lambda: "Publisher:true:CUSTOM:" in get(PUBLISHER, "roster"))
+    downloads = (get(PUBLISHER, "pulls"), get(PUBLISHER, "down"))
+    started = time.monotonic()
+    client(PUBLISHER, "inspect-row Publisher own-preview")
+    wait("the authorized own preview reuses its exact bound local model", lambda:
+         get(PUBLISHER, "inspectionKind") == "CUSTOM" and get(PUBLISHER, "previewModel") == "true")
+    require((get(PUBLISHER, "pulls"), get(PUBLISHER, "down")) == downloads,
+            "Own preview pulled a model already bound from the exact local source")
+    note(f"OP own preview was ready in {time.monotonic() - started:.2f}s with zero additional pulls or body bytes.")
+    client(PUBLISHER, "admin-close own-preview")
+    client(PUBLISHER, "menu-close own-preview")
+    server("deop-publisher own-preview")
 
     def draws_public(role):
         report = state(role)
@@ -1196,7 +1229,51 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
             evidence.write(message + "\n")
         print(message, flush=True)
 
+    viewer = "ViewerA"
+    config_path = work / viewer / "config/openysm_showcase_client-client.toml"
+
+    def client_config():
+        return tomllib.loads(config_path.read_text(encoding="utf-8"))
+
+    def verify_settings_controls():
+        require(client_config()["general"]["EnableFirstPersonAppearance"] is False, "Fresh client first-person appearance was enabled")
+        send(viewer, "settings-disclaimer")
+        require(client_config()["general"]["DisclaimerShow"] is False, "Disclaimer acknowledgement did not write immediately")
+        original_config = config_path.read_bytes()
+        send(viewer, "settings-edit invalid")
+        require(config_path.read_bytes() == original_config, "Invalid performance drafts rewrote the client TOML")
+        send(viewer, "settings-edit apply")
+        applied = client_config()
+        require(applied["general"]["EnableFirstPersonAppearance"] is True
+                and applied["general"]["DisableSelfHands"] is True
+                and applied["extra_player_render"]["DisablePlayerRenderThirdPerson"] is True
+                and applied["loading_state_screen"]["LoadingStatePosition"] == "BOTTOM_RIGHT",
+                "Apply did not persist settings across groups")
+        require((applied["general"]["ShowcaseModelMemoryMB"], applied["general"]["ShowcaseCacheExpiryDays"]) == (64, 0),
+                "Apply did not persist both performance settings")
+        send(viewer, "settings-edit save")
+        saved_config = client_config()
+        require(saved_config["general"]["SoundVolume"] == 63, "Save did not persist the configure-only edit")
+        require((saved_config["general"]["ShowcaseModelMemoryMB"], saved_config["general"]["ShowcaseCacheExpiryDays"]) == (64, 7),
+                "Save did not persist the revised cache expiry")
+        send(viewer, "settings-edit cancel")
+        require(client_config() == saved_config, "An undone or cancelled settings draft reached disk")
+        send(viewer, "settings-read saved")
+        note("First-person appearance defaulted off. Its checkbox and Apply wrote the client TOML. Undo and Cancel discarded drafts.")
+        note("The performance fields accepted keyboard input at 320x200, rejected invalid drafts, applied 64 MB and no time expiry, and reopened with the saved 64 MB and 7 days.")
+
     await_state("three upgraded clients ready", lambda: all(state(role).get("ready") == "1" for role in (PUBLISHER, *VIEWERS)))
+    if args.settings_only:
+        server("stage settings-only")
+        verify_settings_controls()
+        restart(viewer, suffix="-settings-restarted")
+        await_state("restarted settings client negotiates policy", lambda: state(viewer).get("ready") == "1")
+        send(viewer, "settings-read restarted")
+        require((client_config()["general"]["ShowcaseModelMemoryMB"],
+                 client_config()["general"]["ShowcaseCacheExpiryDays"]) == (64, 7),
+                "Performance settings did not survive a fresh client JVM")
+        note("A fresh client JVM read the saved 64 MB and 7-day settings through the game panel.")
+        return
     assert_legacy_config_hashes(work, signals)
     require_legacy_configs_unchanged(work)
     server("stage")
@@ -1439,29 +1516,7 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
 
     require_legacy_configs_unchanged(work)
 
-    viewer = "ViewerA"
-    config_path = work / viewer / "config/openysm_showcase_client-client.toml"
-
-    def client_config():
-        return tomllib.loads(config_path.read_text(encoding="utf-8"))
-
-    require(client_config()["general"]["EnableFirstPersonAppearance"] is False, "Fresh client first-person appearance was enabled")
-    send(viewer, "settings-disclaimer")
-    require(client_config()["general"]["DisclaimerShow"] is False, "Disclaimer acknowledgement did not write immediately")
-    send(viewer, "settings-edit apply")
-    applied = client_config()
-    require(applied["general"]["EnableFirstPersonAppearance"] is True
-            and applied["general"]["DisableSelfHands"] is True
-            and applied["extra_player_render"]["DisablePlayerRenderThirdPerson"] is True
-            and applied["loading_state_screen"]["LoadingStatePosition"] == "BOTTOM_RIGHT",
-            "Apply did not persist settings across groups")
-    send(viewer, "settings-edit save")
-    saved_config = client_config()
-    require(saved_config["general"]["SoundVolume"] == 63, "Save did not persist the configure-only edit")
-    send(viewer, "settings-edit cancel")
-    require(client_config() == saved_config, "An undone or cancelled settings draft reached disk")
-    send(viewer, "settings-read saved")
-    note("First-person appearance defaulted off. Its checkbox and Apply wrote the client TOML. Undo and Cancel discarded drafts.")
+    verify_settings_controls()
 
     await_state("ViewerA sees its isolated local model source", lambda: state(viewer).get("settingsSource") == "true")
     send(viewer, "settings-select")

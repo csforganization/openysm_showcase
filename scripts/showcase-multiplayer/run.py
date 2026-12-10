@@ -358,6 +358,7 @@ def main():
     mode.add_argument("--old-peer", type=Path, help="Run ViewerA with the historical .2 JAR and verify isolation.")
     mode.add_argument("--coinstall", type=Path, help="Require Fabric Loader to reject the supplied old JAR beside the standalone JAR.")
     mode.add_argument("--actions", action="store_true", help="Verify model playback, home permissions and reconnect appearance.")
+    parser.add_argument("--settings-only", action="store_true", help="With --actions, run only the client settings interaction and restart smoke.")
     mode.add_argument("--experience", action="store_true",
                       help="Verify visual continuity during a staged reconnect and the OP inspection UI.")
     mode.add_argument("--local-model", type=Path, help="Test an explicitly supplied folder, .ysm, .mxc, .zip or .7z model in isolated clients.")
@@ -391,6 +392,8 @@ def main():
     parser.add_argument("--evidence-dir", type=Path, help="Save the scenario, GameTest XML and I/O counters outside the temporary instance.")
     parser.add_argument("--keep-work", action="store_true", help="Retain the isolated instance and full logs for debugging.")
     args = parser.parse_args()
+    if args.settings_only and not args.actions:
+        parser.error("--settings-only requires --actions")
     if (args.lan_split or args.release_smoke) and not args.server_mod:
         parser.error("--lan-split and --release-smoke require split client and server JARs")
     if args.appearance_handshake == "older-server" and not args.server_mod:

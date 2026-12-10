@@ -2,8 +2,8 @@
 
 ## 产物与签名
 
-1. 在验证通过的源码提交上用 JDK 25 构建两份独立版本包。记录 Git commit、Minecraft / Fabric / JDK、客户端外包版本、服务端外包版本、core 版本和实际 SHA-256。[核心内容锁](<../../gradle/showcase-core-lock.json>) 中的旧条目不可改写；要引入新核心，先用新版本与 `-PshowcaseAllowNewCore=true` 生成开发候选，审查输出的成员摘要后追加新条目并重跑常规构建。正式构建与 CI 不开此选项。不要把 [构建说明](<../../README.md>) 所述开发单体放进发布目录。
-2. 只复制经同版登录验证的两份 JAR 到 `dist/releases/<版本>/` 的新发布目录，不在 `build/` 中保留唯一的正式签名副本。生成 `SHA256SUMS`，仅含两份文件的精确文件名；`sha256sum --check --strict SHA256SUMS` 必须成功。不要导入旧 JAR、模型、实例配置、存档或私钥，也不要原地覆盖已经签发的版本。
+1. 在验证通过的源码提交上用 JDK 25 构建一个通用客户端及 Windows x64、Linux x64（glibc）、macOS x64 的三份专服包。记录 Git commit、Minecraft / Fabric / JDK、客户端外包版本、服务端外包版本、core 版本和实际 SHA-256。[核心内容锁](<../../gradle/showcase-core-lock.json>) 中的旧条目不可改写；要引入新核心，先用新版本与 `-PshowcaseAllowNewCore=true` 生成开发候选，审查输出的成员摘要后追加新条目并重跑常规构建。正式构建与 CI 不开此选项。不要把 [构建说明](<../../README.md>) 所述开发单体放进发布目录。
+2. 验各目标上的 JNI 加载、公开传输和同版登录后，复制通过的整套四份 JAR 到 `dist/releases/<版本>/` 的新发布目录，不在 `build/` 中保留唯一的正式签名副本。生成 `SHA256SUMS`，仅含这四份 JAR 的精确文件名；`sha256sum --check --strict SHA256SUMS` 必须成功。不要导入旧 JAR、模型、实例配置、存档或私钥，也不要原地覆盖已经签发的版本。
 3. 让项目认可的发布者签名清单。签发主体验证以事先可信渠道提供的公钥指纹为准，不以打包文件夹内附带的陌生公钥或 Git 作者名作为信任来源。推荐 GPG 分离签名，签名不改动验收过的 JAR：
 
    ```sh
@@ -12,7 +12,7 @@
    sha256sum --check --strict SHA256SUMS
    ```
 
-4. 在独立验证环境，从项目可信渠道取得发布公钥与完整指纹，再同时验证签名、两包哈希、外包身份和字节相同的内嵌核心。不要从下载包自己声称的指纹建立信任。[验证工具](<../../scripts/verify-showcase-release.py>)需要 Python 3.11+、`gpg` 和 `gpgv`，不修改默认密钥环：
+4. 在独立验证环境，从项目可信渠道取得发布公钥与完整指纹，再同时验证签名、四包哈希、外包身份、专服目标和 JNI 架构，以及字节相同的内嵌核心。验签器也能读历史双包清单。不要从下载包自己声称的指纹建立信任。[验证工具](<../../scripts/verify-showcase-release.py>)需要 Python 3.11+、`gpg` 和 `gpgv`，不修改默认密钥环：
 
    ```sh
    python3 scripts/verify-showcase-release.py \

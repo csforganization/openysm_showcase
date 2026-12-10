@@ -451,6 +451,7 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("inspectionOwner=").append(look == null ? "" : look.player()).append('\n')
                 .append("inspectionPulls=").append(WireTap.INSPECTION_PULLS.get()).append('\n')
                 .append("inspectionStops=").append(WireTap.INSPECTION_STOPS.get()).append('\n')
+                .append("inspectionStatus=").append(ShowcaseClient.inspectionStatus()).append('\n')
                 .append("previewAvatar=").append(preview == null ? "" : preview.dummy()).append('\n')
                 .append("previewModel=").append(preview != null && preview.model()).append('\n')
                 .append("previewTexture=").append(preview == null ? "" : preview.texture()).append('\n')
@@ -783,6 +784,16 @@ public final class ScenarioClient implements ClientModInitializer {
             }
             case "limits-back" -> click(Minecraft.getInstance().gui.screen(), "gui.back");
             case "admin-close" -> ((ShowcaseAdminScreen) Minecraft.getInstance().gui.screen()).onClose();
+            case "inspection-memory-budget" -> {
+                // Forge Config API Port is nested in the actual runtime and not on the fixture's javac path.
+                try {
+                    var field = org.openysm.showcase.config.GeneralConfig.class.getField("SHOWCASE_MODEL_MEMORY_MB");
+                    Object value = field.get(null);
+                    value.getClass().getMethod("set", Object.class).invoke(value, Integer.valueOf(input[1]));
+                } catch (ReflectiveOperationException failure) {
+                    throw new IllegalStateException("Could not set the isolated inspection memory budget", failure);
+                }
+            }
             case "inspect-row", "inspect-cancel-on-pull" -> {
                 var screen = (ShowcaseAdminScreen) Minecraft.getInstance().gui.screen();
                 WireTap.preview = null;

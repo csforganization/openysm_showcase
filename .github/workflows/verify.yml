@@ -22,18 +22,21 @@ jobs:
           printf '02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239  %s\n' "$RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.15.2" >> "$GITHUB_PATH"
-      - name: Build and verify the two Fabric distributions
+      - name: Install the pinned Android NDK
+        run: sdkmanager --install 'ndk;28.2.13676358'
+      - name: Build and verify the Fabric distributions
         shell: bash
         run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           bash scripts/build-native.sh all
           ./gradlew build assembleShowcaseDistributions nativeSmokeTest --no-daemon
           cd build/showcase-distributions
           shopt -s nullglob
           client=(openysm-showcase-client-fabric-*.jar)
-          server=(openysm-showcase-server-fabric-*.jar)
-          [[ ${#client[@]} -eq 1 && ${#server[@]} -eq 1 ]]
-          sha256sum "${client[0]}" "${server[0]}" > SHA256SUMS
-          sha256sum --check --strict SHA256SUMS
+          servers=(openysm-showcase-server-fabric-*.jar)
+          [[ ${#client[@]} -eq 1 && ${#servers[@]} -eq 3 ]]
+          sha256sum "${client[@]}" "${servers[@]}" > SHA256SUMS
+          python3 -B ../../scripts/verify-showcase-release.py --manifest SHA256SUMS --unsigned-candidates
       - uses: actions/upload-artifact@v4
         with:
           name: openysm-showcase-fabric-26.2-candidates
@@ -47,6 +50,40 @@ jobs:
           name: native-resources
           path: build/native-resources/
           if-no-files-found: error
+
+  platform-codec:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, target: linux-x64}
+          - {os: windows-2025, target: windows-x64}
+          - {os: macos-15-intel, target: macos-x64}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          architecture: x64
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: openysm-showcase-fabric-26.2-candidates
+          path: build/showcase-distributions/
+      - name: Load the matching server package's bundled Zstandard codec
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          shopt -s nullglob
+          servers=(build/showcase-distributions/openysm-showcase-server-fabric-*-"$TARGET".jar)
+          [[ ${#servers[@]} -eq 1 ]]
+          python -B scripts/smoke-showcase-server-codec.py "${servers[0]}"
 
   native-smoke:
     needs: package

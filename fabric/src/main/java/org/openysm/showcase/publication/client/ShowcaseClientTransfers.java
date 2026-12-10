@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -56,6 +57,7 @@ final class ShowcaseClientTransfers {
         void uploadStatus(long intent, String status);
         void uploadSubmitted(long intent, String hash);
         void pullStatus(Wanted wanted, String status);
+        void pullBlocked(Wanted wanted, String status);
     }
 
     record Wanted(UUID owner, long revision, String hash, int packed, int unpacked, double distance,
@@ -119,6 +121,7 @@ final class ShowcaseClientTransfers {
     private final List<PullTransfer> pulls = new ArrayList<>(MAX_PULLS);
     private final Map<String, Loaded> assemblies = new HashMap<>();
     private final Map<String, Long> cooldowns = new HashMap<>();
+    private final Map<String, Long> inspectionCooldowns = new HashMap<>();
     private UploadOrder order;
     private UploadTransfer upload;
     private long pullId;
@@ -183,6 +186,7 @@ final class ShowcaseClientTransfers {
     void reset() {
         cancelUpload();
         cooldowns.clear();
+        inspectionCooldowns.clear();
         reportedPullFailure = false;
     }
 
@@ -193,6 +197,7 @@ final class ShowcaseClientTransfers {
         assemblies.values().forEach(loaded -> ShowcaseModels.release(loaded.assembly));
         assemblies.clear();
         cooldowns.clear();
+        inspectionCooldowns.clear();
         nextPullAttempt = 0;
     }
 
@@ -484,26 +489,44 @@ final class ShowcaseClientTransfers {
         }
         if (!start) return;
         noteCacheOwners(connection, demand.visibleSubjects());
-        flushCacheOwners(now);
-        if (wanted.isEmpty() || connection.tickNow() < nextPullAttempt) return;
-        int room = Math.min(MAX_PULLS, connection.limits().pullsPerClient()) - pulls.size();
-        if (room <= 0) return;
-        cooldowns.values().removeIf(until -> until <= connection.tickNow());
+        if (wanted.isEmpty()) return;
+        cooldowns.values().removeIf(until -> until <= now);
+        inspectionCooldowns.values().removeIf(until -> until <= now);
         if (connection.scope() == null) {
             wanted.values().forEach(item -> connection.pullStatus(item, "cache_unavailable"));
             return;
         }
-        var candidates = wanted.values().stream().filter(Wanted::canStart)
-                .filter(candidate -> !assemblies.containsKey(candidate.hash()) && !cooldowns.containsKey(candidate.hash()))
+        // Apply lane backoff before choosing the representative of a shared body. A cooling
+        // world request must not hide an eligible inspection of the same model, or vice versa.
+        var candidates = demand.visibleSubjects().stream()
+                .filter(candidate -> !assemblies.containsKey(candidate.hash()) && canAttempt(candidate, now,
+                        nextPullAttempt, cooldowns, inspectionCooldowns))
                 .filter(candidate -> pulls.stream().noneMatch(pull -> pull.target.hash().equals(candidate.hash())))
                 .sorted(Comparator.comparingDouble(Wanted::distance)).toList();
+        var considered = new HashSet<String>();
         for (Wanted next : candidates) {
-            if (pulls.size() >= Math.min(MAX_PULLS, connection.limits().pullsPerClient())) break;
-            if (!reserveModelMemory(connection, demand, next)) continue;
+            if (!considered.add(next.hash())) continue;
+            boolean interactive = next.distance() < 0;
+            if (!ShowcaseModelMemoryPolicy.fits(0, modelMemoryCost(next.unpacked()), modelMemoryBudgetBytes())) {
+                if (interactive) connection.pullBlocked(next, "model_memory_limit");
+                continue;
+            }
+            if (pulls.size() >= Math.min(MAX_PULLS, connection.limits().pullsPerClient())) continue;
+            if (!reserveModelMemory(connection, demand, next)) {
+                if (interactive) connection.pullBlocked(next, "model_memory_wait");
+                continue;
+            }
+            if (interactive) connection.pullStatus(next, "waiting");
             PullTransfer pull = new PullTransfer(connection, next);
             pulls.add(pull);
             pull.job = job(pullWorkers, () -> probe(pull));
         }
+    }
+
+    static boolean canAttempt(Wanted wanted, long tick, long worldBackoff,
+                              Map<String, Long> worldCooldowns, Map<String, Long> previewCooldowns) {
+        if (wanted.inspectionId() != 0) return previewCooldowns.getOrDefault(wanted.hash(), 0L) <= tick;
+        return tick >= worldBackoff && worldCooldowns.getOrDefault(wanted.hash(), 0L) <= tick;
     }
 
     private long modelMemoryBudgetBytes() {
@@ -714,6 +737,15 @@ final class ShowcaseClientTransfers {
         return assemble(pull, raw);
     }
 
+    int downloadPercent(Connection connection, Appearance look) {
+        for (PullTransfer pull : pulls) {
+            if (pull.cancelled || pull.connection != connection || !pull.requested
+                    || !pull.target.hash().equals(look.sha256()) || pull.target.packed() != look.packedBytes()) continue;
+            return (int) (pull.offset * 100L / pull.target.packed());
+        }
+        return -1;
+    }
+
     void part(Connection connection, PullPart part) {
         PullTransfer pull = find(connection, part.id());
         if (pull == null || !pull.requested) return;
@@ -829,16 +861,17 @@ final class ShowcaseClientTransfers {
         if (pull.target.inspectionId() == 0 && (status.equals("busy") || status.equals("cache_unavailable"))) {
             nextPullAttempt = Math.max(nextPullAttempt, pull.connection.tickNow() + wait);
         }
-        if (cooldowns.size() >= MAX_COOLDOWNS) {
-            var first = cooldowns.keySet().iterator();
+        var recentFailures = pull.target.inspectionId() == 0 ? cooldowns : inspectionCooldowns;
+        if (recentFailures.size() >= MAX_COOLDOWNS) {
+            var first = recentFailures.keySet().iterator();
             first.next();
             first.remove();
         }
-        cooldowns.put(pull.target.hash(), pull.connection.tickNow() + wait);
+        recentFailures.put(pull.target.hash(), pull.connection.tickNow() + wait);
         cancel(pull, true);
     }
 
-    void retry(String hash) { cooldowns.remove(hash); }
+    void retryInspection(String hash) { inspectionCooldowns.remove(hash); }
 
     private void noteCacheOwners(Connection connection, List<Wanted> visibleSubjects) {
         String scope = connection.scope();

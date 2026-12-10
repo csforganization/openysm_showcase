@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify an OpenPGP-signed Showcase installation pair against a pinned public signer."""
+"""Verify an OpenPGP-signed Showcase release against a pinned public signer."""
 
 import argparse
 import hashlib
@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,30 @@ import zipfile
 
 SHA_LINE = re.compile(rb"([a-f0-9]{64})  (openysm-showcase-(client|server)-fabric-[0-9A-Za-z.+-]+\.jar)")
 CORE = "openysm_showcase_core"
+TARGET_KEY = "openysm_showcase:target"
+ZSTD_JAR = "META-INF/jars/zstd-jni-1.6.0-1.jar"
+ZSTD_DESKTOP = {
+    "windows-x64": "win/amd64/libzstd-jni-1.6.0-1.dll",
+    "windows-arm64": "win/aarch64/libzstd-jni-1.6.0-1.dll",
+    "linux-x64": "linux/amd64/libzstd-jni-1.6.0-1.so",
+    "linux-arm64": "linux/aarch64/libzstd-jni-1.6.0-1.so",
+    "macos-x64": "darwin/x86_64/libzstd-jni-1.6.0-1.dylib",
+    "macos-arm64": "darwin/aarch64/libzstd-jni-1.6.0-1.dylib",
+}
+ZSTD_SERVER = {target: path for target, path in ZSTD_DESKTOP.items() if target.endswith("-x64")}
+CLIENT_NATIVES = {
+    **{path: target for target, path in ZSTD_DESKTOP.items()},
+    **{f"natives/openysm_showcase/{target}/libzstd-jni-1.6.0-1.so": target
+       for target in ("android-x64", "android-arm64")},
+    **{f"natives/openysm_showcase/{target}/{library}": target
+       for library, targets in {
+           "openysm-showcase-core.dll": ("windows-x64",),
+           "libopenysm-showcase-core.so": ("linux-x64", "linux-arm64", "android-x64", "android-arm64"),
+           "libopenysm-showcase-core.dylib": ("macos-x64", "macos-arm64"),
+       }.items() for target in targets},
+}
+LEGACY_CORE_VERSIONS = {f"1.0.0-dev.{n}" for n in range(1, 5)}
+NATIVE_LIBRARY = re.compile(r"\.(?:dll|dylib|jnilib|so(?:\.\d+)*)$", re.IGNORECASE)
 FINGERPRINT = re.compile(r"(?:[A-F0-9]{40}|[A-F0-9]{64})")
 INVALID_STATUS = {"BADSIG", "ERRSIG", "NO_PUBKEY", "EXPSIG", "EXPKEYSIG", "REVKEYSIG", "KEYEXPIRED", "SIGEXPIRED"}
 
@@ -77,24 +102,75 @@ def read_manifest(data):
         match = SHA_LINE.fullmatch(line)
         require(match is not None, "Expected a SHA-256 line for a client or server Fabric JAR, with no paths")
         digest, filename, side = (part.decode("ascii") for part in match.groups())
-        require(side not in roles, f"Repeated {side} entry")
-        roles[side] = (filename, digest)
-    require(set(roles) == {"client", "server"}, "Manifest must contain exactly one client JAR and one server JAR")
+        platform = next((target for target in ZSTD_DESKTOP if filename.endswith(f"-{target}.jar")), None)
+        role = platform if side == "server" and platform else side
+        require(role not in roles, f"Repeated {role} entry")
+        roles[role] = (filename, digest)
+    require(roles.keys() in ({"client", "server"}, {"client", *ZSTD_SERVER}),
+            "Expected one client and Windows, Linux and macOS x64 servers, or one historical client/server pair")
     return roles
 
 
-def inspect_pair(directory, roles):
-    cores = {}
-    for side, (filename, digest) in roles.items():
+def archive_files(archive):
+    members = [entry.filename for entry in archive.infolist() if not entry.is_dir()]
+    require(len(members) == len(set(members)), "Duplicate archive members")
+    return members
+
+
+def native_paths(archive):
+    for path in archive_files(archive):
+        if NATIVE_LIBRARY.search(path):
+            yield path
+        elif path.lower().endswith(".jar"):
+            with zipfile.ZipFile(io.BytesIO(archive.read(path))) as nested:
+                for item in native_paths(nested):
+                    yield f"{path}!/{item}"
+
+
+def check_abi(body, platform, path):
+    os_name, arch = platform.split("-")
+    valid = False
+    if os_name in ("linux", "android") and len(body) >= 64:
+        machine = 62 if arch == "x64" else 183
+        libc = b"libc.so.6\0" if os_name == "linux" else b"libc.so\0"
+        valid = (body[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<HH", body, 16) == (3, machine)
+                 and libc in body and (os_name != "android" or b"libc.so.6\0" not in body))
+    elif os_name == "windows" and len(body) >= 64 and body[:2] == b"MZ":
+        pe, = struct.unpack_from("<I", body, 60)
+        machine = 0x8664 if arch == "x64" else 0xAA64
+        valid = (pe + 26 <= len(body) and body[pe:pe + 4] == b"PE\0\0"
+                 and struct.unpack_from("<H", body, pe + 4)[0] == machine
+                 and struct.unpack_from("<H", body, pe + 22)[0] & 0x2000 != 0
+                 and struct.unpack_from("<H", body, pe + 24)[0] == 0x020B)
+    elif os_name == "macos" and len(body) >= 32 and body[:4] == b"\xcf\xfa\xed\xfe":
+        machine = 0x01000007 if arch == "x64" else 0x0100000C
+        valid = struct.unpack_from("<I", body, 4)[0] == machine and struct.unpack_from("<I", body, 12)[0] == 6
+    require(valid, f"Wrong or invalid native binary for {platform}: {path}")
+
+
+def inspect_release(directory, roles):
+    matrix = "server" not in roles
+    core_identity = None
+    client_codecs = {}
+    server_codecs = {}
+    server_versions = set()
+    for role, (filename, digest) in roles.items():
+        side = "client" if role == "client" else "server"
+        target = role if matrix and side == "server" else None
+        suffix = f"-{target}" if target else ""
         path = directory / filename
         require(path.is_file() and not path.is_symlink(), f"Missing regular artifact: {filename}")
         with path.open("rb") as stream:
             require(hashlib.file_digest(stream, "sha256").hexdigest() == digest, f"SHA-256 mismatch: {filename}")
             stream.seek(0)
             with zipfile.ZipFile(stream) as jar:
+                members = archive_files(jar)
                 meta = json.loads(jar.read("fabric.mod.json"))
                 require(meta.get("id") == f"openysm_showcase_{side}", f"Wrong Fabric distribution: {filename}")
-                require(filename == f"openysm-showcase-{side}-fabric-{meta.get('version')}.jar", f"Version mismatch: {filename}")
+                release_version = meta.get("version")
+                require(release_version and filename == f"openysm-showcase-{side}-fabric-{release_version}{suffix}.jar",
+                        f"Version mismatch: {filename}")
+                require(meta.get("custom", {}).get(TARGET_KEY) == target, f"Wrong target metadata: {filename}")
                 require(meta.get("environment") == ("client" if side == "client" else "*"), f"Wrong environment: {filename}")
                 nested = meta["jars"]
                 require(len(nested) == 1, f"Expected exactly one embedded core: {filename}")
@@ -102,29 +178,67 @@ def inspect_pair(directory, roles):
                 body = jar.read(entry)
                 with zipfile.ZipFile(io.BytesIO(body)) as core:
                     inner = json.loads(core.read("fabric.mod.json"))
+                    if matrix and core_identity is None:
+                        require(not list(native_paths(core)), "Embedded core contains platform-native libraries")
+                        require({"file": ZSTD_JAR} in inner["jars"], "Core does not register the shared zstd-jni Java bindings")
+                        with zipfile.ZipFile(io.BytesIO(core.read(ZSTD_JAR))) as zstd:
+                            require("com/github/luben/zstd/util/Native.class" in zstd.namelist(), "Missing zstd-jni Java bindings")
                 version = inner.get("version")
                 require(inner.get("id") == CORE and version and meta.get("depends", {}).get(CORE) == "=" + version,
                         f"Wrong embedded core pin: {filename}")
                 require(entry == f"META-INF/jars/openysm-showcase-core-{version}.jar", f"Wrong embedded core path: {filename}")
-                cores[side] = (version, hashlib.sha256(body).hexdigest())
-    require(cores["client"] == cores["server"], "The two signed release JARs do not embed byte-identical cores")
-    return cores["client"]
+                identity = (version, hashlib.sha256(body).hexdigest())
+                if core_identity is None:
+                    core_identity = identity
+                require(core_identity == identity, "Release JARs do not embed byte-identical cores")
+                if not matrix:
+                    require(version in LEGACY_CORE_VERSIONS, "Only historical releases may omit the server platform")
+                    continue
+                require(version not in LEGACY_CORE_VERSIONS, "Platform distributions must not reuse a historical core version")
+                require({item for item in members if item.lower().endswith(".jar")} == {entry},
+                        f"Unexpected outer nested JAR: {filename}")
+                expected = {ZSTD_SERVER[target]: target} if target else CLIENT_NATIVES
+                actual = {item for item in members if NATIVE_LIBRARY.search(item)}
+                require(actual == expected.keys(), f"Native members mismatch: {filename}")
+                for item, platform in expected.items():
+                    native = jar.read(item)
+                    check_abi(native, platform, item)
+                    if target:
+                        server_codecs[item] = hashlib.sha256(native).digest()
+                    elif item in ZSTD_SERVER.values():
+                        client_codecs[item] = hashlib.sha256(native).digest()
+                if target:
+                    server_versions.add(release_version)
+    if matrix:
+        require(len(server_versions) == 1, "Platform server versions differ")
+        require(client_codecs == server_codecs, "Desktop zstd-jni binaries differ between the client and platform servers")
+    return core_identity
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", type=Path, required=True, help="Signed SHA256SUMS beside both .jar files")
-    parser.add_argument("--signature", type=Path, required=True, help="Detached OpenPGP signature from the project signer")
-    parser.add_argument("--public-key", type=Path, required=True, help="The project signer's exported public key only")
-    parser.add_argument("--fingerprint", required=True, help="Full primary fingerprint from an independent trusted source")
+    parser.add_argument("--manifest", type=Path, required=True, help="SHA256SUMS beside the release JARs")
+    parser.add_argument("--signature", type=Path, help="Detached OpenPGP signature from the project signer")
+    parser.add_argument("--public-key", type=Path, help="The project signer's exported public key only")
+    parser.add_argument("--fingerprint", help="Full primary fingerprint from an independent trusted source")
+    parser.add_argument("--unsigned-candidates", action="store_true", help="Check the build matrix without authenticating a release")
     args = parser.parse_args()
-    fingerprint = args.fingerprint.replace(" ", "").upper()
-    require(FINGERPRINT.fullmatch(fingerprint), "Enter a full OpenPGP primary fingerprint, not a short key ID")
     manifest = args.manifest.read_bytes()
     roles = read_manifest(manifest)
-    signing_key = verify_signature(manifest, args.signature.read_bytes(), args.public_key.read_bytes(), fingerprint)
-    core_version, core_digest = inspect_pair(args.manifest.parent, roles)
-    print(f"Verified primary signer: {fingerprint}; signing key: {signing_key}")
+    signature_args = (args.signature, args.public_key, args.fingerprint)
+    if args.unsigned_candidates:
+        require(not any(signature_args) and "server" not in roles,
+                "Unsigned check accepts only the new build matrix and no signing options")
+    else:
+        require(all(signature_args), "Signed verification requires --signature, --public-key and --fingerprint")
+        fingerprint = args.fingerprint.replace(" ", "").upper()
+        require(FINGERPRINT.fullmatch(fingerprint), "Enter a full OpenPGP primary fingerprint, not a short key ID")
+        signing_key = verify_signature(manifest, args.signature.read_bytes(), args.public_key.read_bytes(), fingerprint)
+    core_version, core_digest = inspect_release(args.manifest.parent, roles)
+    if args.unsigned_candidates:
+        print("Checked unsigned build candidates; no signer was authenticated.")
+    else:
+        print(f"Verified primary signer: {fingerprint}; signing key: {signing_key}")
     for filename, digest in roles.values():
         print(f"{digest}  {filename}")
     print(f"Identical embedded core {core_version}: {core_digest}")

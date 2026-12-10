@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Partition Loom output into two Fabric packages and an identical nested runtime."""
+"""Partition Loom output into a universal client and platform-specific servers with one shared runtime."""
 
 import argparse
 from collections import defaultdict, deque
@@ -30,7 +30,28 @@ MIXINS = {
                "openysm_showcase_maid.mixins.json"),
     "server": ("openysm_showcase.server.mixins.json", "openysm_showcase_fabric.server.mixins.json"),
 }
-CLIENT_NATIVE = re.compile(r"(?:^|/)libopenysm-showcase-core\.(?:so|dylib)$|(?:^|/)openysm-showcase-core\.dll$")
+ZSTD_JAR = "META-INF/jars/zstd-jni-1.6.0-1.jar"
+ZSTD_DESKTOP = {
+    "windows-x64": "win/amd64/libzstd-jni-1.6.0-1.dll",
+    "windows-arm64": "win/aarch64/libzstd-jni-1.6.0-1.dll",
+    "linux-x64": "linux/amd64/libzstd-jni-1.6.0-1.so",
+    "linux-arm64": "linux/aarch64/libzstd-jni-1.6.0-1.so",
+    "macos-x64": "darwin/x86_64/libzstd-jni-1.6.0-1.dylib",
+    "macos-arm64": "darwin/aarch64/libzstd-jni-1.6.0-1.dylib",
+}
+ZSTD_ANDROID = {
+    f"natives/{ID}/{target}/libzstd-jni-1.6.0-1.so" for target in ("android-arm64", "android-x64")
+}
+RENDERER_NATIVES = {
+    f"natives/{ID}/{target}/{library}" for library, targets in {
+        "openysm-showcase-core.dll": ("windows-x64",),
+        "libopenysm-showcase-core.so": ("linux-x64", "linux-arm64", "android-x64", "android-arm64"),
+        "libopenysm-showcase-core.dylib": ("macos-x64", "macos-arm64"),
+    }.items() for target in targets
+}
+NDK_NOTICE = "META-INF/licenses/Android-NDK-LLVM-NOTICE.txt"
+TARGET_KEY = f"{ID}:target"
+NATIVE_LIBRARY = re.compile(r"\.(?:dll|dylib|jnilib|so(?:\.\d+)*)$", re.IGNORECASE)
 SEMVER = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
 
 
@@ -128,7 +149,56 @@ def write_zip(stream, entries):
             output.writestr(info, data, compresslevel=8)
 
 
-def mod_description(base, side, versions, nested):
+def strip_zstd_manifest(data):
+    # Drop the OSGi native metadata and its continuation lines; the Java bindings
+    # still use the original version and upstream resource names at runtime.
+    excluded = {b"bundle-nativecode", b"private-package"}
+    lines = []
+    drop = False
+    for line in data.splitlines():
+        if not line.startswith(b" "):
+            drop = line.partition(b":")[0].lower() in excluded
+        if not drop:
+            lines.append(line)
+    return b"\r\n".join(lines) + b"\r\n"
+
+
+def split_zstd(data):
+    entries = {}
+    natives = {}
+    with zipfile.ZipFile(BytesIO(data)) as archive:
+        for entry in archive.infolist():
+            if entry.is_dir():
+                continue
+            name = entry.filename
+            if name in entries or name in natives:
+                raise ValueError(f"Duplicate zstd-jni archive member: {name}")
+            content = archive.read(entry)
+            if NATIVE_LIBRARY.search(name):
+                if not content:
+                    raise ValueError(f"Empty zstd-jni binary: {name}")
+                natives[name] = content
+            else:
+                entries[name] = content
+    expected = set(ZSTD_DESKTOP.values())
+    if natives.keys() != expected:
+        raise ValueError(f"Unexpected zstd-jni targets: missing {sorted(expected - natives.keys())}, "
+                         f"extra {sorted(natives.keys() - expected)}")
+    manifest = "META-INF/MANIFEST.MF"
+    entries[manifest] = strip_zstd_manifest(entries[manifest])
+    # Distinguish this shared Java-only Fabric candidate from the historical
+    # nested zstd-jni JAR. Do not change the JNI ABI or upstream Java classes.
+    metadata = json.loads(entries["fabric.mod.json"])
+    if metadata["id"] != "com_github_luben_zstd-jni" or metadata["version"] != "1.6.0-1":
+        raise ValueError("Unexpected version or identity for bundled zstd-jni")
+    metadata["version"] = "1.6.0-1.openysm.1"
+    entries["fabric.mod.json"] = json.dumps(metadata, indent=2).encode() + b"\n"
+    java = BytesIO()
+    write_zip(java, entries)
+    return java.getvalue(), natives
+
+
+def mod_description(base, side, versions, nested, target=None):
     entrypoints = {
         "core": {"cardinal-components-entity": [PREFIX + "fabric.YsmComponents"]},
         "client": {"main": [PREFIX + CLIENT_CLASSES[0]], "client": [PREFIX + CLIENT_CLASSES[1]]},
@@ -151,6 +221,8 @@ def mod_description(base, side, versions, nested):
         result["custom"] = {"cardinal-components": [
             key for key in base["custom"]["cardinal-components"]
             if (key.rsplit(":", 1)[1] in ("star_models", "auth_models")) == (side == "core")]}
+    if target is not None:
+        result["custom"][TARGET_KEY] = target
     return json.dumps(result, indent=2, ensure_ascii=False).encode() + b"\n"
 
 
@@ -183,11 +255,29 @@ def partition(source, destination, jdeps, versions, core_lock=None, allow_new_co
         all_mixins = {name: side for side, entries in MIXINS.items() for name in entries}
         assert len(all_mixins) == sum(map(len, MIXINS.values()))
         declared_jars = {entry["file"] for entry in base["jars"]}
+        if ZSTD_JAR not in declared_jars:
+            raise ValueError(f"Missing bundled Zstandard declaration: {ZSTD_JAR}")
+        all_natives = ZSTD_ANDROID | RENDERER_NATIVES
+        seen = set()
         for entry in archive.infolist():
             path = entry.filename
-            if entry.is_dir() or path in ("fabric.mod.json", "META-INF/MANIFEST.MF"):
+            if entry.is_dir():
                 continue
-            if path.endswith(".class"):
+            if path in seen:
+                raise ValueError(f"Duplicate Loom archive member: {path}")
+            seen.add(path)
+            if path in ("fabric.mod.json", "META-INF/MANIFEST.MF"):
+                continue
+            if path == ZSTD_JAR:
+                partitions["core"][path], codec_natives = split_zstd(archive.read(entry))
+                continue
+            if path in all_natives or path == NDK_NOTICE:
+                if entry.file_size == 0:
+                    raise ValueError(f"Missing client native contents: {path}")
+                side = "client"
+            elif path.startswith("natives/") or NATIVE_LIBRARY.search(path):
+                raise ValueError(f"Unrecognized native resource: {path}")
+            elif path.endswith(".class"):
                 side = owner.get(class_name(path))
                 if side is None:
                     assert class_name(path).split("$", 1)[0] in DEVELOPMENT, path
@@ -200,8 +290,8 @@ def partition(source, destination, jdeps, versions, core_lock=None, allow_new_co
                 side = "client"
             elif path.startswith(("META-INF/licenses/", "data/", f"assets/{ID}/builtin/")) or path in declared_jars:
                 side = "core"
-            elif path.startswith(("assets/", "natives/")):
-                side = "client" if not path.rsplit("/", 1)[1].startswith("libzstd-jni-") else "core"
+            elif path.startswith("assets/"):
+                side = "client"
             elif path == base["icon"]:
                 for side in SIDES:
                     partitions[side][path] = archive.read(entry)
@@ -209,7 +299,9 @@ def partition(source, destination, jdeps, versions, core_lock=None, allow_new_co
             else:
                 raise ValueError(f"Resource has no distribution owner: {path}")
             partitions[side][path] = archive.read(entry)
-    assert all(not CLIENT_NATIVE.search(path) for side in ("core", "server") for path in partitions[side]), "Server includes renderer JNI"
+    missing = ({ZSTD_JAR, NDK_NOTICE} | all_natives) - seen
+    if missing:
+        raise ValueError(f"Missing Loom native resources: {', '.join(sorted(missing))}")
     core = BytesIO()
     partitions["core"]["fabric.mod.json"] = mod_description(base, "core", versions, declared_jars)
     if core_lock is not None:
@@ -223,13 +315,17 @@ def partition(source, destination, jdeps, versions, core_lock=None, allow_new_co
         print(f"Core {versions['core']}: member SHA-256 {fingerprint}")
     write_zip(core, partitions["core"])
     core_path = f"META-INF/jars/openysm-showcase-core-{versions['core']}.jar"
-    for side in ("client", "server"):
-        files = partitions[side]
-        files[core_path] = core.getvalue()
-        files["fabric.mod.json"] = mod_description(base, side, versions, (core_path,))
-        target = destination / f"openysm-showcase-{side}-fabric-{versions[side]}.jar"
-        write_zip(target, files)
-        print(f"{target.name}: {len(by_class[side])} side classes, {len(by_class['core'])} shared classes")
+    distributions = [("client", None, codec_natives)] + [
+        ("server", target, {path: codec_natives[path]})
+        for target, path in ZSTD_DESKTOP.items() if target.endswith("-x64")
+    ]
+    for side, target, natives in distributions:
+        files = partitions[side] | natives | {core_path: core.getvalue()}
+        files["fabric.mod.json"] = mod_description(base, side, versions, (core_path,), target)
+        suffix = f"-{target}" if target else ""
+        output = destination / f"openysm-showcase-{side}-fabric-{versions[side]}{suffix}.jar"
+        write_zip(output, files)
+        print(f"{output.name}: {len(by_class[side])} side classes, {len(by_class['core'])} shared classes")
 
 
 if __name__ == "__main__":

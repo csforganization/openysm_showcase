@@ -15,6 +15,7 @@ import org.openysm.showcase.internal.gui.OptionRow;
 import org.openysm.showcase.internal.gui.OptionScreen;
 import org.openysm.showcase.internal.gui.components.BooleanOptionRow;
 import org.openysm.showcase.internal.gui.components.EnumOptionRow;
+import org.openysm.showcase.internal.gui.components.IntegerOptionRow;
 import org.openysm.showcase.internal.gui.components.SliderOptionRow;
 
 import java.util.List;
@@ -38,7 +39,14 @@ public class ExtraPlayerConfigScreen extends OptionScreen {
     }
 
     @Override
+    protected boolean canApply() {
+        return groups.stream().flatMap(group -> group.getRows().stream())
+                .noneMatch(row -> row instanceof IntegerOptionRow integerRow && !integerRow.isValid());
+    }
+
+    @Override
     protected boolean onApply() {
+        if (!canApply()) return false;
         var options = groups.stream().flatMap(group -> group.getRows().stream())
                 .<Option<?>>map(OptionRow::getOption).toList();
         try {
@@ -51,6 +59,12 @@ public class ExtraPlayerConfigScreen extends OptionScreen {
                     Component.translatable("gui.openysm_showcase.config.save_retry"));
             return false;
         }
+    }
+
+    @Override
+    public void removed() {
+        if (getFocused() instanceof IntegerOptionRow) clearFocus();
+        super.removed();
     }
 
     private void openHud() {
@@ -87,7 +101,13 @@ public class ExtraPlayerConfigScreen extends OptionScreen {
                 .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("disable_vehicle_model", GeneralConfig.DISABLE_VEHICLE_MODEL)))
                 .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("disable_external_first_person_anim", GeneralConfig.DISABLE_EXTERNAL_FP_ANIM)));
 
+        Component megabytes = Component.literal("MB");
         OptionGroup performance = new OptionGroup("performance")
+                .add(new IntegerOptionRow(0, 0, 0, 22, "showcase_model_memory", GeneralConfig.SHOWCASE_MODEL_MEMORY_MB,
+                        megabytes, megabytes))
+                .add(new IntegerOptionRow(0, 0, 0, 22, "showcase_cache_expiry", GeneralConfig.SHOWCASE_CACHE_EXPIRY_DAYS,
+                        Component.translatable("gui.openysm_showcase.config.cache_days"),
+                        Component.translatable("gui.openysm_showcase.config.cache_forever")))
                 .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("lazy_model_loading", GeneralConfig.LAZY_MODEL_LOADING)))
                 .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("use_compatibility_renderer", GeneralConfig.USE_COMPATIBILITY_RENDERER)));
 

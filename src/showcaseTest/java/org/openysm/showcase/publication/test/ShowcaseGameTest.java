@@ -514,16 +514,18 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
                 }
             }
             case "far" -> command(server, "execute in minecraft:the_nether run tp ViewerA 352 140 352 0 0");
-            case "op", "op-viewer-a" -> {
-                ServerPlayer player = server.getPlayerList().getPlayer(action.equals("op") ? "ViewerB" : "ViewerA");
+            case "op", "op-viewer-a", "op-publisher" -> {
+                String target = action.equals("op") ? "ViewerB" : action.equals("op-publisher") ? "Publisher" : "ViewerA";
+                ServerPlayer player = server.getPlayerList().getPlayer(target);
                 server.getPlayerList().op(new NameAndId(player.getGameProfile()),
                         Optional.of(LevelBasedPermissionSet.OWNER), Optional.empty());
                 if (!Commands.LEVEL_ADMINS.check(player.permissions())) {
                     throw new IllegalStateException("Fixture OP promotion failed");
                 }
             }
-            case "deop", "deop-viewer-a" -> {
-                ServerPlayer player = server.getPlayerList().getPlayer(action.equals("deop") ? "ViewerB" : "ViewerA");
+            case "deop", "deop-viewer-a", "deop-publisher" -> {
+                String target = action.equals("deop") ? "ViewerB" : action.equals("deop-publisher") ? "Publisher" : "ViewerA";
+                ServerPlayer player = server.getPlayerList().getPlayer(target);
                 server.getPlayerList().deop(new NameAndId(player.getGameProfile()));
                 if (Commands.LEVEL_ADMINS.check(player.permissions())) {
                     throw new IllegalStateException("Fixture OP removal failed");

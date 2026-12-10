@@ -152,9 +152,9 @@ public abstract class OptionScreen extends Screen {
         tabScrollDisplay = 0;
 
         int footerY = panelBottom - 56;
-        int btnW = 70;
-        int btnH = 20;
         int gap = 4;
+        int btnW = Math.max(1, Math.min(70, (totalWidth - 3 * gap) / 4));
+        int btnH = 20;
         cancelBtn = new FooterButton(panelRight - btnW, footerY, btnW, btnH, Component.translatable("gui.openysm_showcase.config.cancel"), this::onCancel);
         saveBtn = new FooterButton(cancelBtn.getX() - btnW - gap, footerY, btnW, btnH, Component.translatable("gui.openysm_showcase.config.save"), this::onSave);
         applyBtn = new FooterButton(saveBtn.getX() - btnW - gap, footerY, btnW, btnH, Component.translatable("gui.openysm_showcase.config.apply"), this::onApply);
@@ -201,6 +201,7 @@ public abstract class OptionScreen extends Screen {
 
     protected void selectGroup(OptionGroup group) {
         if (activeGroup == group && !activeRows.isEmpty()) return;
+        if (getFocused() instanceof OptionRow<?>) setFocused(null);
         for (OptionRow<?> r : activeRows) r.closeOverlay();
         activeRows.clear();
         activeGroup = group;
@@ -247,6 +248,10 @@ public abstract class OptionScreen extends Screen {
     protected boolean anyDirty() {
         for (OptionGroup g : groups) if (g.isDirty()) return true;
         return false;
+    }
+
+    protected boolean canApply() {
+        return true;
     }
 
     protected boolean onApply() {
@@ -304,8 +309,9 @@ public abstract class OptionScreen extends Screen {
             }
         }
 
-        boolean dirty = anyDirty();
-        applyBtn.active = dirty;
+        boolean valid = canApply();
+        applyBtn.active = valid && anyDirty();
+        saveBtn.active = valid;
         undoBtn.active = activeGroup != null && activeGroup.isDirty();
 
         super.extractRenderState(g, mouseX, mouseY, partialTick);
@@ -501,6 +507,7 @@ public abstract class OptionScreen extends Screen {
                     return true;
                 }
             }
+            if (getFocused() instanceof OptionRow<?>) setFocused(null);
             return true;
         }
         return super.mouseClicked(event, doubleClick);

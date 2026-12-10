@@ -348,8 +348,16 @@ public final class ShowcaseAdminScreen extends Screen {
         }
         if (assembly == null) {
             String failure = look.kind() == Kind.CUSTOM ? ShowcaseClient.inspectionStatus() : "";
-            if (!failure.isEmpty() && !"waiting".equals(failure)) {
+            int progress = look.kind() == Kind.CUSTOM ? ShowcaseClient.inspectionDownloadPercent() : -1;
+            if ("model_memory_wait".equals(failure)) {
+                preview.showMessage(status(failure));
+                inspectionFailed = false;
+            } else if (!failure.isEmpty() && !"waiting".equals(failure)) {
                 showAssetFailure(status(failure));
+            } else if (progress >= 0) {
+                preview.showMessage(progress == 100 ? text("admin.preview_assembling")
+                        : text("admin.preview_downloading", progress + "%"));
+                inspectionFailed = false;
             } else if (timedOut()) {
                 showAssetFailure(text("admin.preview_slow"));
             } else {

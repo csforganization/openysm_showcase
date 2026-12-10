@@ -21,6 +21,7 @@ def desktopZstdTargets = [
     'linux/amd64': 'so', 'linux/aarch64': 'so',
     'darwin/x86_64': 'dylib', 'darwin/aarch64': 'dylib'
 ]
+def showcaseServerTargets = ['windows-x64', 'linux-x64', 'macos-x64']
 def desktopZstdLibraries = desktopZstdTargets.collect { path, extension ->
     "${path}/libzstd-jni-${zstdVersion}.${extension}".toString()
 } as Set
@@ -295,15 +296,15 @@ tasks.register('verifyStandaloneJar') {
     }
 }
 
-// The root Loom JAR is an internal regression fixture. Only these two artifacts are distributions.
+// The root Loom JAR is an internal regression fixture, not a distribution.
 def sideVersions = [
-    core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.4'),
-    client: providers.gradleProperty('showcaseClientVersion').orElse('1.2.0-dev.38+mc26.2'),
-    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.0-dev.39+mc26.2')
+    core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.5'),
+    client: providers.gradleProperty('showcaseClientVersion').orElse('1.2.0-dev.39+mc26.2'),
+    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.0-dev.40+mc26.2')
 ]
 tasks.register('assembleShowcaseDistributions', Exec) {
     group = 'build'
-    description = 'Build independently versioned client and server Fabric JARs with one embedded runtime.'
+    description = 'Build one universal client and three x64 platform server Fabric JARs with one embedded runtime.'
     dependsOn tasks.named('jar'), tasks.named('verifyNativeJar')
     def source = tasks.named('jar', Jar).flatMap { it.archiveFile }
     def packer = layout.projectDirectory.file('scripts/package-showcase-sides.py')
@@ -316,8 +317,12 @@ tasks.register('assembleShowcaseDistributions', Exec) {
     inputs.file(coreLock)
     inputs.property('allowNewCore', allowNewCore)
     sideVersions.each { side, sideVersion -> inputs.property("${side}Version", sideVersion) }
-    outputs.files(sideVersions.findAll { side, ignored -> side != 'core' }.collect { side, sideVersion ->
-        output.zip(sideVersion) { directory, v -> directory.file("openysm-showcase-${side}-fabric-${v}.jar") }
+    inputs.property('showcaseServerTargets', showcaseServerTargets)
+    outputs.file(output.zip(sideVersions.client) { directory, v ->
+        directory.file("openysm-showcase-client-fabric-${v}.jar")
+    })
+    outputs.files(showcaseServerTargets.collect { target ->
+        output.zip(sideVersions.server) { directory, v -> directory.file("openysm-showcase-server-fabric-${v}-${target}.jar") }
     })
     doFirst {
         def javaHome = launcher.get().metadata.installationPath
