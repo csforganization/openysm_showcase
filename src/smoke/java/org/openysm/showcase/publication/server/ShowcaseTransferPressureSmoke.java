@@ -62,8 +62,8 @@ public final class ShowcaseTransferPressureSmoke {
         long cost = org.openysm.showcase.publication.ShowcaseModelMemoryPolicy.estimatedBytes(unpacked);
         check(cost == unpacked && org.openysm.showcase.publication.ShowcaseModelMemoryPolicy.fits(0, cost, 30_000_000),
                 "Each unpacked byte is charged once; a 24 MB model must fit even an existing 30 MB budget");
-        check(org.openysm.showcase.config.GeneralConfig.DEFAULT_SHOWCASE_MODEL_MEMORY_MB == 128,
-                "The default client model budget is 128 MB");
+        check(org.openysm.showcase.config.GeneralConfig.DEFAULT_SHOWCASE_MODEL_MEMORY_MB == 512,
+                "The default client model loading budget is 512 MB");
         System.out.println("Showcase crowded model memory policy passed");
     }
 

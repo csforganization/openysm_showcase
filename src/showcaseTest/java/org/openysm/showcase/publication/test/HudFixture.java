@@ -207,7 +207,7 @@ final class HudFixture {
 
         void checkInvalidPerformance(Minecraft client) {
             showPerformance();
-            checkPerformance(30, 14);
+            checkPerformance(512, 14);
             for (String invalid : new String[]{"0", "4097"}) rejectPerformance(client, MODEL_MEMORY, invalid);
             typePerformance(MODEL_MEMORY, "4096");
             checkPerformance(4096, 14);
@@ -215,7 +215,7 @@ final class HudFixture {
             typePerformance(CACHE_EXPIRY, "2147483647");
             checkPerformance(4096, Integer.MAX_VALUE);
             clickCenter(this, undoBtn);
-            checkPerformance(30, 14);
+            checkPerformance(512, 14);
         }
 
         private void rejectPerformance(Minecraft client, String key, String invalid) {
