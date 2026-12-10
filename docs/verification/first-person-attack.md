@@ -15,7 +15,7 @@
 
 ## 构建与范围
 
-最终安装包 `1.2.0-dev.29+mc26.2` 的 SHA-256 为 `66f22908b7bcc6a5d96729dba0ef8fcf6c12757d37fd386454cb6037af633f20`。构建使用 `build verifyNativeJar nativeSmokeTest showcasePressureTest`。真实多人回放使用 Fabric Loader `0.19.3`、Fabric API `0.154.0+26.2` 和 Java 25，酒狐分别使用原生及 Java 渲染器。玩家回放覆盖离屏返回、死亡重生、重连和换模。测量日志、GameTest 报告、实机截图和合成样本位于 `dist/dev29-verification/`。
+最终安装包 `1.2.0-dev.29+mc26.2` 的 SHA-256 为 `66f22908b7bcc6a5d96729dba0ef8fcf6c12757d37fd386454cb6037af633f20`。构建使用 `build verifyNativeJar nativeSmokeTest showcasePressureTest`。真实多人回放使用 Fabric Loader `0.19.3`、Fabric API `0.154.0+26.2` 和 Java 25，酒狐分别使用原生及 Java 渲染器。玩家回放覆盖离屏返回、死亡重生、重连和换模。测量日志、GameTest 报告、实机截图和合成样本位于 `dist/archives/legacy-single-jar/dev29-verification/`。
 
 同一安装包的独立专服在 `192.168.3.4:25565` 验证了 `limao996` 登录、协议 15 和 4 级 OP。dev.28 各维度正常保存，归档校验覆盖 1,556 个条目。首次启动时原局域网地址暂时离线，地址恢复后完成了同包试登。
 

@@ -2,7 +2,7 @@
 
 OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环境为 **Minecraft 26.2** 和 **Java 25**。客户端包 ID 为 `openysm_showcase_client`，服务端包 ID 为 `openysm_showcase_server`；两包各自带一份内嵌核心，无需安装第三个包。共享核心提供协议、模型格式与两端都用到的依赖；渲染加载器、渲染库、外观磁盘缓存和内存预算仅在客户端包内。
 
-[安装](#安装按运行角色选包) · [版本与 CFS 升级](#当前-cfs-与待验收发布候选) · [玩家上手](#玩家上手) · [车万女仆](#车万女仆) · [公开外观](#公开外观) · [源码构建](#从源码构建) · [发布与回退](<docs/verification/showcase-release-runbook.md>) · [历史档案](<docs/archive/README.md>)
+[源码在哪](<docs/SOURCE-LAYOUT.md>) · [安装](#安装按运行角色选包) · [版本与 CFS 升级](#当前-cfs-与待验收发布候选) · [玩家上手](#玩家上手) · [车万女仆](#车万女仆) · [公开外观](#公开外观) · [源码构建](#从源码构建) · [发布与回退](<docs/verification/showcase-release-runbook.md>) · [历史档案](<docs/archive/README.md>)
 
 ## 安装：按运行角色选包
 
@@ -18,11 +18,11 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 
 ## 当前 CFS 与待验收发布候选
 
-- **CFS 现用基线（上次实测，不是本次在线探测）：**客户端 `1.2.0-dev.40+mc26.2`，服务端 `1.2.0-dev.41+mc26.2`。
+- **上一套 CFS 局域网测试服（已退役）：**当时验收配对为客户端 `1.2.0-dev.40+mc26.2`、服务端 `1.2.0-dev.41+mc26.2`。仓库目前不运行局域网测试服。
 - **本次候选（未发布、未上线）：**客户端 `1.2.0-dev.41+mc26.2`，服务端 `1.2.0-dev.42+mc26.2`，共享核心 `1.0.0-dev.7`。Linux x64 已完成最终 CFS 验证；Windows 和 macOS x64 仅构建及归档结构检查，未做游戏实测。见[候选验收记录](<docs/verification/showcase-maid-death-expiry.md>)。
 - **当前协议：**公开外观 `appearance_v17`，正文 LOOK v5，服务端模型目录 `directory_v2`。两端外包独立定版；版本号相同不是协议检查的替代品。缺少匹配的公开频道时不能公开，仍可用本地外观；频道已匹配但尚未收到回复时，客户端会低频重试。[历史协议与安装实测](<docs/verification/showcase-split-compatibility.md>)只证明其中列出的组合。若日志报 Zstandard 加载故障，查看首条 Showcase 异常的 `Caused by`，区分缺失本地库与接口版本冲突。
 
-从当前 CFS 双包升级时，需要协调两端：玩家客户端 **dev.40 → dev.41**（新版女仆外观保留设置界面），服主服务端 **dev.41 → dev.42**（记录女仆实际死亡并执行保留期限）；只在管理员确认切换时更换对应侧 JAR，现服玩家现在不必换包。不要把两侧同名的 `dev.41` 当成同一个包，也不要假定新旧混搭已经验收。保留原实例及数据，服主按[发布与回退手册](<docs/verification/showcase-release-runbook.md>)隔离验收、备份和切换。
+从当前 CFS 双包升级时，需要协调两端：玩家客户端 **dev.40 → dev.41**（新版女仆外观保留设置界面），服主服务端 **dev.41 → dev.42**（记录女仆实际死亡并执行保留期限）；下一次开服时应协调两端一同换包。不要把两侧同名的 `dev.41` 当成同一个包，也不要假定新旧混搭已经验收。保留原实例及数据，服主按[发布与回退手册](<docs/verification/showcase-release-runbook.md>)隔离验收、备份和切换。
 
 ## 玩家上手
 

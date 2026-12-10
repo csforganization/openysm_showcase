@@ -22,4 +22,4 @@
 
 冻结的最终 JAR 为 `openysm-showcase-fabric-1.2.0-dev.31+mc26.2.jar`，SHA-256 `48a357fe754e26ad6251a910d6147f36d8072763f8e8b2fc47400e5f894d4991`。该字节版本通过构建、四项 GameTest、`verifyNativeJar`、`nativeSmokeTest` 和 `showcasePressureTest`。同 SHA 实机回放覆盖：新长矛与三叉戟、只在 use 动作中打开持物网格的负例、酒狐三种相关物品和地图、头部/躯干误入特效负例、嵌套的未显式逐帧标记 FX、副手盾牌、爽世吉他、芙宁娜新旧持物 selector；原生和 Java 后端的 3 客户端公开视角；Tsumugi 女仆以及最低依赖 Loader 0.19.3 / API 0.154.0+26.2 的公开动作回归。未发现协议或原资源改动。
 
-自动断言及帧截图保存在 [dev.31 验收证据](<../../dist/dev31-verification/isolated-e2e.json>)，包含输入酒狐资产指纹、测试日志、骨骼计数和截图索引；样本目录原始 `.ysm` 未打入安装包或证据包。
+自动断言及帧截图保存在 [dev.31 验收证据](<../../dist/archives/legacy-single-jar/dev31-verification/isolated-e2e.json>)，包含输入酒狐资产指纹、测试日志、骨骼计数和截图索引；样本目录原始 `.ysm` 未打入安装包或证据包。
