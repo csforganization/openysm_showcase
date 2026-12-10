@@ -68,14 +68,14 @@ def write_if_matches(archive, entry, target, sha256):
     target.write_bytes(data)
 
 
-def launch_inputs(home, work, versions=(LOADER, API, GAMETEST)):
+def launch_inputs(home, work, versions=(LOADER, API, GAMETEST), api_override=None):
     loader_version, api_version, gametest_version = versions
     loom = home / "caches/fabric-loom"
     cache = home / "caches/modules-2/files-2.1"
     minecraft = loom / MC
     version = json.loads((minecraft / "mojang_minecraft_info.json").read_text())
     loader = artifact(cache, f"net.fabricmc:fabric-loader:{loader_version}")
-    api = artifact(cache, f"net.fabricmc.fabric-api:fabric-api:{api_version}")
+    api = api_override if api_override is not None else artifact(cache, f"net.fabricmc.fabric-api:fabric-api:{api_version}")
     gametest = artifact(cache, f"net.fabricmc.fabric-api:fabric-gametest-api-v1:{gametest_version}")
     with zipfile.ZipFile(loader) as archive:
         fabric = json.loads(archive.read("fabric-installer.json"))
@@ -114,7 +114,8 @@ def classpath(paths):
     return os.pathsep.join(str(path) for path in paths)
 
 
-def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), compile_sides=(), requirements=None):
+def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), compile_sides=(), requirements=None,
+                  regular_dedicated=False):
     api_jars = []
     with zipfile.ZipFile(api) as archive:
         for entry in archive.namelist():
@@ -150,6 +151,9 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
         metadata["depends"].update({mod_id: "*" for mod_id in requirements})
     mixin_name, = metadata["mixins"]
     mixins = json.loads((source / "resources" / mixin_name).read_text())
+    if regular_dedicated:
+        metadata["entrypoints"]["server"] = metadata["entrypoints"].pop("fabric-gametest")
+        mixins.pop("server")  # The normal dedicated player limit is set in server.properties.
     if mode == "release-smoke":
         metadata["environment"] = "client"
         metadata["entrypoints"] = {"client": ["org.openysm.showcase.publication.test.ReleaseProbeClient"]}
@@ -271,13 +275,15 @@ def start_display(stack, executable, work, env):
     raise RuntimeError("Could not start an isolated Xvfb display")
 
 
-def setup_instance(directory, mods):
+def setup_instance(directory, mods, config=None):
     directory.mkdir()
     (directory / "home").mkdir()
     target = directory / "mods"
     target.mkdir()
     for mod in mods:
         (target / mod.name).symlink_to(mod)
+    if config is not None and config.is_dir():
+        shutil.copytree(config, directory / "config")
 
 
 def copy_historical_jar(source, work):
@@ -366,7 +372,9 @@ def main():
     mode.add_argument("--maid-mod", type=Path, metavar="PATH",
                       help="Verify real per-maid appearance with the Tsumugi 1.0.24+mc26.2 JAR.")
     parser.add_argument("--maid-model", type=Path, metavar="YSM", help="With --maid-mod, replay sitting and standing using a supplied .ysm in an isolated client.")
-    parser.add_argument("--maid-item-smoke", action="store_true", help="With --maid-mod, stop after confirming the dedicated server received a creative-inventory mod item.")
+    parser.add_argument("--maid-item-smoke", action="store_true", help="With --maid-mod or --cfs-mods, verify the dedicated server received a creative-inventory mod item.")
+    parser.add_argument("--cfs-mods", type=Path, metavar="DIR",
+                        help="Stage the CFS source mods read-only for split --maid-item-smoke, --release-smoke, or --experience --bundled-models --model-motion.")
     parser.add_argument("--maid-config-api", type=Path, metavar="PATH",
                         help="Tsumugi's Forge Config API Port JAR (defaults to the sole matching sibling JAR).")
     parser.add_argument("--action-source", type=Path, help="Use an exported MXC of the generated action fixture with --actions.")
@@ -389,10 +397,20 @@ def main():
         parser.error("--appearance-handshake older-server requires --server-mod with an older protocol")
     if args.maid_model and (not args.maid_mod or args.maid_model.suffix.lower() != ".ysm"):
         parser.error("--maid-model requires --maid-mod and a .ysm file")
+    if args.cfs_mods:
+        bundled_motion = args.experience and args.bundled_models and args.model_motion
+        if not args.server_mod or not (args.maid_item_smoke or args.release_smoke or bundled_motion):
+            parser.error("--cfs-mods requires split JARs and the maid-item, release, or bundled model-motion smoke")
+        if args.maid_mod or args.maid_config_api or args.minimum_fabric:
+            parser.error("--cfs-mods supplies Tsumugi and its dependencies; do not use --maid-mod, --maid-config-api or --minimum-fabric")
+        if args.maid_item_smoke and any((args.bind_smoke, args.lan_split, args.appearance_handshake, args.old_peer,
+                                       args.coinstall, args.actions, args.experience, args.local_model, args.staged_upload,
+                                       args.stress_rounds, args.default_mode, args.restart_policy, args.migrate_policy)):
+            parser.error("CFS --maid-item-smoke cannot be combined with another scenario")
     if args.maid_config_api and not args.maid_mod:
         parser.error("--maid-config-api requires --maid-mod")
-    if args.maid_item_smoke and (not args.maid_mod or args.maid_model):
-        parser.error("--maid-item-smoke requires --maid-mod and cannot be combined with --maid-model")
+    if args.maid_item_smoke and (not (args.maid_mod or args.cfs_mods) or args.maid_model or args.release_smoke):
+        parser.error("--maid-item-smoke requires --maid-mod or --cfs-mods and cannot be combined with --maid-model or --release-smoke")
     if args.action_source and (not args.actions or args.action_source.suffix.lower() != ".mxc"):
         parser.error("--action-source requires --actions and an MXC file")
     if args.bundled_models and not args.experience:
@@ -423,7 +441,20 @@ def main():
         print("Isolated loopback impairment: 45 ms ± 7 ms per packet, 0.2% loss, seed 4602.", flush=True)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     signal.signal(signal.SIGHUP, signal.default_int_handler)
+    if args.cfs_mods:
+        sys.dont_write_bytecode = True
+        from cfs_modpack import outside_instance
+        # tempfile.gettempdir() can probe a candidate by writing to it.
+        for name in ("TMPDIR", "TEMP", "TMP"):
+            if os.environ.get(name):
+                outside_instance(Path(os.environ[name]), args.cfs_mods)
+        if args.evidence_dir is not None:
+            outside_instance(args.evidence_dir, args.cfs_mods)
+            if args.evidence_dir.resolve().exists():
+                raise RuntimeError(f"Evidence directory already exists: {args.evidence_dir}")
     temporary_root = Path(tempfile.gettempdir()).resolve()
+    if args.cfs_mods:
+        outside_instance(temporary_root, args.cfs_mods)
     with ExitStack() as cleanup:
         if args.keep_work:
             location = tempfile.mkdtemp(prefix="openysm-showcase-", dir=temporary_root)
@@ -447,7 +478,7 @@ def export_evidence(work, destination):
     if destination.is_relative_to(work):
         raise RuntimeError("Evidence directory must be outside the isolated instance")
     destination.mkdir(parents=True, exist_ok=False)
-    for source in (work / "scenario.txt", *sorted(work.glob("gametest*.xml")),
+    for source in (work / "scenario.txt", work / "cfs-modpack/cfs-modpack.json", *sorted(work.glob("gametest*.xml")),
                    work / "signals/server-io-stats", work / "signals/inspection-custom.png",
                    work / "signals/inspection-renderer-version.png", work / "signals/inspection-transfer-limits.png",
                    work / "signals-restarted/inspection-offline.png",
@@ -459,8 +490,8 @@ def export_evidence(work, destination):
     print(f"Showcase evidence: {destination}", flush=True)
 
 
-def run_release_smoke(args, work, client, server, java_options, env, main_class, api, natives, assets, asset_index,
-                      client_mod, server_mod, fixture):
+def run_release_smoke(args, work, client, server, java_options, env, main_class, natives, assets, asset_index,
+                      client_mod, server_mod, fixture, client_extras, server_extras, server_config):
     if (os.readlink("/proc/self/ns/net") == os.environ.get("OPENYSM_SHOWCASE_PARENT_NET_NS")
             or {name for _, name in socket.if_nameindex()} != {"lo"}):
         raise RuntimeError("Release smoke must run in its own loopback-only network namespace")
@@ -469,8 +500,8 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
     signals = work / "signals"
     signals.mkdir()
     host, visitor = work / "server", work / account
-    setup_instance(host, [server_mod, api])
-    setup_instance(visitor, [client_mod, api, fixture])
+    setup_instance(host, [server_mod, *server_extras], server_config)
+    setup_instance(visitor, [client_mod, fixture, *client_extras])
     (host / "eula.txt").write_text("eula=true\n")
     (host / "server.properties").write_text(
         "server-ip=127.0.0.1\nserver-port=25565\nonline-mode=false\nop-permission-level=4\n"
@@ -614,25 +645,44 @@ def run_lan_split(args, work, client, java_options, env, client_main, api, nativ
 
 
 def run(args, work):
-    source_mod = args.mod.resolve(strict=True)
-    mod = work / ("fixture-input-" + source_mod.name)
-    shutil.copyfile(source_mod, mod)
+    cfs = server_config = None
+    if args.cfs_mods:
+        import cfs_modpack
+        stage = work / "cfs-modpack"
+        cfs = cfs_modpack.stage(args.cfs_mods, stage, {"client": args.mod, "server": args.server_mod})
+        server_config = stage / "server/config"
+        mod = cfs["client"].pop("openysm_showcase_client")
+        server_mod = cfs["server"].pop("openysm_showcase_server")
+    else:
+        source_mod = args.mod.resolve(strict=True)
+        mod = work / ("fixture-input-" + source_mod.name)
+        shutil.copyfile(source_mod, mod)
+        server_mod = mod
+        if args.server_mod:
+            server_source = args.server_mod.resolve(strict=True)
+            server_mod = work / ("server-input-" + server_source.name)
+            shutil.copyfile(server_source, server_mod)
     print(f"OpenYSM SHA-256: {hashlib.sha256(mod.read_bytes()).hexdigest()}", flush=True)
-    server_mod = mod
     if args.server_mod:
-        server_source = args.server_mod.resolve(strict=True)
-        server_mod = work / ("server-input-" + server_source.name)
-        shutil.copyfile(server_source, server_mod)
         print(f"Dedicated server OpenYSM SHA-256: {hashlib.sha256(server_mod.read_bytes()).hexdigest()}", flush=True)
     restart_policy = args.restart_policy or args.migrate_policy
     java_home = args.jdk or os.environ.get("JAVA_HOME")
     java = str(Path(java_home).resolve() / "bin/java") if java_home else "java"
     javac = str(Path(java_home).resolve() / "bin/javac") if java_home else "javac"
     fabric_versions = MINIMUM_FABRIC if args.minimum_fabric else (LOADER, API, GAMETEST)
+    maid = args.maid_mod is not None or (args.cfs_mods is not None and args.maid_item_smoke)
+    if cfs:
+        fabric_versions = (cfs_modpack.LOADER, cfs_modpack.API, GAMETEST)
     print(f"Fabric Loader {fabric_versions[0]}, Fabric API {fabric_versions[1]}, GameTest {fabric_versions[2]}.", flush=True)
-    client, server, api, gametest, natives, assets, asset_index, main_class = launch_inputs(args.gradle_home.resolve(), work, fabric_versions)
-    maid_mods = copy_maid_mods(args.maid_mod, args.maid_config_api, work) if args.maid_mod else []
-    mode = ("release-smoke" if args.release_smoke else "lan-split" if args.lan_split else "maid" if args.maid_mod
+    client, server, api, gametest, natives, assets, asset_index, main_class = launch_inputs(
+        args.gradle_home.resolve(), work, fabric_versions, api_override=cfs["client"]["fabric-api"] if cfs else None)
+    if cfs:
+        maid_mods = [cfs["client"][mod_id] for mod_id in ("touhou_little_maid", "forgeconfigapiport")] if maid else []
+        client_extras, server_extras = (list(cfs[side].values()) for side in ("client", "server"))
+    else:
+        maid_mods = copy_maid_mods(args.maid_mod, args.maid_config_api, work) if maid else []
+        client_extras = server_extras = [api, *maid_mods]
+    mode = ("release-smoke" if args.release_smoke else "lan-split" if args.lan_split else "maid" if maid
             else "smoke" if args.bind_smoke else "actions" if args.actions else "experience" if args.experience
             else "handshake" if args.appearance_handshake else "model-motion" if args.model_motion
             else "restart-policy" if restart_policy or args.default_mode else "current")
@@ -673,12 +723,16 @@ def run(args, work):
                     compile_sides = (server_mod,)
     # The compatibility fixture intentionally spans two installations; neither peer gets the other peer's mod.
     requirements = () if args.appearance_handshake else ("openysm_showcase_core",) if compile_sides else None
-    fixture = build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods, compile_sides, requirements)
+    # CFS includes mods that require the normal dedicated lifecycle. Run the
+    # same fixture assertions without replacing the server with GameTestServer.
+    regular_dedicated = bool(cfs) and not args.release_smoke
+    fixture = build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods, compile_sides, requirements,
+                            regular_dedicated=regular_dedicated)
     if args.release_smoke:
         if not compile_sides:
             raise RuntimeError("--release-smoke requires split client and server JARs")
-        run_release_smoke(args, work, client, server, java_options, env, main_class, api, natives, assets, asset_index,
-                          mod, server_mod, fixture)
+        run_release_smoke(args, work, client, server, java_options, env, main_class, natives, assets, asset_index,
+                          mod, server_mod, fixture, client_extras, server_extras, server_config)
         return
     if args.lan_split:
         if not compile_sides:
@@ -695,7 +749,7 @@ def run(args, work):
             raise RuntimeError("--old-peer requires the historical showcase .2 JAR")
         old_fixture = build_fixture(javac, work, client, old_mod, api, gametest, "old-peer")
     serv_dir = work / "server"
-    setup_instance(serv_dir, [server_mod, api, gametest, fixture, *maid_mods])
+    setup_instance(serv_dir, [server_mod, gametest, fixture, *server_extras], server_config)
     if args.experience:
         legacy = serv_dir / "config/openysm_showcase/custom"
         legacy.mkdir(parents=True, exist_ok=True)
@@ -719,7 +773,7 @@ def run(args, work):
         if args.old_peer and role == "ViewerA":
             setup_instance(directory, [old_mod, api, old_fixture])
         else:
-            setup_instance(directory, [mod, api, fixture, *maid_mods])
+            setup_instance(directory, [mod, fixture, *client_extras])
         if args.experience:
             legacy = directory / "config/openysm_showcase/custom"
             legacy.mkdir(parents=True, exist_ok=True)
@@ -728,7 +782,7 @@ def run(args, work):
         (directory / "options.txt").write_text(f"renderDistance:{view_distance}\nsimulationDistance:5\n"
                                                f"pauseOnLostFocus:false\nenableVsync:false\nmaxFps:{max_fps}\n"
                                                "soundCategory_master:0.0\n"
-                                               + ("guiScale:1\n" if args.maid_mod or args.experience or restart_policy or args.default_mode or args.actions and role == "ViewerA" else ""))
+                                               + ("guiScale:1\n" if maid or args.experience or restart_policy or args.default_mode or args.actions and role == "ViewerA" else ""))
         if args.bind_smoke and role == "ViewerB":
             with (directory / "options.txt").open("a", encoding="utf-8") as settings:
                 settings.write("version:4903\nonboardAccessibility:false\n")  # Minecraft 26.2 saved profile.
@@ -753,7 +807,7 @@ def run(args, work):
         from scenario import (make_model, run_scenario, run_old_peer_scenario, run_actions_scenario,
                               run_experience, run_local_model)
         sound = None
-        if args.maid_mod and not args.maid_item_smoke or args.actions and not args.action_source:
+        if maid and not args.maid_item_smoke or args.actions and not args.action_source:
             asset = "minecraft/sounds/random/pop.ogg"
             index = json.loads((assets / "indexes" / f"{asset_index}.json").read_text())
             digest = index["objects"][asset]["hash"]
@@ -769,7 +823,7 @@ def run(args, work):
                 model_dir = instance / "config" / storage / source_dir
                 model_dir.mkdir(parents=True)
                 shutil.copyfile(source, model_dir / action_id)
-        elif args.maid_mod and args.maid_model:
+        elif maid and args.maid_model:
             source = args.maid_model.resolve(strict=True)
             if not source.is_file(): raise RuntimeError("Expected a regular .ysm model file")
             custom = client_dirs["Publisher"] / "config/openysm_showcase_client/models/custom"
@@ -777,7 +831,7 @@ def run(args, work):
             supplied = custom / "reported-maid.ysm"
             shutil.copyfile(source, supplied)
             print(f"Reported maid source SHA-256: {hashlib.sha256(supplied.read_bytes()).hexdigest()}", flush=True)
-        elif args.maid_mod:
+        elif maid:
             from scenario import make_maid_models
             make_maid_models(client_dirs["Publisher"], sound)
             make_model(client_dirs["Publisher"], name="maid-cutover", size=32, seed=1210)
@@ -871,20 +925,52 @@ def run(args, work):
                  f"-Dshowcase.test.modelMotion={str(args.model_motion).lower()}"]
 
     with ExitStack() as stack:
+        def stop_regular_server(process):
+            if process.poll() is None:
+                process.stdin.write(b"stop\n")
+                process.stdin.flush()
+                process.wait(timeout=30)
+
         def boot_server(signals, port, suffix="", initial_roles=roles):
             signals.mkdir()
-            return start(stack, [*java_for(serv_dir, signals, port), "-Xms256m", "-Xmx2g",
+            if regular_dedicated:
+                (serv_dir / "eula.txt").write_text("eula=true\n")
+                (serv_dir / "server.properties").write_text(
+                    f"server-ip=127.0.0.1\nserver-port={port}\nonline-mode=false\nmax-players={len(roles)}\n"
+                    "allow-flight=true\nenable-rcon=false\nenable-query=false\nlevel-type=minecraft:flat\n"
+                    "level-seed=249670925\ngenerate-structures=false\nview-distance=6\nsimulation-distance=5\n")
+                mode_options = ["-Dshowcase.test.regularDedicated=true"]
+            else:
+                mode_options = [*(["-Dfabric-api.gametest.filter=openysm-showcase-test:*"] if maid else []),
+                                "-Dfabric-api.gametest", "-Dfabric-api.gametest.disableControl=true",
+                                f"-Dfabric-api.gametest.report-file={work / f'gametest{suffix}.xml'}"]
+            process = start(stack, [*java_for(serv_dir, signals, port), "-Xms256m", "-Xmx2g",
                                  f"-Dshowcase.test.initialRoles={','.join(initial_roles)}",
                                  f"-Dshowcase.test.uploadPolicy={str(restart_policy).lower()}",
-                                 *(["-Dfabric-api.gametest.filter=openysm-showcase-test:*"] if args.maid_mod else []),
-                                 "-Dfabric-api.gametest", "-Dfabric-api.gametest.disableControl=true",
-                                 f"-Dfabric-api.gametest.report-file={work / f'gametest{suffix}.xml'}",
+                                 *mode_options,
                                  "-cp", classpath(server), main_class["server"], "nogui"],
-                         serv_dir, work / f"server{suffix}.log", env)
+                         serv_dir, work / f"server{suffix}.log", env,
+                            stdin=subprocess.PIPE if regular_dedicated else subprocess.DEVNULL)
+            if regular_dedicated:
+                def stop_on_failure():
+                    try:
+                        stop_regular_server(process)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass  # ExitStack then terminates any remaining server process.
+                stack.callback(stop_on_failure)
+            return process
 
         def finish_server(server_process, signals):
             marker(signals, "done")
-            if server_process.wait(timeout=30) != 0 or not (signals / "passed").is_file():
+            if regular_dedicated:
+                wait_for("dedicated fixture passed", (signals / "passed").is_file,
+                         [("Server", server_process)], args.timeout)
+                stop_regular_server(server_process)
+                suffix = signals.name.removeprefix("signals")
+                log = work / f"server{suffix}.log"
+                if server_process.returncode or "All dimensions are saved" not in log.read_text(errors="replace"):
+                    raise RuntimeError("The CFS dedicated server did not stop and save normally")
+            elif server_process.wait(timeout=30) != 0 or not (signals / "passed").is_file():
                 raise RuntimeError("Fabric GameTest did not pass")
 
         def join_clients(signals, watch, joining=roles):
@@ -899,7 +985,7 @@ def run(args, work):
 
         signals = work / "signals"
         port = available_port()
-        initial_roles = roles[:2] if args.maid_mod else roles
+        initial_roles = roles[:2] if maid else roles
         server_process = boot_server(signals, port, initial_roles=initial_roles)
         if legacy_hashes:
             (signals / "legacy-config-hashes.json").write_text(json.dumps(legacy_hashes, sort_keys=True), encoding="ascii")
@@ -996,7 +1082,7 @@ def run(args, work):
             run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, action_id, available_port)
         elif args.experience:
             run_experience(args, work, signals, watch, restart, marker, wait_for)
-        elif args.maid_mod:
+        elif maid:
             from scenario import run_maid
             def join_late_viewer():
                 role = roles[2]

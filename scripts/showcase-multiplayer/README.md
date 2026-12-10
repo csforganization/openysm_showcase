@@ -6,7 +6,7 @@ Build the two installable JARs with `./gradlew assembleShowcaseDistributions`. F
 
 ```sh
 CLIENT=build/showcase-distributions/openysm-showcase-client-fabric-1.2.0-dev.36+mc26.2.jar
-SERVER=build/showcase-distributions/openysm-showcase-server-fabric-1.2.0-dev.36+mc26.2.jar
+SERVER=build/showcase-distributions/openysm-showcase-server-fabric-1.2.0-dev.37+mc26.2.jar
 # Launch an ordinary dedicated server at TCP 25565 inside its own network namespace, not on the LAN.
 # Offline test profile, no server fixture, verifies same-build PLAY, Policy, OP4, save and stop.
 python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" --release-smoke
@@ -15,6 +15,19 @@ python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SE
 python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --minimum-fabric --appearance-handshake older-server \
   --server-mod dist/openysm-showcase-fabric-1.2.0-dev.16+mc26.2.jar
 ```
+
+### CFS pack verification
+
+Use the CFS instance `mods` directory as a read-only input. Each run copies the selected JAR bytes to a fresh directory, filters client/server-only and client-GUI dependency chains, and writes a SHA-256 manifest. The original launcher instance and its personal configuration are not copied or modified. CFS tests keep the zstdnet JAR but disable its port takeover and its extra listeners in the staged dedicated config. Use a fresh evidence destination per run.
+
+```sh
+CFS="$HOME/.local/share/SJMCL/.minecraft/versions/CFS创造服/mods"
+python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$CFS" --mod "$CLIENT" --server-mod "$SERVER" --native --release-smoke
+python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$CFS" --mod "$CLIENT" --server-mod "$SERVER" --native --maid-item-smoke
+python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$CFS" --mod "$CLIENT" --server-mod "$SERVER" --native --experience --bundled-models --model-motion
+```
+
+The latter two use a test-only action fixture in an ordinary dedicated server because XaeroLib needs the normal lifecycle. Production must not include fixture JARs. To create the exact per-side inputs without starting Minecraft, call [cfs_modpack.py](<cfs_modpack.py>) with `"$CFS" NEW_STAGING_DIRECTORY --mod "$CLIENT" --server-mod "$SERVER"`.
 
 ```sh
 # Verify dedicated Fabric GameTest, three real TCP clients, and fixture controls.

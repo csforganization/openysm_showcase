@@ -8,6 +8,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.locks.LockSupport;
 
+import net.fabricmc.api.DedicatedServerModInitializer;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
@@ -25,8 +28,8 @@ import net.minecraft.world.level.storage.LevelData;
 import org.openysm.showcase.config.ServerConfig;
 import org.openysm.showcase.model.ServerModelManager;
 
-/** The official headless GameTest server does not bind by default. Bind it only in this fixture. */
-public final class ShowcaseGameTest {
+/** Drives real loopback clients in GameTest and, for modpacks with custom lifecycle hooks, ordinary dedicated mode. */
+public final class ShowcaseGameTest implements DedicatedServerModInitializer {
     private static final List<String> STRESS_PUBLISHERS = List.of("Publisher", "LoadA", "LoadB", "LoadC");
     private static final List<String> ROLES = List.of(System.getProperty("showcase.test.roles", "Publisher,ViewerA,ViewerB").split(","));
     private static final List<String> INITIAL_ROLES = List.of(System.getProperty("showcase.test.initialRoles",
@@ -37,66 +40,94 @@ public final class ShowcaseGameTest {
     private String presence = "";
     private Boolean uploadsAllowed;
 
-    @GameTest(maxTicks = 24_000)
-    public void realLoopbackClients(GameTestHelper helper) throws Exception {
-        MinecraftServer server = helper.getLevel().getServer();
+    @Override
+    public void onInitializeServer() {
+        if (!Boolean.getBoolean("showcase.test.regularDedicated")) return;
+        ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            checkDedicated();
+            if (server.usesAuthentication() || !"127.0.0.1".equals(server.getLocalIp())
+                    || server.getPort() != Integer.getInteger("showcase.test.port")) {
+                throw new IllegalStateException("Dedicated fixture must bind only to its isolated loopback port");
+            }
+            signalReady();
+        });
+        ServerTickEvents.END_SERVER_TICK.register(server -> poll(server, null));
+    }
+
+    private static void checkDedicated() {
         if (org.openysm.showcase.NativeLibLoader.isLoaded()) {
             throw new IllegalStateException("Dedicated server loaded the OpenYSM rendering library");
         }
+    }
+
+    private static void signalReady() {
+        Signals.write("server-ready", "127.0.0.1:" + Integer.getInteger("showcase.test.port"));
+    }
+
+    @GameTest(maxTicks = 24_000)
+    public void realLoopbackClients(GameTestHelper helper) throws Exception {
+        MinecraftServer server = helper.getLevel().getServer();
+        checkDedicated();
         server.setUsesAuthentication(false);
         if (Boolean.getBoolean("showcase.test.wideMaidTracking")) {
             server.getPlayerList().setViewDistance(7);
         }
         server.getConnection().startTcpServerListener(InetAddress.getByName("127.0.0.1"),
                 Integer.getInteger("showcase.test.port"));
-        Signals.write("server-ready", "127.0.0.1:" + Integer.getInteger("showcase.test.port"));
+        signalReady();
         helper.succeedWhen(() -> {
             // GameTestServer sprints by default. Give external clients time to load and tick.
             LockSupport.parkNanos(50_000_000L);
-            if (!Signals.has("server-joined")) {
-                if (!INITIAL_ROLES.stream().allMatch(name -> server.getPlayerList().getPlayer(name) != null)) {
-                    helper.fail("waiting for the real clients");
-                }
-                for (String role : INITIAL_ROLES) {
-                    ServerPlayer player = server.getPlayerList().getPlayer(role);
-                    if (!(player.connection.getRemoteAddress() instanceof InetSocketAddress addr)
-                            || !addr.getAddress().isLoopbackAddress()) {
-                        throw new IllegalStateException("Expected TCP loopback for " + role);
-                    }
-                    if (Commands.LEVEL_ADMINS.check(player.permissions())) {
-                        throw new IllegalStateException("Fixture client joined with OP permissions: " + role);
-                    }
-                }
-                Signals.write("server-joined", INITIAL_ROLES.size() + " non-OP TCP loopback peers");
-            }
-            String current = String.join(" ", server.getPlayerList().getPlayers().stream()
-                    .map(player -> player.getGameProfile().name()).sorted().toList());
-            if (!current.equals(presence)) {
-                presence = current;
-                Signals.write("server-presence", current);
-            }
-            if (Boolean.getBoolean("showcase.test.uploadPolicy")) {
-                boolean currentUploads = ServerConfig.getShowcaseLimits().uploads();
-                if (uploadsAllowed == null || currentUploads != uploadsAllowed) {
-                    uploadsAllowed = currentUploads;
-                    Signals.write("server-uploads-allowed", Boolean.toString(currentUploads));
-                }
-            }
-            String action = Signals.read("server-action");
-            if (!action.isEmpty() && !action.equals(lastAction)) {
-                if (action.startsWith("maid-recover ")) {
-                    if (!recoverMaids(server, action.split(" "))) helper.fail("waiting for persisted maid entities");
-                } else if (action.startsWith("maid-pace ")) {
-                    paceMaid(helper, server, action.substring("maid-pace ".length()));
-                } else {
-                    apply(server, action.split(" "));
-                }
-                lastAction = action;
-                Signals.write("server-applied", action);
-            }
-            if (!Signals.has("done")) helper.fail("waiting for launcher assertions");
-            Signals.write("passed", ROLES.size() + " TCP loopback peers verified by dedicated Fabric GameTest");
+            if (!poll(server, helper)) helper.fail("waiting for launcher assertions");
         });
+    }
+
+    // helper is null for the ordinary dedicated fixture, which does not schedule GameTest-only actions.
+    private boolean poll(MinecraftServer server, GameTestHelper helper) {
+        if (Signals.has("passed")) return true;
+        if (!Signals.has("server-joined")) {
+            if (!INITIAL_ROLES.stream().allMatch(name -> server.getPlayerList().getPlayer(name) != null)) return false;
+            for (String role : INITIAL_ROLES) {
+                ServerPlayer player = server.getPlayerList().getPlayer(role);
+                if (!(player.connection.getRemoteAddress() instanceof InetSocketAddress addr)
+                        || !addr.getAddress().isLoopbackAddress()) {
+                    throw new IllegalStateException("Expected TCP loopback for " + role);
+                }
+                if (Commands.LEVEL_ADMINS.check(player.permissions())) {
+                    throw new IllegalStateException("Fixture client joined with OP permissions: " + role);
+                }
+            }
+            Signals.write("server-joined", INITIAL_ROLES.size() + " non-OP TCP loopback peers");
+        }
+        String current = String.join(" ", server.getPlayerList().getPlayers().stream()
+                .map(player -> player.getGameProfile().name()).sorted().toList());
+        if (!current.equals(presence)) {
+            presence = current;
+            Signals.write("server-presence", current);
+        }
+        if (Boolean.getBoolean("showcase.test.uploadPolicy")) {
+            boolean currentUploads = ServerConfig.getShowcaseLimits().uploads();
+            if (uploadsAllowed == null || currentUploads != uploadsAllowed) {
+                uploadsAllowed = currentUploads;
+                Signals.write("server-uploads-allowed", Boolean.toString(currentUploads));
+            }
+        }
+        String action = Signals.read("server-action");
+        if (!action.isEmpty() && !action.equals(lastAction)) {
+            if (action.startsWith("maid-recover ")) {
+                if (!recoverMaids(server, action.split(" "))) return false;
+            } else if (action.startsWith("maid-pace ")) {
+                if (helper == null) throw new IllegalStateException("maid-pace requires the Fabric GameTest fixture");
+                paceMaid(helper, server, action.substring("maid-pace ".length()));
+            } else {
+                apply(server, action.split(" "));
+            }
+            lastAction = action;
+            Signals.write("server-applied", action);
+        }
+        if (!Signals.has("done")) return false;
+        Signals.write("passed", INITIAL_ROLES.size() + " TCP loopback peers verified by dedicated Fabric fixture");
+        return true;
     }
 
     private static void paceMaid(GameTestHelper helper, MinecraftServer server, String pace) {

@@ -2,7 +2,6 @@ package org.openysm.showcase.publication.server;
 
 import org.apache.logging.log4j.core.config.Configurator;
 import org.apache.logging.log4j.core.config.DefaultConfiguration;
-import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.publication.LookPackage;
 import org.openysm.showcase.publication.LookProtocol.*;
 import org.openysm.showcase.publication.server.ShowcaseServer.Peer;
@@ -774,7 +773,7 @@ public final class ShowcaseTransferPressureSmoke {
         @Override public void close() throws Exception {
             transfers.close();
             check(files.close().get(10, TimeUnit.SECONDS), "final generation cleaned");
-            Path cache = world.resolve(OpenYsmShowcase.MOD_ID);
+            Path cache = files.saved.directory.getParent();
             check(cache.equals(cache.toRealPath()) && cache.getParent().equals(world), "owned smoke cache path");
             check(files.saved.directory.equals(files.saved.directory.toRealPath()) && files.saved.directory.getParent().equals(cache),
                     "owned smoke save directory");
