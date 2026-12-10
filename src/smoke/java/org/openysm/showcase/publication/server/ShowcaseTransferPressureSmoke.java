@@ -76,6 +76,7 @@ public final class ShowcaseTransferPressureSmoke {
                     fixture.concurrentAdmission();
                     fixture.uploadCredits();
                     fixture.partialSavedIndex();
+                    fixture.savedDeleteDuringReopen();
                     fixture.sharedAfterRestart();
                     fixture.inactivePlayerLooks();
                     fixture.deadMaidLooks();
@@ -668,6 +669,37 @@ public final class ShowcaseTransferPressureSmoke {
             await(() -> files.reservedBytes() == 0);
             check(!Files.exists(savedBody), "complete index allows reclaiming the last body");
             System.out.println("Shared saved appearance survived incomplete index recovery and retired after both owners withdrew.");
+        }
+
+        void savedDeleteDuringReopen() throws Exception {
+            Path staging = files.reservePackage(32);
+            Files.write(staging, new byte[32]);
+            Path savedBody = files.preservePackage(staging);
+            ShowcaseFiles previous = files;
+            CountDownLatch releaseWorkers = holdWorkers(true);
+            try {
+                previous.releasePackage(savedBody);
+                previous.retryDeletes(now);
+                transfers.close();
+                check(!previous.close().isDone(), "old cleanup waits for queued saved-body deletion");
+                // Recovery cannot establish ownership while this appearance record is unreadable.
+                Path incompleteRecord = previous.saved.directory.resolve(new UUID(8, 1) + ".json");
+                Files.writeString(incompleteRecord, "{");
+                reopen();
+                check(!files.saved.complete() && files.retained(savedBody), "new session protects recovered body");
+                releaseWorkers.countDown();
+                check(previous.close().get(5, TimeUnit.SECONDS), "old session cleanup completed");
+                check(Files.isRegularFile(savedBody) && files.reservedBytes() == 32,
+                        "closing generation cannot delete a body retained by new recovery");
+                Files.delete(incompleteRecord);
+                transfers.close();
+                check(files.close().get(5, TimeUnit.SECONDS), "recovery session closed");
+                reopen();
+                await(() -> files.reservedBytes() == 0);
+                check(!Files.exists(savedBody), "complete recovery retires the unreferenced body");
+            } finally {
+                releaseWorkers.countDown();
+            }
         }
 
         void sharedAfterRestart() throws Exception {

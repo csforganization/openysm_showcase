@@ -17,7 +17,6 @@ import org.openysm.showcase.internal.api.network.YSMChannel;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.TouhouMaidCompat;
 import org.openysm.showcase.model.ServerModelManager;
 import org.openysm.showcase.network.NetworkHandler;
-import org.openysm.showcase.publication.server.ShowcaseServer;
 import org.openysm.showcase.resource.models.ModelProperties;
 import org.openysm.showcase.util.YSMThreadPool;
 import org.openysm.showcase.util.data.OrderedStringMap;
@@ -63,6 +62,7 @@ public final class ServerDirectoryPackets {
 
     private static void switchModel(C2SRequestSwitchModelPacket message, ServerPlayer sender) {
         ModelInfoCapability.get(sender).ifPresent(cap -> {
+            if (cap.hasAppearanceOverride()) return;
             var model = ServerModelManager.getServerModelInfo().get(message.modelId());
             if (model == null || !model.getModelInfo().getTextures().contains(message.textureId())) {
                 cap.resetToDefault();
@@ -200,12 +200,7 @@ public final class ServerDirectoryPackets {
             // If the initial S2C probe could not be sent yet, let this client probe complete both sides.
             NetworkHandler.sendServerVersionCheck(sender, false);
             ServerModelManager.validatePlayerModel(sender);
-            ModelInfoCapability.get(sender).ifPresent(cap -> {
-                boolean wasMandatory = cap.isMandatory();
-                cap.setMandatory(false);
-                cap.stopAnimation(sender);
-                if (wasMandatory) ShowcaseServer.legacyOverrideChanged(sender);
-            });
+            ModelInfoCapability.get(sender).ifPresent(cap -> cap.stopAnimation(sender));
             StarModelsCapability.get(sender).ifPresent(cap -> {
                 NetworkHandler.sendToClientPlayer(new S2CSyncStarModelsPacket(cap.getStarModels()), sender);
             });

@@ -103,10 +103,6 @@ final class ShowcaseSavedLooks {
         if (!Files.isDirectory(directory, NOFOLLOW_LINKS)) throw new IOException("Invalid saved appearance directory");
         try (var paths = Files.newDirectoryStream(directory, "*.json")) {
             for (Path file : paths) {
-                if (entries.size() + maids.size() >= MAX_RECORDS) {
-                    complete = false;
-                    break;
-                }
                 UUID target;
                 String name = file.getFileName().toString();
                 boolean maid = name.startsWith("maid-");
@@ -115,6 +111,10 @@ final class ShowcaseSavedLooks {
                     if (!file.equals(recordPath(target, maid))) continue;
                 } catch (IllegalArgumentException ignored) {
                     continue;
+                }
+                if (entries.size() + maids.size() >= MAX_RECORDS) {
+                    complete = false;
+                    break;
                 }
                 Stored stored = read(file, maid);
                 if (stored != null) (maid ? maids : entries).put(target,

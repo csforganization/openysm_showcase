@@ -186,6 +186,22 @@ final class ShowcaseFiles {
         deletions.computeIfAbsent(path, ignored -> new PendingDelete());
     }
 
+    private void deleteReservedFile(Path path) throws IOException {
+        if (blobId(path) != null) {
+            // Serialize shared-body deletion with open(). Once closing, the next session owns recovery.
+            synchronized (ShowcaseFiles.class) {
+                if (RUNS.get(directory) == RunState.ACTIVE) deleteBody(path);
+            }
+        } else {
+            deleteBody(path);
+        }
+    }
+
+    private static void deleteBody(Path path) throws IOException {
+        if (!Files.isDirectory(path.getParent(), NOFOLLOW_LINKS)) throw new IOException("Showcase body directory missing");
+        Files.deleteIfExists(path);
+    }
+
     void retryDeletes(long now) {
         int scheduled = 0;
         for (var entry : deletions.entrySet()) {
@@ -195,8 +211,7 @@ final class ShowcaseFiles {
             if (!writeAsync(() -> {
                 IOException failure = null;
                 try {
-                    if (!Files.isDirectory(path.getParent(), NOFOLLOW_LINKS)) throw new IOException("Showcase body directory missing");
-                    Files.deleteIfExists(path);
+                    deleteReservedFile(path);
                 } catch (IOException e) {
                     failure = e;
                 }

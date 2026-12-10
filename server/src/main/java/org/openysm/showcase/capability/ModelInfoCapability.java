@@ -193,6 +193,10 @@ public class ModelInfoCapability {
         }
     }
 
+    public boolean hasAppearanceOverride() {
+        return mandatory || disabled;
+    }
+
     public boolean isMandatory() {
         return this.mandatory;
     }

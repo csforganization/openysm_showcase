@@ -232,7 +232,7 @@ public final class ShowcaseServer {
     }
 
     static boolean hasLegacyOverride(Peer peer) {
-        return ModelInfoCapability.get(peer.player()).map(cap -> cap.isMandatory() || cap.isDisabled()).orElse(false);
+        return ModelInfoCapability.get(peer.player()).map(ModelInfoCapability::hasAppearanceOverride).orElse(false);
     }
 
     private boolean available() {

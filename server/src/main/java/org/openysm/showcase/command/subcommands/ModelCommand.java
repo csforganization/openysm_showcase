@@ -59,6 +59,8 @@ public class ModelCommand {
         RequiredArgumentBuilder<CommandSourceStack, String> modelId = Commands.argument(MODEL_ID_NAME, StringArgumentType.string()).suggests(CommandRegistry.MODEL_IDS);
         RequiredArgumentBuilder<CommandSourceStack, String> textureId = Commands.argument(TEXTURE_ID_NAME, StringArgumentType.string()).suggests(CommandRegistry.TEXTURE_IDS);
         model.then(set.then(targets.then(modelId.then(textureId.executes(ModelCommand::setModel)))));
+        model.then(Commands.literal("clear").then(Commands.argument(TARGETS_NAME, EntityArgument.players())
+                .executes(ModelCommand::clearForcedModel)));
         return model;
     }
 
@@ -71,14 +73,17 @@ public class ModelCommand {
             context.getSource().sendSuccess(() -> Component.translatable("commands.openysm_showcase.export.not_exist", modelName), true);
             return Command.SINGLE_SUCCESS;
         }
+        var textures = info.getModelInfo().getTextures();
+        if (textures.isEmpty()) {
+            context.getSource().sendFailure(Component.literal("This model has no selectable textures."));
+            return 0;
+        }
         if (Objects.equals(textureName, "-")) {
             textureName = info.getLoadedModelData().getModelProperties().getDefaultTexture();
-            if (StringUtils.isBlank(textureName) || !info.getModelInfo().getTextures().contains(textureName)) {
-                textureName = info.getModelInfo().getTextures().get(0);
-            }
-        }
-        if (ServerModelManager.getServerModelInfo().get(modelName).getModelInfo().getTextures().isEmpty()) {
-            return Command.SINGLE_SUCCESS;
+            if (StringUtils.isBlank(textureName) || !textures.contains(textureName)) textureName = textures.get(0);
+        } else if (!textures.contains(textureName)) {
+            context.getSource().sendFailure(Component.literal("Unknown texture for this model: " + textureName));
+            return 0;
         }
         String finalTextureName = textureName;
         targets.forEach(player -> ModelInfoCapability.get(player).ifPresent(cap -> {
@@ -88,6 +93,20 @@ public class ModelCommand {
             context.getSource().sendSuccess(() -> Component.translatable("message.openysm_showcase.model.set.success", modelName, player.getScoreboardName()), true);
         }));
         return Command.SINGLE_SUCCESS;
+    }
+
+    private static int clearForcedModel(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
+        var targets = EntityArgument.getPlayers(context, TARGETS_NAME);
+        for (ServerPlayer player : targets) {
+            ModelInfoCapability.get(player).ifPresent(cap -> {
+                if (!cap.isMandatory()) return;
+                cap.setMandatory(false);
+                cap.resetToDefault();
+                ShowcaseServer.legacyOverrideChanged(player);
+            });
+        }
+        context.getSource().sendSuccess(() -> Component.literal("Cleared forced model selection for " + targets.size() + " player(s)."), true);
+        return targets.size();
     }
 
     private static int reloadAllPack(CommandContext<CommandSourceStack> context) {
