@@ -408,6 +408,15 @@ public final class MaidFixtureClient implements ClientModInitializer {
     private boolean apply(Minecraft client, String[] action) {
         Screen screen = client.gui.screen();
         switch (action[0]) {
+            case "maid-creative-item" -> {
+                if (!client.player.getAbilities().instabuild) return false;
+                var id = net.minecraft.resources.Identifier.parse("touhou_little_maid:smart_slab_empty");
+                var item = net.minecraft.core.registries.BuiltInRegistries.ITEM.getOptional(id).orElseThrow();
+                client.gameMode.handleCreativeModeItemAdd(item.getDefaultInstance(), 36);
+            }
+            case "maid-creative-confirm" -> {
+                return client.level != null && client.player != null && ShowcaseClient.policy() != null;
+            }
             case "upload-barrier" -> WireTap.armUploadBarrier(action[1]);
             case "upload-release" -> WireTap.releaseUploadOffer();
             case "cutover-arm" -> WireTap.armCutover(UUID.fromString(action[1]), action[2]);

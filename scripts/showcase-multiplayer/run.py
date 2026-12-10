@@ -366,6 +366,7 @@ def main():
     mode.add_argument("--maid-mod", type=Path, metavar="PATH",
                       help="Verify real per-maid appearance with the Tsumugi 1.0.24+mc26.2 JAR.")
     parser.add_argument("--maid-model", type=Path, metavar="YSM", help="With --maid-mod, replay sitting and standing using a supplied .ysm in an isolated client.")
+    parser.add_argument("--maid-item-smoke", action="store_true", help="With --maid-mod, stop after confirming the dedicated server received a creative-inventory mod item.")
     parser.add_argument("--maid-config-api", type=Path, metavar="PATH",
                         help="Tsumugi's Forge Config API Port JAR (defaults to the sole matching sibling JAR).")
     parser.add_argument("--action-source", type=Path, help="Use an exported MXC of the generated action fixture with --actions.")
@@ -390,15 +391,17 @@ def main():
         parser.error("--maid-model requires --maid-mod and a .ysm file")
     if args.maid_config_api and not args.maid_mod:
         parser.error("--maid-config-api requires --maid-mod")
+    if args.maid_item_smoke and (not args.maid_mod or args.maid_model):
+        parser.error("--maid-item-smoke requires --maid-mod and cannot be combined with --maid-model")
     if args.action_source and (not args.actions or args.action_source.suffix.lower() != ".mxc"):
         parser.error("--action-source requires --actions and an MXC file")
     if args.bundled_models and not args.experience:
         parser.error("--bundled-models requires --experience")
     if args.picker_refresh and not args.experience:
         parser.error("--picker-refresh requires --experience")
-    if args.model_motion and not args.local_model:
-        parser.error("--model-motion requires --local-model")
-    if args.motion_walk is not None and (not args.model_motion or args.motion_walk < 0):
+    if args.model_motion and not (args.local_model or args.bundled_models):
+        parser.error("--model-motion requires --local-model or --experience --bundled-models")
+    if args.motion_walk is not None and (not args.model_motion or not args.local_model or args.motion_walk < 0):
         parser.error("--motion-walk requires --model-motion and a nonnegative action slot")
     if args.model_id and not args.local_model:
         parser.error("--model-id requires --local-model")
@@ -750,14 +753,16 @@ def run(args, work):
         from scenario import (make_model, run_scenario, run_old_peer_scenario, run_actions_scenario,
                               run_experience, run_local_model)
         sound = None
-        if args.maid_mod or args.actions and not args.action_source:
+        if args.maid_mod and not args.maid_item_smoke or args.actions and not args.action_source:
             asset = "minecraft/sounds/random/pop.ogg"
             index = json.loads((assets / "indexes" / f"{asset_index}.json").read_text())
             digest = index["objects"][asset]["hash"]
             sound = (assets / "objects" / digest[:2] / digest).read_bytes()
             if hashlib.sha1(sound).hexdigest() != digest:
                 raise RuntimeError(f"Invalid cached audio asset {asset}")
-        if args.action_source:
+        if args.maid_item_smoke:
+            pass  # No model source or packed body is needed for a vanilla inventory packet.
+        elif args.action_source:
             source = args.action_source.resolve(strict=True)
             action_id += source.suffix
             for instance, storage, source_dir in ((client_dirs["Publisher"], "openysm_showcase_client/models", "custom"), (serv_dir, "openysm_showcase_server", "public-models")):

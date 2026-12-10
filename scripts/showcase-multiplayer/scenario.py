@@ -148,8 +148,8 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
             report.write(message + "\n")
         print(message, flush=True)
 
-    def wait(description, predicate):
-        wait_for(description, predicate, watch, args.timeout)
+    def wait(description, predicate, timeout=None):
+        wait_for(description, predicate, watch, args.timeout if timeout is None else timeout)
 
     def state(role):
         report = signals / f"state-{role}"
@@ -231,6 +231,28 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
             note(str({role: {key: get(role, key) for key in keys} for role in peers}))
             raise
         note("Switching to Public without selecting a model submitted the server default on the owner and both observers.")
+        if args.model_motion:
+            def flying(role):
+                return get(role, "publisherFlying") == "true"
+
+            server("motion-flight true")
+            try:
+                wait("the owner starts creative flight", lambda: get(PUBLISHER, "publisherFlying") == "true", 12)
+                wait("both observers receive the creative flight state", lambda: all(
+                     get(role, "publisherFlying") == "true" for role in VIEWERS), 10)
+            except RuntimeError:
+                for role in peers:
+                    note(f"Flight on {role}: bit={get(role, 'publisherFlying')}, main={get(role, 'motionMain')}")
+                raise
+            server("far")
+            wait("ViewerA stops tracking the hovering player", lambda: not get("ViewerA", "publisherFlying"))
+            server("motion-flight-retrack")
+            wait("a retracking observer gets the existing flight state", lambda: flying("ViewerA"))
+            server("motion-flight false")
+            wait("landing clears the animation's flight input on all peers", lambda: all(
+                 get(role, "publisherFlying") == "false" for role in peers))
+            server("experience-near flight-finished")
+            note("The creative-flight animation input was true on the owner and both observers, survived retracking, and reset on landing.")
         for path, expected_texture, width in (
                 ("1_alex", "minecraft:textures/entity/player/slim/alex.png", 3),
                 ("2_steve", "minecraft:textures/entity/player/wide/steve.png", 4)):
@@ -258,6 +280,7 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
         require(all(abs(actual_width - width) < .01 and actual_texture == texture
                     for _, _, actual_width, actual_texture, width, texture in measured),
                 "Bundled model body mismatch: " + str(measured))
+
         for role in peers:
             client(role, "bundled-skin wide")
         wait("the selected Steve uses a compatible skin provider on every peer", lambda: all(
@@ -288,6 +311,34 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
         require(all(get(role, "offers") == get(role, "up") == get(role, "pulls") == get(role, "down") == "0" for role in peers),
                 "Bundled skin or reconnect used a body transfer")
         note("A fresh owner JVM restored Alex on both peers without any LOOK packaging or transfer.")
+
+        def explicit_default(texture):
+            return all(get(role, "publisherKind") == "DIRECTORY" and get(role, "publisherModel") == "default"
+                       and get(role, "publisherTexture") == texture and get(role, "worldDrawCurrent") == "true"
+                       and get(role, "worldDrawModel") == "default" and get(role, "worldDrawTexture") == texture
+                       and get(role, "worldDrawTextureMatches") == "true" for role in peers)
+
+        client(PUBLISHER, "model-menu explicit-default")
+        client(PUBLISHER, "experience-pick builtin-default")
+        client(PUBLISHER, "menu-close explicit-default")
+        wait("default card renders explicitly or reports rejection", lambda:
+             explicit_default("default") or get(PUBLISHER, "clientStatus") == "directory_denied")
+        require(explicit_default("default"), "Default card: " + get(PUBLISHER, "clientStatus"))
+        client(PUBLISHER, "model-menu default-texture")
+        client(PUBLISHER, "experience-textures default-texture")
+        client(PUBLISHER, "experience-texture blue")
+        client(PUBLISHER, "menu-close default-texture")
+        wait("the built-in default's blue texture renders on owner and observers", lambda: explicit_default("blue"))
+        restart(PUBLISHER, suffix="-explicit-default-restart")
+        client(PUBLISHER, "motion-camera explicit-default-restart")
+        server("experience-near explicit-default-restart")
+        wait("explicit default and blue texture restore after a fresh client JVM", lambda: explicit_default("blue"))
+        client(PUBLISHER, "builtin-invalid-texture")
+        wait("invalid texture is rejected without replacing the already rendered blue texture", lambda:
+             get(PUBLISHER, "clientStatus") == "directory_denied" and explicit_default("blue"))
+        require(all(get(role, "offers") == get(role, "up") == get(role, "pulls") == get(role, "down") == "0" for role in peers),
+                "Built-in default requested or transferred a LOOK body")
+        note("Clicking the default card switched from Alex, changed to blue, and restored on reconnect with no LOOK body transfer; an invalid texture was refused.")
         return
     server("op")
     wait("ViewerB can manage saved looks", lambda: get("ViewerB", "operator") == "true")
@@ -2487,6 +2538,16 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
         server("maid-stage")
         wait("both clients are on the staging platform", lambda: all(
             get(role, "onStage") == "true" for role in (owner, observer)))
+        client(owner, "maid-creative-item")
+        slot = signals / "maid-creative-slot"
+        def creative_item_synced():
+            server("maid-creative-check " + str(time.monotonic_ns()))
+            return slot.is_file() and slot.read_text() == "touhou_little_maid:smart_slab_empty=1"
+        wait("the dedicated server accepts the real Tsumugi item in hotbar slot 0", creative_item_synced)
+        client(owner, "maid-creative-confirm")
+        note("Creative hotbar update accepted touhou_little_maid:smart_slab_empty on the dedicated server; client remained in PLAY.")
+        if args.maid_item_smoke:
+            return
         server("maid-spawn")
         wait("both ordinary clients track and render the two nearby native maids", lambda: all(
             get(role, "policy") == "true" and all(get(role, f"inRange{i}") == "true"

@@ -345,6 +345,9 @@ public final class ScenarioClient implements ClientModInitializer {
                         && viewerACapability.getModelId().equals("showcase:" + viewerA.sha256())
                         ? viewerACapability.getCurrentTextureName() : "").append('\n')
                 .append("viewerBAssembly=").append(ShowcaseClient.remoteAssembly(VIEWER_B) != null).append('\n');
+        if (publisherCapability != null) {
+            state.append("publisherFlying=").append(publisherCapability.getPositionTracker().isFlying()).append('\n');
+        }
         appendAppearance(state, "publisher", publisher);
         appendAppearance(state, "viewerA", viewerA);
         appendAppearance(state, "viewerB", viewerB);
@@ -850,6 +853,7 @@ public final class ScenarioClient implements ClientModInitializer {
                     case "replacement" -> ClientModelCatalog.localKey("replacement-fixture");
                     case "private" -> ClientModelCatalog.localKey("private-fixture");
                     case "directory" -> "directory-fixture";
+                    case "builtin-default" -> "default";
                     default -> throw new IllegalArgumentException(input[1]);
                 };
                 var card = screen.children().stream().filter(ModelButton.class::isInstance).map(ModelButton.class::cast)
@@ -859,6 +863,7 @@ public final class ScenarioClient implements ClientModInitializer {
             case "experience-textures" -> click(Minecraft.getInstance().gui.screen(), "gui.openysm_showcase.model.texture");
             case "experience-texture" -> chooseTexture((ModernPlayerTextureScreen) Minecraft.getInstance().gui.screen(), input[1]);
             case "experience-action-texture" -> ShowcaseClient.texture(MODEL, input[1]);
+            case "builtin-invalid-texture" -> ShowcaseClient.select("default", "fixture-not-an-authored-texture");
             case "upload-barrier" -> WireTap.armUploadBarrier(input[1]);
             case "upload-release" -> WireTap.releaseUploadOffer();
             case "cutover-arm" -> WireTap.armCutover(PUBLISHER, input[1]);

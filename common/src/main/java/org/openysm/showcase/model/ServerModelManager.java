@@ -379,6 +379,13 @@ public final class ServerModelManager {
                 }
             }
 
+            // The renderer always binds the bare "default" ID to the preinstalled model.
+            // Never advertise a user-authored directory model under that same identity.
+            if (scan.models.remove(BuiltinDefaultAppearance.ID) != null) {
+                scan.authIds.remove(BuiltinDefaultAppearance.ID);
+                OpenYsmShowcase.LOGGER.warn("Ignoring directory model with reserved ID {}; rename the source to publish it",
+                        BuiltinDefaultAppearance.ID);
+            }
             Map<String, ServerModelData> orderedModels = new LinkedHashMap<>();
             scan.models.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> orderedModels.put(entry.getKey(), entry.getValue()));
 
@@ -744,7 +751,25 @@ public final class ServerModelManager {
         return CACHE_NAME_INFO.containsKey(builtin) ? builtin : id;
     }
 
+    public static boolean isBuiltinDefaultModel(String model) {
+        return BuiltinDefaultAppearance.ID.equals(model);
+    }
+
+    /** Validates preinstalled and authored appearance references without offering a model body. */
+    public static @Nullable String getShowcaseDirectoryTexture(String model, String texture, boolean allowDefault) {
+        if (isBuiltinDefaultModel(model)) return BuiltinDefaultAppearance.texture(texture, allowDefault);
+        var record = CACHE_NAME_INFO.get(model);
+        if (record == null) return null;
+        var textures = record.getModelInfo().getTextures();
+        if (allowDefault && texture.isEmpty() && !textures.isEmpty()) {
+            String preferred = record.getLoadedModelData().getModelProperties().getDefaultTexture();
+            texture = textures.contains(preferred) ? preferred : textures.getFirst();
+        }
+        return textures.contains(texture) ? texture : null;
+    }
+
     public static @Nullable String getShowcaseDirectoryFingerprint(String resolvedModelId) {
+        if (BuiltinDefaultAppearance.ID.equals(resolvedModelId)) return BuiltinDefaultAppearance.fingerprint();
         ServerModelData model = CACHE_NAME_INFO.get(resolvedModelId);
         return model == null ? null : model.getSourceFingerprint();
     }
@@ -990,18 +1015,10 @@ public final class ServerModelManager {
             return Pair.of(defaultModelId, defaultTexture);
         }
         defaultModelId = resolveLegacyDirectoryId(defaultModelId);
-        ServerModelData modelData = CACHE_NAME_INFO.get(defaultModelId);
-        if (modelData == null) {
-            return Pair.of("default", "default");
-        }
-        if (!modelData.getModelInfo().getTextures().contains(defaultTexture)) {
-            if (modelData.getModelInfo().getTextures().contains(modelData.getLoadedModelData().getModelProperties().getDefaultTexture())) {
-                defaultTexture = modelData.getLoadedModelData().getModelProperties().getDefaultTexture();
-            } else {
-                defaultTexture = modelData.getModelInfo().getTextures().get(0);
-            }
-        }
-        return Pair.of(defaultModelId, defaultTexture);
+        String selected = getShowcaseDirectoryTexture(defaultModelId, defaultTexture, false);
+        if (selected == null) selected = getShowcaseDirectoryTexture(defaultModelId, "", true);
+        return selected == null ? Pair.of(BuiltinDefaultAppearance.ID, BuiltinDefaultAppearance.preferred())
+                : Pair.of(defaultModelId, selected);
     }
 
     private static void onAuthDataReceived(UUIDComponentData uuidComponentData, @Nullable Object obj) {

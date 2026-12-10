@@ -109,6 +109,12 @@ public class ModelInfoCapability {
     }
 
     public Optional<S2CSetModelAndTexturePacket> createSyncMessage(ServerPlayer serverPlayer, boolean fullSync) {
+        if (ServerModelManager.isBuiltinDefaultModel(this.modelId)) {
+            // The preinstalled default has no directory body or server MoLang hash. The
+            // full player-state snapshot is still needed to start tracking and send deltas.
+            return Optional.of(new S2CSetModelAndTexturePacket(serverPlayer.getId(), this.modelId, this.selectTexture,
+                    this.disabled, this.animSync.buildFullSyncMessage(serverPlayer, fullSync)));
+        }
         return ServerModelManager.getModelDefinition(this.modelId).map(it -> {
             Object2FloatOpenHashMap<String> object2FloatOpenHashMap = this.molangStorage.computeIfAbsent(it.getLoadedModelData().getHashId(), i -> new Object2FloatOpenHashMap<>(0));
             while (true) {

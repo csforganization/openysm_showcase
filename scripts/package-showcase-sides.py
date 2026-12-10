@@ -190,6 +190,8 @@ def partition(source, destination, jdeps, versions, core_lock=None, allow_new_co
                     continue
             elif path in all_mixins:
                 side = all_mixins[path]
+            elif path == "META-INF/openysm-showcase/builtin-default.json":
+                side = "server"
             elif path.startswith(f"assets/{ID}/builtin/default/"):
                 side = "client"
             elif path.startswith(("META-INF/licenses/", "data/", f"assets/{ID}/builtin/")) or path in declared_jars:

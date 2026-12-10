@@ -163,6 +163,14 @@ public final class ShowcaseGameTest {
                 command(server, "execute in minecraft:overworld run tp Publisher 8.0 81.25 5.7 0 18");
                 command(server, "execute in minecraft:overworld run tp ViewerA 8.0 81.25 4.7 0 14");
             }
+            case "maid-creative-check" -> {
+                var player = server.getPlayerList().getPlayer("Publisher");
+                if (player != null) {
+                    var stack = player.getInventory().getItem(0);
+                    var id = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem());
+                    Signals.write("maid-creative-slot", id + "=" + stack.getCount());
+                }
+            }
             case "maid-spawn" -> {
                 var level = server.overworld();
                 var owner = server.getPlayerList().getPlayer("Publisher");
@@ -431,6 +439,14 @@ public final class ShowcaseGameTest {
                 command(server, "tp ViewerA 2 81 -6 0 0");
                 command(server, "tp ViewerB 4 81 -6 0 0");
             }
+            case "motion-flight" -> {
+                var publisher = server.getPlayerList().getPlayer("Publisher");
+                publisher.setGameMode(GameType.CREATIVE);
+                publisher.getAbilities().flying = Boolean.parseBoolean(input[1]);
+                publisher.onUpdateAbilities();
+                if (publisher.getAbilities().flying) command(server, "tp Publisher 0 85 0 180 0");
+            }
+            case "motion-flight-retrack" -> command(server, "execute in minecraft:overworld run tp ViewerA 3 81 -4 35 0");
             case "motion-health" -> {
                 var publisher = server.getPlayerList().getPlayer("Publisher");
                 publisher.getFoodData().setFoodLevel(6);

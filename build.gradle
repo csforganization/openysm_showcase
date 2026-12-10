@@ -107,7 +107,44 @@ tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
 }
 
+// The renderer assets stay client-only. The server validates selections against metadata
+// derived from those same assets, without copying them or maintaining a second texture list.
+def builtinDefaultSource = layout.projectDirectory.dir('common/src/main/resources/assets/openysm_showcase/builtin/default')
+def builtinDefaultMetadata = layout.buildDirectory.file('generated/builtin-default/builtin-default.json')
+def generateBuiltinDefaultMetadata = tasks.register('generateBuiltinDefaultMetadata') {
+    inputs.dir(builtinDefaultSource).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.file(builtinDefaultMetadata)
+    doLast {
+        def root = builtinDefaultSource.asFile
+        def manifest = new groovy.json.JsonSlurper().parse(new File(root, 'ysm.json'))
+        def textures = manifest.files.player.texture.collect { path ->
+            def name = path.tokenize('/').last()
+            if (!new File(root, path).isFile() || name.lastIndexOf('.') <= 0) {
+                throw new GradleException("Missing or invalid bundled default texture: ${path}")
+            }
+            name.substring(0, name.lastIndexOf('.'))
+        }
+        def preferred = manifest.properties.default_texture
+        if (textures.size() != textures.toSet().size() || !textures.contains(preferred)) {
+            throw new GradleException('Bundled default textures must be unique and include the declared default.')
+        }
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+        fileTree(root).files.sort { root.toPath().relativize(it.toPath()).toString().replace('\\', '/') }.each { asset ->
+            def path = root.toPath().relativize(asset.toPath()).toString().replace('\\', '/')
+            digest.update(path.getBytes('UTF-8'))
+            digest.update((byte) 0)
+            digest.update(java.security.MessageDigest.getInstance('SHA-256').digest(asset.bytes))
+        }
+        def out = builtinDefaultMetadata.get().asFile
+        out.parentFile.mkdirs()
+        out.setText(groovy.json.JsonOutput.toJson([textures: textures, preferred: preferred,
+                fingerprint: java.util.HexFormat.of().formatHex(digest.digest())]), 'UTF-8')
+    }
+}
+
 processResources {
+    dependsOn generateBuiltinDefaultMetadata
+    from(builtinDefaultMetadata) { into('META-INF/openysm-showcase') }
     inputs.property 'version', version
     filesMatching('fabric.mod.json') { expand(version: version) }
     from(['LICENSE.txt', 'THIRD_PARTY_NOTICES.md']) { into('META-INF/licenses') }
@@ -261,7 +298,7 @@ tasks.register('verifyStandaloneJar') {
 def sideVersions = [
     core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.1'),
     client: providers.gradleProperty('showcaseClientVersion').orElse('1.2.0-dev.36+mc26.2'),
-    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.0-dev.36+mc26.2')
+    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.0-dev.37+mc26.2')
 ]
 tasks.register('assembleShowcaseDistributions', Exec) {
     group = 'build'

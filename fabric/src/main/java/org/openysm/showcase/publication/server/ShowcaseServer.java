@@ -497,14 +497,8 @@ public final class ShowcaseServer {
 
     static @Nullable String directoryTexture(String model, String texture, boolean allowDefault) {
         if (!safeText(model, false) || !safeText(texture, allowDefault)) return null;
-        var record = ServerModelManager.getServerModelInfo().get(model);
-        if (record == null) return null;
-        var textures = record.getModelInfo().getTextures();
-        if (allowDefault && texture.isEmpty() && !textures.isEmpty()) {
-            String preferred = record.getLoadedModelData().getModelProperties().getDefaultTexture();
-            texture = textures.contains(preferred) ? preferred : textures.getFirst();
-        }
-        return safeText(texture, false) && textures.contains(texture) ? texture : null;
+        String resolved = ServerModelManager.getShowcaseDirectoryTexture(model, texture, allowDefault);
+        return resolved != null && safeText(resolved, false) ? resolved : null;
     }
 
     void publish(Peer peer, Offer offer, ShowcaseTransfers.Content content) {
