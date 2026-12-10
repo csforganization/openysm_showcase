@@ -339,10 +339,11 @@ public final class ShowcaseServer {
         }
         peer.intent = select.intent();
         peer.selectFailure = null;
-        if (applyLegacyOverride(peer)) {
-            if (peer.mode == Mode.PUBLIC) peer.selectFailure = "switch_denied";
-        } else if (peer.mode != Mode.PUBLIC) {
+        boolean forced = applyLegacyOverride(peer);
+        if (peer.mode != Mode.PUBLIC) {
             if (!forgetSaved(peer.id)) peer.selectFailure = "appearance_save_failed";
+        } else if (forced) {
+            peer.selectFailure = "switch_denied";
         } else if (select.prepareUpload()) {
             if (!canChoose(peer)) peer.selectFailure = "switch_denied";
             else if (!limits.uploads()) peer.selectFailure = "uploads_disabled";

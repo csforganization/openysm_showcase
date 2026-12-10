@@ -61,6 +61,7 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
@@ -96,6 +97,7 @@ public final class ServerModelManager {
     private static IntOpenHashSet modelHashSet = new IntOpenHashSet();
 
     private static final Map<UUID, PlayerSyncState> syncStates = new ConcurrentHashMap<>();
+    private static final Semaphore DIRECTORY_REPLIES = new Semaphore(64);
     private static volatile MinecraftServer currentServer;
     private static final Map<String, ServerPackInfo> packs = new ConcurrentHashMap<>();
     private static final SecureRandom theRandom = new SecureRandom();
@@ -264,7 +266,8 @@ public final class ServerModelManager {
         byte[] clientKey = new byte[56];
         byte[] key1;
         byte[] clientNextKey;
-        int step = 0;
+        volatile int step;
+        final AtomicBoolean replyQueued = new AtomicBoolean();
         final boolean deferredDirectory;
         final Map<String, ServerModelData> directorySnapshot;
         volatile ServerDirectoryCatalog directory;
@@ -280,19 +283,41 @@ public final class ServerModelManager {
         }
     }
 
-    public static void nativeSendModelData(UUID uuid, Connection connection, ByteBuffer data) {
-        if (data != null && !data.hasRemaining() && data.position() > 0) {
-            data.flip();
-        }
-
-        if (!data.hasRemaining()) return;
+    public static void queueDirectoryReply(UUID uuid, Connection connection, ByteBuffer data) {
         PlayerSyncState state = syncStates.get(uuid);
-        if (state == null || state.connection != connection || !NetworkHandler.isConnectionValid(connection)) return;
+        if (data == null || state == null || state.connection != connection || !awaitingDirectoryReply(state)
+                || !NetworkHandler.isConnectionValid(connection) || !state.replyQueued.compareAndSet(false, true)) return;
+        if (!DIRECTORY_REPLIES.tryAcquire()) {
+            state.replyQueued.set(false);
+            return;
+        }
+        try {
+            YSMThreadPool.submitSync(() -> {
+                try {
+                    if (syncStates.get(uuid) == state && awaitingDirectoryReply(state)
+                            && NetworkHandler.isConnectionValid(connection)) handleDirectoryReply(uuid, state, data);
+                } finally {
+                    state.replyQueued.set(false);
+                    DIRECTORY_REPLIES.release();
+                }
+            });
+        } catch (RejectedExecutionException closing) {
+            state.replyQueued.set(false);
+            DIRECTORY_REPLIES.release();
+        }
+    }
 
+    private static boolean awaitingDirectoryReply(PlayerSyncState state) {
+        int step = state.step;
+        return step == 1 || step == 2 && !state.deferredDirectory;
+    }
+
+    private static void handleDirectoryReply(UUID uuid, PlayerSyncState state, ByteBuffer data) {
+        if (!data.hasRemaining() && data.position() > 0) data.flip();
+        if (!data.hasRemaining()) return;
         try {
             byte[] packetBytes = new byte[data.remaining()];
             data.get(packetBytes);
-            System.out.println("Server Handle packet, step=" + state.step + ", length=" + packetBytes.length);
 
             if (state.step == 1) {
                 // 等待Pong
@@ -438,7 +463,6 @@ public final class ServerModelManager {
                                 .filter(model -> !BundledModels.contains(model.getModelId()))
                                 .forEach(state.allowedModels::add);
                     }
-                    state.step = 1;
 
                     // HandshakePing
 //                    byte[] garbage = new byte[16 + SECURE_RANDOM_S.nextInt(48)];
@@ -462,6 +486,7 @@ public final class ServerModelManager {
                         outBuf.writeByte((byte) 0x01);
                         YsmCrypt.EncryptedPacket result = YsmCrypt.encrypt(outBuf.toArray(), YsmCrypt.publicKey, true);
                         state.key1 = result.nextKey();
+                        state.step = 1;
 
                         sendModelData(uuid, state, ByteBuffer.wrap(result.data()), new PendingTransfer());
                     }

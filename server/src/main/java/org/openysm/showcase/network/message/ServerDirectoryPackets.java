@@ -18,7 +18,6 @@ import org.openysm.showcase.internal.compat.touhoulittlemaid.TouhouMaidCompat;
 import org.openysm.showcase.model.ServerModelManager;
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.resource.models.ModelProperties;
-import org.openysm.showcase.util.YSMThreadPool;
 import org.openysm.showcase.util.data.OrderedStringMap;
 
 /** Applies already-decoded directory messages on the server side. */
@@ -45,7 +44,7 @@ public final class ServerDirectoryPackets {
         if (ctx.isServerSide() && ctx.getSender() != null) {
             UUID playerId = ctx.getSender().getUUID();
             Connection connection = ctx.getConnection();
-            YSMThreadPool.submitSync(() -> ServerModelManager.nativeSendModelData(playerId, connection, message.data()));
+            ServerModelManager.queueDirectoryReply(playerId, connection, message.data());
         }
     }
 
