@@ -1,32 +1,40 @@
 # OpenYSM Showcase 双包发布与回退
 
-## 产物与签名
+本手册用于准备和验收发布，不代表已签发、已发布或已上线。当前候选、上次实测的 CFS 现用版本和玩家换包规则见[安装与版本状态](<../../README.md#当前-cfs-与待验收发布候选>)。发布负责人确认客户端与服务端的正式版本及签发身份；不从候选编号推断稳定版本。
 
-1. 在验证通过的源码提交上用 JDK 25 构建一个通用客户端及 Windows x64、Linux x64（glibc）、macOS x64 的三份专服包。记录 Git commit、Minecraft / Fabric / JDK、客户端外包版本、服务端外包版本、core 版本和实际 SHA-256。[核心内容锁](<../../gradle/showcase-core-lock.json>) 中的旧条目不可改写；要引入新核心，先用新版本与 `-PshowcaseAllowNewCore=true` 生成开发候选，审查输出的成员摘要后追加新条目并重跑常规构建。正式构建与 CI 不开此选项。不要把 [构建说明](<../../README.md>) 所述开发单体放进发布目录。
-2. 验各目标上的 JNI 加载、公开传输和同版登录后，复制通过的整套四份 JAR 到 `dist/releases/<版本>/` 的新发布目录，不在 `build/` 中保留唯一的正式签名副本。生成 `SHA256SUMS`，仅含这四份 JAR 的精确文件名；`sha256sum --check --strict SHA256SUMS` 必须成功。不要导入旧 JAR、模型、实例配置、存档或私钥，也不要原地覆盖已经签发的版本。
-3. 让项目认可的发布者签名清单。签发主体验证以事先可信渠道提供的公钥指纹为准，不以打包文件夹内附带的陌生公钥或 Git 作者名作为信任来源。推荐 GPG 分离签名，签名不改动验收过的 JAR：
+## 1. 定版、构建与验收
 
-   ```sh
-   gpg --batch --local-user "$APPROVED_RELEASE_KEY_FINGERPRINT" \
-     --armor --detach-sign --output SHA256SUMS.asc SHA256SUMS
-   sha256sum --check --strict SHA256SUMS
-   ```
+- [ ] 记录待发布源码提交、Minecraft / Fabric / JDK、客户端版本、服务端版本和内嵌核心版本。按[源码构建说明](<../../README.md#从源码构建>)用 JDK 25 构建；定版时分别设置 `-PshowcaseClientVersion=`、`-PshowcaseServerVersion=`，不要误用默认候选版本。发一份通用客户端和三份同版本的 x64 专服（`windows-x64`、`linux-x64`、`macos-x64`），不发 `build/libs/` 的开发单体。
+- [ ] 核心内容有变才另定 `-PshowcaseCoreVersion=`：先用 `-PshowcaseAllowNewCore=true` 构建开发候选，审查成员摘要并追加[核心内容锁](<../../gradle/showcase-core-lock.json>)；既有条目不改写。重新验收共装。最终构建和 CI 不开启该例外，四包核心须字节相同。
+- [ ] 对将要签发的字节记录 SHA-256 和测试矩阵：各目标分别记录构建、归档结构、JNI 加载、匹配客户端进入 PLAY 和实际公开传输；记录同 JVM LAN 共装（两包同核心）和 CFS 代表性模组物品同步。当前[候选验收](<showcase-maid-death-expiry.md>)只在 Linux x64 做最终 CFS 实测；Windows/macOS x64 仅构建与归档结构检查。未覆盖项不得写作通过；正式声明前补测，或由发布负责人明确限制声明。重建、重包或更改受验字节后重新核对证据。
 
-4. 在独立验证环境，从项目可信渠道取得发布公钥与完整指纹，再同时验证签名、四包哈希、外包身份、专服目标和 JNI 架构，以及字节相同的内嵌核心。验签器也能读历史双包清单。不要从下载包自己声称的指纹建立信任。[验证工具](<../../scripts/verify-showcase-release.py>)需要 Python 3.11+、`gpg` 和 `gpgv`，不修改默认密钥环：
+## 2. 归档、签名与独立验签
 
-   ```sh
-   python3 scripts/verify-showcase-release.py \
-     --manifest /path/to/release/SHA256SUMS \
-     --signature /path/to/release/SHA256SUMS.asc \
-     --public-key /path/to/trusted-release-signing-public.asc \
-     --fingerprint "$APPROVED_RELEASE_KEY_FINGERPRINT"
-   ```
+- [ ] 把确认用于签发的四份 JAR 复制到 `dist/releases/<版本>/` 的新目录，不覆盖既有发行物，不将 `build/` 作为唯一副本。不归档旧 JAR、模型、实例配置、世界或私钥。生成 `SHA256SUMS`，只列这四份 JAR 的精确文件名；在归档目录执行 `sha256sum --check --strict SHA256SUMS`。签名前可用 `python3 scripts/verify-showcase-release.py --manifest /path/to/release/SHA256SUMS --unsigned-candidates` 检查新四包结构；这一步不认证发布者。
+- [ ] 从明确的 Git 提交用 `git archive` 导出源码，不从工作区打包。独立记录完整提交 ID、源码归档 SHA-256 和四包 `SHA256SUMS` 的 SHA-256；源码不写进四包清单。正式签发时也签名这份来源回执。解包复建并记录工具链；如果复用了原生库输入，就不要写成「全部从源码复建」。验证最终打包压缩文件须先解包，再校验包成员和对应清单。
+- [ ] 由项目认可的发布者在归档目录给清单做 GPG 分离签名，签名不改动已验收的 JAR。完整**主密钥**指纹从独立可信渠道获取，不信任包内陌生公钥或 Git 作者名。没有获认可的签名身份，产物只能称为未签名候选。
 
-   把签发者、完整指纹、源码提交、实测矩阵与新服地址一同记录。**没有获认可的签名身份时，产物只能称为未签名候选。**
+  ```sh
+  gpg --batch --local-user "$APPROVED_RELEASE_KEY_FINGERPRINT" \
+    --armor --detach-sign --output SHA256SUMS.asc SHA256SUMS
+  sha256sum --check --strict SHA256SUMS
+  ```
 
-## 现役测试服切换
+- [ ] 在独立环境从可信渠道获取公钥和完整主密钥指纹。从仓库根目录调用[验签工具](<../../scripts/verify-showcase-release.py>)（Python 3.11+、`gpg` 和 `gpgv`，不改默认密钥环）。它也能读历史双包清单；本次要求新四包矩阵。确认签名、四包哈希、外包身份、专服目标、内嵌原生库架构和同字节核心，并记录签发者、指纹、提交和实测矩阵。归档/验签通过不等同于对外发布或上线。
 
-1. 在隔离网络中用本次发布的服务端包新开一个独立专服，固定 TCP 25565，在此实例验证同版客户端完成 PLAY。有旧账号时按新服实际登录模式核对 `limao996` 的准确 UUID 与 4 级 OP，不能凭显示名或开发夹具的离线 UUID 套用到正版服。与旧服并行只允许隔离端口空间；不能切断任何玩家。
-2. 线上旧进程、路径、端口和现用 JAR 均按实际状态确认。若在线有人，等待自然退出或已明确约定的维护窗口。不得为赶进度 kick 玩家。正常保存并退出旧服；确认原端口释放并备份原世界、配置、自定义模型及账号权限数据到 `run/lan-save-backups/`，逐项比对归档并验证校验值。保留旧目录。隔离新实例不能指向用户的旧模型路径，不能自动把旧模型或世界外观状态变成新公开目录。
-3. 启动已验证的新专服，检查唯一进程监听交付地址的 TCP 25565，以同版客户端验证实机登录，并重新核对账号与 OP4。若新服启动、监听、同版入服或权限任何一项失败，保存证据并停新服，原实例仍保留可恢复；绝不把新旧世界目录互相覆盖。只有新服成功运行后才能讨论退役旧实例；包含有价值数据的目录和备份保留，不能当作可重建物清理。
-4. 把最终验收过的源码合并 `main` 并复核工作树。在逐一确认提交已合并且未被工作树占用后，才清理确认退役的本地分支；不动远端和未知用途的分支。
+  ```sh
+  python3 scripts/verify-showcase-release.py \
+    --manifest /path/to/release/SHA256SUMS \
+    --signature /path/to/release/SHA256SUMS.asc \
+    --public-key /path/to/trusted-release-signing-public.asc \
+    --fingerprint "$APPROVED_RELEASE_KEY_FINGERPRINT"
+  ```
+
+## 3. CFS 隔离验收、切换与回退
+
+1. **隔离验收：**用本次交付的服务端 JAR 新开独立 Fabric 专服。按项目约定从 CFS 客户端实例复制专服可用模组及服务端依赖，不改原客户端；不复制客户端 Showcase JAR，去掉字节相同的同 ID 副本，遇版本或哈希冲突先核实。在隔离端口空间用 TCP `25565` 验证匹配客户端进入 PLAY、Showcase 协商和代表性模组物品同步。按实际登录模式核对 `limao996` 的 UUID 和 OP4，不能套用开发夹具的离线 UUID。隔离实例不得直接指向用户的旧模型路径，不得自动公开旧模型或外观状态。
+2. **停服及备份：**现场核对旧进程、实例路径、现用 JAR 和端口。等待玩家自然退出或已明确约定的维护窗口，不为赶进度踢人。正常保存并停止旧服，确认 `25565` 已释放；将世界、配置、自定义模型和账号权限数据备份到 `run/lan-save-backups/` 并逐项核验、校验归档，保留原实例供回退。若从旧单体换包，不自动迁移其配置、偏好、缓存和世界外观记录；若从现用 CFS 双包升级，也先用隔离副本核对要保留的数据，不覆盖原世界或密钥。
+3. **切换与复核：**启动已验证的新服，确认只有新进程监听交付地址的 TCP `25565`。使用匹配的客户端实机登录，核对协商、代表性物品同步以及正确 UUID 和 OP4，再确认交付地址。分别通知客户端和服务端的旧版 → 新版、主要改动和玩家何时换包；记录已构建、已签发、已发布、已上线的各自状态。
+4. **失败即回退：**启动、监听、同版登录、协商或权限不通过时保留证据、正常停新服，确认释放端口后用保留的旧实例及旧 JAR 恢复；通知玩家继续用原客户端，复核 `25565` 和入服。新旧世界目录不互相覆盖。只有新服通过并稳定运行后才考虑退役旧实例；有价值的用户数据与备份须保留。
+
+源码合并或退役分支清理由发布负责人另行授权处理，不是本准备流程的动作。

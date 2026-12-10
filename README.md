@@ -2,12 +2,32 @@
 
 OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环境为 **Minecraft 26.2** 和 **Java 25**。客户端包 ID 为 `openysm_showcase_client`，服务端包 ID 为 `openysm_showcase_server`；两包各自带一份内嵌核心，无需安装第三个包。共享核心提供协议、模型格式与两端都用到的依赖；渲染加载器、渲染库、外观磁盘缓存和内存预算仅在客户端包内。
 
-## 安装与试用
+[安装](#安装按运行角色选包) · [版本与 CFS 升级](#当前-cfs-与待验收发布候选) · [玩家上手](#玩家上手) · [车万女仆](#车万女仆) · [公开外观](#公开外观) · [源码构建](#从源码构建) · [发布与回退](<docs/verification/showcase-release-runbook.md>) · [历史档案](<docs/archive/README.md>)
 
-1. 在 Minecraft 26.2 实例中安装 Fabric Loader 0.19.3 或更新的兼容版本，以及 Fabric API 0.154.0+26.2 或更新的 26.2 版本。两包已包含所需的 Architectury API、Forge Config API Port 和 Cardinal Components 模块。
-2. 把合适的包放进实例的 `mods`。玩家只装 `openysm-showcase-client-fabric-*.jar`，专服只装与其 Java 25 进程匹配的 `openysm-showcase-server-fabric-*-<平台>-<架构>.jar`：只提供 Windows x64、Linux x64（glibc）和 macOS x64。不要同时安装多份专服包。Android 仍只有通用客户端包。单机能用本地外观；要让单机房主的外观在 LAN 公开，房主的同一实例须再装服务端包，然后在游戏中开放 LAN。访客仍只装客户端包。两包不要与旧 Showcase 单体或 Yes Steve Model 装进同一个实例；保留旧实例的数据，新包不会导入它们。
-3. 把私有 `.ysm`、`.mxc`、模型目录、ZIP 或 7z 放进 `config/openysm_showcase_client/models/custom/`。按 **Y → 刷新模型** 重新扫描。服主在 `config/openysm_showcase_server/public-models/` 增删愿意提供给玩家的目录模型后，运行 `/openysm_showcase model reload` 即可更新在线列表。该目录只决定服务器下发的模型目录；不控制玩家是否能发布自己的外观。
-4. 游戏里按 **Y → 外观模式** 选择原版、本地或公开。Android 也可从暂停菜单打开选模。没有保存偏好时，进服应用服务器设置的默认模式。默认为本地，可恢复本机的模型和贴图。进入公开模式先显示服务器默认模型，选择本机模型时才会准备发布。重连同一服务器时恢复该账号上次选择的模式、模型和贴图，无需重新打包或上传。同一连接内死亡重生和跨维度也保留外观。按 **Y → 设置 → HUD** 或默认快捷键 **P**，可拖动、缩放、隐藏和保存 HUD 人偶。
+## 安装：按运行角色选包
+
+先安装 Minecraft 26.2、Java 25、Fabric Loader 0.19.3 或更新的兼容版本，以及 Fabric API 0.154.0+26.2 或更新的 26.2 版本。两包已包含所需的 Architectury API、Forge Config API Port 和 Cardinal Components 模块。
+
+| 场景 | 放入 `mods` 的 Showcase JAR |
+| --- | --- |
+| 单机、本机外观、连接专服或加入 LAN | 只装通用 `openysm-showcase-client-fabric-*.jar`；Android 也是这一份。 |
+| Fabric 专服 | 只装与 Java 25 **进程**匹配的 `openysm-showcase-server-fabric-*.jar`：`windows-x64`、`linux-x64`（glibc）或 `macos-x64` 三选一。没有 ARM64 或 Android 专服包。 |
+| 在单机开 LAN 并使用公开外观 | 房主同一实例装通用客户端和一份受支持的专服包，两包须接受同一个内嵌核心版本，再从游戏开放 LAN；访客只装客户端。 |
+
+同一实例不要混装旧 Showcase 单体或 Yes Steve Model，也不要安装多份同侧 JAR。保留旧实例数据；双包不会自动导入旧单体的数据。渲染库支持的平台与专服包目标不同，见[渲染平台](#渲染平台)。
+
+## 当前 CFS 与待验收发布候选
+
+- **CFS 现用基线（上次实测，不是本次在线探测）：**客户端 `1.2.0-dev.40+mc26.2`，服务端 `1.2.0-dev.41+mc26.2`。
+- **本次候选（未发布、未上线）：**客户端 `1.2.0-dev.41+mc26.2`，服务端 `1.2.0-dev.42+mc26.2`，共享核心 `1.0.0-dev.7`。Linux x64 已完成最终 CFS 验证；Windows 和 macOS x64 仅构建及归档结构检查，未做游戏实测。见[候选验收记录](<docs/verification/showcase-maid-death-expiry.md>)。
+- **当前协议：**公开外观 `appearance_v17`，正文 LOOK v5，服务端模型目录 `directory_v2`。两端外包独立定版；版本号相同不是协议检查的替代品。缺少匹配的公开频道时不能公开，仍可用本地外观；频道已匹配但尚未收到回复时，客户端会低频重试。[历史协议与安装实测](<docs/verification/showcase-split-compatibility.md>)只证明其中列出的组合。若日志报 Zstandard 加载故障，查看首条 Showcase 异常的 `Caused by`，区分缺失本地库与接口版本冲突。
+
+从当前 CFS 双包升级时，需要协调两端：玩家客户端 **dev.40 → dev.41**（新版女仆外观保留设置界面），服主服务端 **dev.41 → dev.42**（记录女仆实际死亡并执行保留期限）；只在管理员确认切换时更换对应侧 JAR，现服玩家现在不必换包。不要把两侧同名的 `dev.41` 当成同一个包，也不要假定新旧混搭已经验收。保留原实例及数据，服主按[发布与回退手册](<docs/verification/showcase-release-runbook.md>)隔离验收、备份和切换。
+
+## 玩家上手
+
+1. 把私有 `.ysm`、`.mxc`、模型目录、ZIP 或 7z 放进 `config/openysm_showcase_client/models/custom/`。按 **Y → 刷新模型** 重新扫描。服主在 `config/openysm_showcase_server/public-models/` 增删愿意提供给玩家的目录模型后，运行 `/openysm_showcase model reload` 即可更新在线列表。该目录只决定服务器下发的模型目录；不控制玩家是否能发布自己的外观。
+2. 游戏里按 **Y → 外观模式** 选择原版、本地或公开。Android 也可从暂停菜单打开选模。没有保存偏好时，进服应用服务器设置的默认模式。默认为本地，可恢复本机的模型和贴图。进入公开模式先显示服务器默认模型，选择本机模型时才会准备发布。重连同一服务器时恢复该账号上次选择的模式、模型和贴图，无需重新打包或上传。同一连接内死亡重生和跨维度也保留外观。按 **Y → 设置 → HUD** 或默认快捷键 **P**，可拖动、缩放、隐藏和保存 HUD 人偶。
 
 设置页的「应用」和「保存」会写入实例的 `config/openysm_showcase_client-client.toml`，首次提示的确认也写入同一文件。 「锁定轮盘」「打开动画调试」和「打开额外玩家渲染配置」在新实例中默认未绑定。Minecraft 保存的已有键位可继续使用。在 **Y → 设置 → 性能** 中，`ShowcaseModelMemoryMB` 默认 30 MB（1–4096 MB），按每个模型解包运行包体积的 2 倍估算同时装配预算；视野中仍在使用的模型不会为较近的新模型而卸载，预算不足时优先回收视野外的装配。同一外观换模时，若新旧模型不能同时装入且无人继续使用旧模型，会先释放旧模型再加载新模型。`ShowcaseCacheExpiryDays` 默认 14 天，从模型最近一次在视野中使用时计时；设为 0 表示永久缓存。内容未变化时优先复用已验证的磁盘正文，不重复向服务器拉取。普通缓存按 512 MiB / 256 个正文整理；仍被玩家或女仆引用且未过期的正文不因这个整理预算被挤掉，因此磁盘占用可能超过该预算。
 
@@ -16,8 +36,6 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 OP 可在 **Y → 服务器管理 → 服务器设置 → 公开外观过期天数** 配置 `PublicLookExpiryDays`。默认 14 天，填 `0` 永久保留。在线不计入离线时长；升级前没有在线时间的记录从首次启用新版起获得完整宽限期。过期后撤回玩家公开外观，下次进入公开模式显示服务器默认模型；仅在无人使用时清理上传正文，不影响女仆外观、服务器目录模型或玩家本机原文件。
 
 OP 可在同一页面设置「女仆死亡后外观保留天数」：默认 1 天，`0` 永不过期。从实际死亡起按现实时间计时，停服期间也计时；期限内用死亡女仆的胶片复活会保留公开外观，超期后只撤回 Showcase 外观，不影响复活本身。区块卸载和收纳不计时；旧存档没有死亡记录的外观不追溯。
-
-客户端和服务端各自管理发布版本。当前公开模式要求双方使用 `appearance_v17`，模型正文仍使用 LOOK v5。发布版本相同不是协议检查的替代品；共装 LAN 的两包还必须接受同一个内嵌核心版本。缺少匹配频道时无法公开，仍可用本地外观；频道已匹配但尚未回复时，客户端会低频重试。详见[协议与安装矩阵](<docs/verification/showcase-split-compatibility.md>)。如果日志提示 Zstandard 加载故障，查看第一条 Showcase 异常的 `Caused by`，区分缺失本地库和接口版本冲突。
 
 ## 车万女仆
 
@@ -46,15 +64,19 @@ OP 从 **Y → 服务器管理** 查看这个世界已保存公开模型的玩�
 - 旧的「授权模型」功能已移除。客户端 `models/authorized/` 和服务端 `authorized-models/` 不再创建或扫描；旧文件原样保留，不会自动公开。服务端模型目录同步使用 `directory_v2`，需要两端都支持该频道；它与公开外观的 `appearance_v17` 是不同的频道。
 - 旧单体的 `config/openysm_showcase/`、原 TOML、旧世界目录与缓存均保留原位，不自动导入、公开或删除。若仍需要旧模型，只手动复制已确认用途的源文件；私有模型不要放进服务端的公开目录。不要删除模型来源、偏好、密钥或世界数据。
 
-## 渲染与构建
+## 第一人称渲染
 
 **第一人称持物与特效**默认关闭。在 **Y → 设置 → 渲染** 勾选后点「应用」或「保存」，即可显示当前模型支持的第一人称武器材质与攻击特效。该选项只影响本机第一人称。专用手臂、`Background` 和射出的投掷物仍由各自路径绘制。选择本地外观时，自己射出的箭可使用模型声明的对应箭实体皮肤，旁观者看不到私人资源。
 
 Minecraft 默认的第一人称手部、换物过渡和原版物品姿势仍负责相机内物品。作者提供对应持物动画和绑定时，模组只从主模型已求值的骨骼层级选出武器网格、使用作者贴图，并通过原版手持绘制位置显示；主模型全身不会进入第一人称视图。攻击动画控制到的独立非身体网格仍用作者材质在世界绘制。`fp.arm` 和专用 `Background` 继续按作者配置绘制。26.2 新长矛使用 `:lance`；三叉戟使用 `:trident` 或旧版 `:spear`。旧包只有 `:spear` 而不支持新长矛时，不把三叉戟动作误套到新长矛，而保留原版长矛。没有作者网格绑定的物品继续用原版贴图和姿势；地图保持原版双手地图界面。 [dev.32 第一人称与箭矢验收](<docs/verification/first-person-appearance-compatibility.md>)
 
+## 渲染平台
+
 C++ 库用 x64 SSE2 或 ARM64 NEON 计算模型骨骼和顶点，Blaze3D 负责绘制。完整 JAR 内置 Windows x64、Linux x64 和 ARM64（glibc ≥ 2.28）、macOS Intel 和 Apple Silicon（macOS 11 及更新），以及 Android 8.0 及以上的 ARM64 和 x86_64 渲染库。Android 启动器需提供能运行 Minecraft 26.2 的 64 位 Java 25。日志中 `OpenYSM renderer: openysm.cpp SIMD (android-arm64)` 表示 ARM64 库已加载，`OpenYSM SIMD first geometry submission` 表示游戏已提交原生计算的顶点。
 
 平台或 JVM 缺少适用的渲染库时使用 Java 渲染。高级设置里的「兼容性渲染器」或 `-Dopenysm.showcase.disableNative=true` 也可选用 Java。公开运行包和 MXC 使用独立的 Zstandard 库。共享核心只带 `zstd-jni` 的 Java 绑定。客户端外包含六个桌面目标与两份 Android Bionic 库，每个专服外包只带对应目标的库。Windows ARM64 使用 Java 渲染时仍可解压。 [Zstandard 瘦身验收](<docs/verification/zstd-slim/README.md>) · [Android 与配置验收](<docs/verification/android-settings/README.md>)
+
+## 从源码构建
 
 从源代码构建完整 JAR 需要 JDK 25、[Zig 0.15.2](https://ziglang.org/download/#release-0.15.2) 和 [Android NDK r28c](https://github.com/android/ndk/releases/tag/r28c)。将 `ANDROID_NDK_HOME` 指向 NDK 解压目录。Windows 可在 Git Bash 编译原生库，再用 `gradlew.bat` 构建。仅构建桌面库时可用 `bash scripts/build-native.sh desktop`。
 
@@ -67,7 +89,7 @@ bash scripts/build-native.sh all
 
 ## 工作区约定
 
-- `build/` 是可重建的构建区；`build/showcase-distributions/` 中的是待验 JAR。已签发的版本归档到 `dist/releases/<版本>/`，避免被 Gradle `clean` 一起清除；不要在归档中覆盖同版本的制品。旧版本的原始发行物、校验记录与验收证据保留原位。
+- `build/` 是可重建的构建区；`build/showcase-distributions/` 中的是待验 JAR。归档、签名和发布验收由[发布与回退手册](<docs/verification/showcase-release-runbook.md>)统一说明。旧版本的原始发行物、校验记录与验收证据保留原位。
 - `run/` 存放本地和线上实例。测试结束后可清理确认无用的临时实例；需要保留的测试世界与日志归入 `run/archived-tests/`，正式服备份放 `run/lan-save-backups/`。不要按「测试服」或「旧版本」名称直接删除世界、模型或配置。
 - 离线 Gradle 依赖和测试证据存放在 `.upstream-probe/`。整理时区分依赖缓存、验收证据和可重建的编译缓存，不整体清空。
 

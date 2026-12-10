@@ -1,0 +1,60 @@
+Selected runtime/build log lines; private paths, account name and UUIDs redacted.
+Candidate implementation: 13ece27be1d86dc69f1b49359df01df896839ffa.
+
+== Build and pressure checks in the project workspace ==
+[00:12:22] [Server thread/INFO] (Minecraft) All 4 required tests passed :)
+Showcase dead maid retention passed: boundary, permanent, restart, one-shot revival, shared body and malformed record.
+Showcase transfer pressure passed: 3 cycles, 1 Mbps, 64 pulls, 8 per viewer
+BUILD SUCCESSFUL in 30s
+
+== Exact Linux candidate — dedicated CFS ==
+OpenYSM SHA-256: be849b5d73410595ac91923b603f035e1a234d57a3374add6f0587e33446ccd5
+Dedicated server OpenYSM SHA-256: 197522e5a25b759e39c6900677b8dda559aa3a22ecd62f3255a96eae65da09c8
+Fabric Loader 0.19.5, Fabric API 0.161.0+26.2, GameTest 4.0.23+4a7fa0819e.
+Ordinary Fabric dedicated server (no server fixture) listened at 127.0.0.1:25565.
+[test account] entered PLAY and negotiated Showcase with offline UUID [UUID redacted].
+Owner commands were absent as non-OP. Console granted OP4; the same client saved and stopped the server.
+ops.json level 4 matched the connected account; both JVMs exited 0 and all dimensions were saved.
+FABRIC RELEASE SMOKE PASS.
+
+== Exact Linux candidate — death and resurrection in CFS ==
+OpenYSM SHA-256: be849b5d73410595ac91923b603f035e1a234d57a3374add6f0587e33446ccd5
+Dedicated server OpenYSM SHA-256: 197522e5a25b759e39c6900677b8dda559aa3a22ecd62f3255a96eae65da09c8
+Fabric Loader 0.19.5, Fabric API 0.161.0+26.2, GameTest 4.0.23+4a7fa0819e.
+Creative hotbar update accepted touhou_little_maid:smart_slab_empty on the dedicated server; client remained in PLAY.
+Tsumugi 1.0.24+mc26.2: native death -> looted tombstone film -> registered AltarRecipe.spawnOutputEntity (expiry 1 real-world day(s)).
+ELIGIBLE: [UUID redacted] -> [UUID redacted]; old record retired; PUBLIC DIRECTORY cfs-resurrection/surface.
+EXPIRED: [UUID redacted] -> [UUID redacted]; old record retired; no transferred appearance (native maid alive).
+FABRIC SHOWCASE PASS.
+
+== Exact Linux candidate — minimum Fabric dedicated ==
+OpenYSM SHA-256: be849b5d73410595ac91923b603f035e1a234d57a3374add6f0587e33446ccd5
+Dedicated server OpenYSM SHA-256: 197522e5a25b759e39c6900677b8dda559aa3a22ecd62f3255a96eae65da09c8
+Fabric Loader 0.19.3, Fabric API 0.154.0+26.2, GameTest 4.0.21+4a7fa0819e.
+Ordinary Fabric dedicated server (no server fixture) listened at 127.0.0.1:25565.
+[test account] entered PLAY and negotiated Showcase with offline UUID [UUID redacted].
+Owner commands were absent as non-OP. Console granted OP4; the same client saved and stopped the server.
+ops.json level 4 matched the connected account; both JVMs exited 0 and all dimensions were saved.
+FABRIC RELEASE SMOKE PASS.
+
+== Exact Linux candidate — minimum Fabric integrated LAN ==
+OpenYSM SHA-256: be849b5d73410595ac91923b603f035e1a234d57a3374add6f0587e33446ccd5
+Dedicated server OpenYSM SHA-256: 197522e5a25b759e39c6900677b8dda559aa3a22ecd62f3255a96eae65da09c8
+Fabric Loader 0.19.3, Fabric API 0.154.0+26.2, GameTest 4.0.21+4a7fa0819e.
+Client-only installed: selected Alex in a new world, reopened with selection, no Policy after vanilla LAN and no server directory.
+Client-only TCP guest submitted host's chosen public geometry: //openysm-builtin/misc/2_steve minecraft:textures/entity/player/wide/steve.png 4.00
+Co-installed closed world rejected Public; vanilla LAN enabled the memory-link policy, and unpublishing cleared it.
+FABRIC LAN SPLIT PASS.
+
+== Exact Linux candidate — OP settings and restart ==
+OpenYSM SHA-256: be849b5d73410595ac91923b603f035e1a234d57a3374add6f0587e33446ccd5
+Dedicated server OpenYSM SHA-256: 197522e5a25b759e39c6900677b8dda559aa3a22ecd62f3255a96eae65da09c8
+Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, GameTest 4.0.23+4a7fa0819e.
+At 240x160 the OP edited each control. Invalid drafts disabled Save and left the policy and config unchanged. The server denied an ordinary wire change and rejected a stale OP baseline.
+At 240x160 maid expiry defaulted to 1, rejected out-of-range input, and saved 0 independently of the player's 14 days.
+The OP expiry field at 240x160 showed the default, rejected 36501, saved 0 by itself, and still showed 0 after restart.
+An aged fixture survived restart with expiry 0. With expiry set back to 14, the server independently revoked the aged record before login; the owner and observers saw the public default without a new offer or upload.
+FABRIC SHOWCASE PASS.
+
+== Exact Linux candidate — packaged Zstandard ==
+Packaged server codec loaded; verified 64 KiB Zstandard round trip: linux/amd64/libzstd-jni-1.6.0-1.so

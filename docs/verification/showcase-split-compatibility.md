@@ -26,4 +26,4 @@
 | dev.33 历史单体和 dev.34 服务端包同装 | KnotServer 在游戏及模组初始化前退出 `1`，报 `NEG_HARD_DEP`（与旧 `openysm_showcase` 冲突）。同机不能把这一规则和旧服务端经 TCP 连接混淆。 |
 | dev.34 客户端包和故意锁定另一精确 core 版本的测试服务端同装 | KnotClient 在游戏及模组初始化前退出 `1`，报 `UNIQUE_ID openysm_showcase_core`；该测试副本不是发行包。 |
 
-完整哈希、运行证据和边界见[验收记录](<../aegis/work/2026-12-10-client-server-split/90-evidence.md>)；命令见[联机夹具复现](<../../scripts/showcase-multiplayer/README.md>)。不要为获得兼容性给客户端和专服互装不需要的包。
+此页保留 dev.34–dev.36 的历史测试结论。原始工作记录的存放与恢复见[归档索引](<../archive/README.md>)；复现命令见[联机夹具](<../../scripts/showcase-multiplayer/README.md>)。当前版本另见[发布候选验收](<showcase-maid-death-expiry.md>)。不要为获得兼容性给客户端和专服互装不需要的包。

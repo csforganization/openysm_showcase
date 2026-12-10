@@ -5,8 +5,9 @@ Run from the repository root on Linux with JDK 25, Python 3.11+, `unshare`, `ip`
 Build the two installable JARs with `./gradlew assembleShowcaseDistributions`. For a split run, pass the client JAR as `--mod` and the server JAR as `--server-mod`. The runner extracts the embedded core only into its private compile directory and installs only the declared distribution on each game instance.
 
 ```sh
-CLIENT=build/showcase-distributions/openysm-showcase-client-fabric-1.2.0-dev.36+mc26.2.jar
-SERVER=build/showcase-distributions/openysm-showcase-server-fabric-1.2.0-dev.37+mc26.2.jar
+# Set both to the exact candidate JARs you intend to verify (example: Linux x64).
+CLIENT=build/showcase-distributions/openysm-showcase-client-fabric-1.2.0-dev.41+mc26.2.jar
+SERVER=build/showcase-distributions/openysm-showcase-server-fabric-1.2.0-dev.42+mc26.2-linux-x64.jar
 # Launch an ordinary dedicated server at TCP 25565 inside its own network namespace, not on the LAN.
 # Offline test profile, no server fixture, verifies same-build PLAY, Policy, OP4, save and stop.
 python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" --release-smoke
