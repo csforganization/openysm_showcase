@@ -2,6 +2,7 @@ package org.openysm.showcase.client;
 
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
+import org.openysm.showcase.config.GeneralConfig;
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.model.BundledModels;
 import org.openysm.showcase.model.ModelStoragePaths;
@@ -48,7 +49,7 @@ final class LocalModelReload {
         }
         if (key.length != KEY_BYTES) throw new IOException("Invalid local model cache key length");
 
-        var result = ModelCatalogScanner.scanLocalModels(key, recheckContent);
+        var result = ModelCatalogScanner.scanLocalModels(key, recheckContent, GeneralConfig.modelLoadingBudgetBytes());
         var models = new HashMap<String, Entry>();
         var retained = new HashSet<>(bodiesInUse);
         for (var model : result.models().entrySet()) {

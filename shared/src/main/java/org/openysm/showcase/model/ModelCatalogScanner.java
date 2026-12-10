@@ -53,6 +53,7 @@ public final class ModelCatalogScanner {
         final Map<String, ServerPackInfo> packs;
         final boolean recheckContent;
         final boolean followLinks;
+        long localYsmLimit = Long.MAX_VALUE;
         final AtomicInteger failures = new AtomicInteger();
         volatile boolean incompleteTraversal;
         final Map<String, ServerModelData> models = new ConcurrentHashMap<>();
@@ -146,9 +147,10 @@ public final class ModelCatalogScanner {
     public record LocalModelScan(Map<String, ServerModelData> models, Map<String, ServerPackInfo> packs, int failures) {}
 
     /** Scan the local domain without touching the server catalog, cache, or connections. */
-    public static LocalModelScan scanLocalModels(byte[] key, boolean recheckContent) throws IOException {
+    public static LocalModelScan scanLocalModels(byte[] key, boolean recheckContent, long ysmLimit) throws IOException {
         Path catalogFile = ModelStoragePaths.LOCAL_PICKER.resolve("catalog.json");
         var scan = new ModelScan(ModelStoragePaths.LOCAL_PICKER, key, new ConcurrentHashMap<>(), catalogFile, recheckContent, true);
+        scan.localYsmLimit = ysmLimit;
         try (var pool = createLoadPool()) {
             pool.submit(() -> {
                 scanBundledModels(scan, true, id -> false);
@@ -398,6 +400,9 @@ public final class ModelCatalogScanner {
             if (keepExistingArchiveEntry(sourceOverride, modelId, key, scan.next)) return;
             Path source = sourceOverride != null ? sourceOverride : file;
             boolean mxc = isMxcFile(file);
+            if (!mxc && Files.size(file) > scan.localYsmLimit) {
+                throw new IOException("Compressed YSM exceeds the model loading allowance");
+            }
             SourceSnapshot prior = previous == null || scan.recheckContent ? null : previous.source;
             SourceSnapshot current = mxc ? snapshot(source, null, scan.snapshots, MxcModelImporter.IMPORT_REVISION)
                     : snapshot(source, prior, scan.snapshots);

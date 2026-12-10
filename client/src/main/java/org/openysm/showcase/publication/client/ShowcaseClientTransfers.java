@@ -507,12 +507,12 @@ final class ShowcaseClientTransfers {
         for (Wanted next : candidates) {
             if (!considered.add(next.hash())) continue;
             boolean interactive = next.distance() < 0;
-            if (!ShowcaseModelMemoryPolicy.fits(0, modelMemoryCost(next.unpacked()), modelMemoryBudgetBytes())) {
+            if (!ShowcaseModelMemoryPolicy.fits(0, next.packed(), GeneralConfig.modelLoadingBudgetBytes())) {
                 if (interactive) connection.pullBlocked(next, "model_memory_limit");
                 continue;
             }
             if (pulls.size() >= Math.min(MAX_PULLS, connection.limits().pullsPerClient())) continue;
-            if (!reserveModelMemory(connection, demand, next)) {
+            if (!reserveModelLoading(connection, demand, next)) {
                 if (interactive) connection.pullBlocked(next, "model_memory_wait");
                 continue;
             }
@@ -529,21 +529,11 @@ final class ShowcaseClientTransfers {
         return tick >= worldBackoff && worldCooldowns.getOrDefault(wanted.hash(), 0L) <= tick;
     }
 
-    private long modelMemoryBudgetBytes() {
-        var config = GeneralConfig.SHOWCASE_MODEL_MEMORY_MB;
-        int megabytes = config == null ? GeneralConfig.DEFAULT_SHOWCASE_MODEL_MEMORY_MB : config.get();
-        return (long) megabytes * 1_000_000L;
-    }
-
-    private static long modelMemoryCost(int uncompressedBytes) {
-        return ShowcaseModelMemoryPolicy.estimatedBytes(uncompressedBytes);
-    }
-
-    private long modelMemoryInUse() {
+    private long modelLoadingBytesInUse() {
         long used = 0;
-        for (Loaded loaded : assemblies.values()) used = saturatingAdd(used, modelMemoryCost(loaded.wanted.unpacked()));
+        for (Loaded loaded : assemblies.values()) used = saturatingAdd(used, loaded.wanted.packed());
         for (PullTransfer pull : pulls) {
-            if (!pull.cancelled) used = saturatingAdd(used, modelMemoryCost(pull.target.unpacked()));
+            if (!pull.cancelled) used = saturatingAdd(used, pull.target.packed());
         }
         return used;
     }
@@ -552,11 +542,11 @@ final class ShowcaseClientTransfers {
         return Long.MAX_VALUE - left < right ? Long.MAX_VALUE : left + right;
     }
 
-    private boolean reserveModelMemory(Connection connection, Demand scene, Wanted next) {
-        long limit = modelMemoryBudgetBytes();
-        long incoming = modelMemoryCost(next.unpacked());
+    private boolean reserveModelLoading(Connection connection, Demand scene, Wanted next) {
+        long limit = GeneralConfig.modelLoadingBudgetBytes();
+        long incoming = next.packed();
         if (!ShowcaseModelMemoryPolicy.fits(0, incoming, limit)) return false;
-        while (!ShowcaseModelMemoryPolicy.fits(modelMemoryInUse(), incoming, limit)) {
+        while (!ShowcaseModelMemoryPolicy.fits(modelLoadingBytesInUse(), incoming, limit)) {
             String victim = null;
             Wanted victimDemand = null;
             boolean victimIdle = false;
@@ -583,11 +573,11 @@ final class ShowcaseClientTransfers {
     private boolean reserveCutover(Connection connection, Demand scene, Wanted next, long incoming, long limit) {
         // No ordinary victim can make space. Only release previous bodies if that is
         // sufficient to load their own successor and no other visible subject needs them.
-        long retained = modelMemoryInUse();
+        long retained = modelLoadingBytesInUse();
         var cutovers = new ArrayList<String>();
         for (var entry : assemblies.entrySet()) {
             if (!scene.canCutOver(entry.getKey(), next.hash())) continue;
-            retained -= modelMemoryCost(entry.getValue().wanted.unpacked());
+            retained -= entry.getValue().wanted.packed();
             cutovers.add(entry.getKey());
             if (ShowcaseModelMemoryPolicy.fits(retained, incoming, limit)) {
                 cutovers.forEach(hash -> evictAssembly(connection, hash));
