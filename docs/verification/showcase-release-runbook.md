@@ -12,7 +12,17 @@
    sha256sum --check --strict SHA256SUMS
    ```
 
-4. 在独立验证环境，只以项目可信渠道提供的发布公钥建立 keyring。核对公钥指纹，对同一清单运行 `gpgv --keyring /absolute/trusted-openysm-keyring.gpg SHA256SUMS.asc SHA256SUMS`，再用 `sha256sum --check --strict SHA256SUMS` 验证两包。把签发者、完整指纹、源码提交、实测矩阵与新服地址一同记录。**没有获认可的签名身份时，产物只能称为未签名候选。**
+4. 在独立验证环境，从项目可信渠道取得发布公钥与完整指纹，再同时验证签名、两包哈希、外包身份和字节相同的内嵌核心。不要从下载包自己声称的指纹建立信任。[验证工具](<../../scripts/verify-showcase-release.py>)需要 Python 3.11+、`gpg` 和 `gpgv`，不修改默认密钥环：
+
+   ```sh
+   python3 scripts/verify-showcase-release.py \
+     --manifest /path/to/release/SHA256SUMS \
+     --signature /path/to/release/SHA256SUMS.asc \
+     --public-key /path/to/trusted-release-signing-public.asc \
+     --fingerprint "$APPROVED_RELEASE_KEY_FINGERPRINT"
+   ```
+
+   把签发者、完整指纹、源码提交、实测矩阵与新服地址一同记录。**没有获认可的签名身份时，产物只能称为未签名候选。**
 
 ## 现役测试服切换
 
