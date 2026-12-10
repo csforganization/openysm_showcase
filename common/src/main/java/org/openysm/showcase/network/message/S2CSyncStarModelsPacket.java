@@ -1,12 +1,7 @@
 package org.openysm.showcase.network.message;
 
-import org.openysm.showcase.capability.StarModelsCapability;
 import com.google.common.collect.Sets;
-import net.fabricmc.api.EnvType;
-import net.fabricmc.api.Environment;
-import net.minecraft.client.Minecraft;
 import net.minecraft.network.FriendlyByteBuf;
-import org.openysm.showcase.internal.api.network.PacketContext;
 
 import java.util.HashSet;
 import java.util.Set;
@@ -35,17 +30,7 @@ public class S2CSyncStarModelsPacket {
         return new S2CSyncStarModelsPacket(tmp);
     }
 
-    public static void handle(S2CSyncStarModelsPacket message, PacketContext ctx) {
-        if (ctx.isClientSide()) {
-            ctx.enqueueWork(() -> handleCapability(message));
-        }
-    }
-
-    @Environment(EnvType.CLIENT)
-    public static void handleCapability(S2CSyncStarModelsPacket message) {
-        Minecraft minecraft = Minecraft.getInstance();
-        if (minecraft.player != null) {
-            StarModelsCapability.get(minecraft.player).ifPresent(cap -> cap.setStarModels(message.starModels));
-        }
+    Set<String> starModels() {
+        return starModels;
     }
 }

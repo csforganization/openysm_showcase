@@ -1,16 +1,6 @@
 package org.openysm.showcase.network.message;
 
-import org.openysm.showcase.publication.client.ShowcaseClient;
-import org.openysm.showcase.capability.PlayerCapability;
-import org.openysm.showcase.client.ClientModelCatalog;
-import org.openysm.showcase.client.ClientOnlyMode;
-import org.openysm.showcase.event.EntityJoinCallbackEvent;
-import net.fabricmc.api.EnvType;
-import net.fabricmc.api.Environment;
-import net.minecraft.client.Minecraft;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.world.entity.Entity;
-import org.openysm.showcase.internal.api.network.PacketContext;
 
 public class S2CSetModelAndTexturePacket {
 
@@ -44,25 +34,23 @@ public class S2CSetModelAndTexturePacket {
         return new S2CSetModelAndTexturePacket(friendlyByteBuf.readVarInt(), friendlyByteBuf.readUtf(), friendlyByteBuf.readUtf(), friendlyByteBuf.readBoolean(), S2CSyncPlayerStatePacket.decode(friendlyByteBuf));
     }
 
-    public static void handle(S2CSetModelAndTexturePacket other, PacketContext ctx) {
-        if (ctx.isClientSide()) {
-            EntityJoinCallbackEvent.addCallback(other.entityId, entity -> applyOnClient(entity, other));
-        }
+    int entityId() {
+        return entityId;
     }
 
-    @Environment(EnvType.CLIENT)
-    public static void applyOnClient(Entity entity, S2CSetModelAndTexturePacket other) {
-        boolean keepLocalModel = entity == Minecraft.getInstance().player
-                ? ClientOnlyMode.isForced() || ShowcaseClient.isLocalOverride() || ShowcaseClient.isLocalVanilla()
-                : ShowcaseClient.appearance(entity.getUUID()) != null;
-        PlayerCapability.get(entity).ifPresent(cap -> {
-            if (!keepLocalModel) {
-                if (ClientModelCatalog.isDirectoryKey(other.modelId)) {
-                    cap.initModelWithTexture(other.modelId, other.textureId);
-                }
-                cap.setForceDisabled(other.disabled);
-            }
-            S2CSyncPlayerStatePacket.handleCapability(entity, other.entityModelSync);
-        });
+    String modelId() {
+        return modelId;
+    }
+
+    String textureId() {
+        return textureId;
+    }
+
+    boolean disabled() {
+        return disabled;
+    }
+
+    S2CSyncPlayerStatePacket entityModelSync() {
+        return entityModelSync;
     }
 }

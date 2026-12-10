@@ -82,8 +82,10 @@ final class ShowcaseFiles {
         }
     }
 
+    private static final String STORAGE_DIRECTORY = "openysm_showcase_server";
+
     static synchronized ShowcaseFiles open(Path worldRoot) throws IOException {
-        Path root = worldRoot.toRealPath().resolve(OpenYsmShowcase.MOD_ID);
+        Path root = worldRoot.toRealPath().resolve(STORAGE_DIRECTORY);
         if (Files.notExists(root, NOFOLLOW_LINKS)) Files.createDirectory(root);
         if (!Files.isDirectory(root, NOFOLLOW_LINKS)) throw new IOException("Invalid showcase cache directory");
         Path identity = root.resolve(SCOPE_NAME);

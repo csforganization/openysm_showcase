@@ -1,7 +1,7 @@
 package org.openysm.showcase.capability.fabric;
 
 import org.openysm.showcase.capability.ProjectileModelCapability;
-import org.openysm.showcase.fabric.YsmComponents;
+import org.openysm.showcase.fabric.YsmServerComponents;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.projectile.Projectile;
 
@@ -16,12 +16,12 @@ public final class ProjectileModelCapabilityImpl {
         if (!(entity instanceof Projectile)) {
             return Optional.empty();
         }
-        ProjectileModelComponent component = YsmComponents.PROJECTILE_MODEL.getNullable(entity);
+        ProjectileModelComponent component = YsmServerComponents.PROJECTILE_MODEL.getNullable(entity);
         return component == null ? Optional.empty() : Optional.of(component.capability());
     }
 
     public static Optional<ProjectileModelCapability> get(Projectile projectile) {
-        ProjectileModelComponent component = YsmComponents.PROJECTILE_MODEL.getNullable(projectile);
+        ProjectileModelComponent component = YsmServerComponents.PROJECTILE_MODEL.getNullable(projectile);
         return component == null ? Optional.empty() : Optional.of(component.capability());
     }
 }

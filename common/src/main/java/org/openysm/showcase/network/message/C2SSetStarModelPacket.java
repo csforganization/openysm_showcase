@@ -1,9 +1,6 @@
 package org.openysm.showcase.network.message;
 
-import org.openysm.showcase.capability.StarModelsCapability;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.server.level.ServerPlayer;
-import org.openysm.showcase.internal.api.network.PacketContext;
 
 public class C2SSetStarModelPacket {
 
@@ -33,25 +30,11 @@ public class C2SSetStarModelPacket {
         return new C2SSetStarModelPacket(buf.readUtf(), buf.readBoolean());
     }
 
-    public static void handle(C2SSetStarModelPacket message, PacketContext ctx) {
-        if (ctx.isServerSide()) {
-            ctx.enqueueWork(() -> {
-                ServerPlayer sender = ctx.getSender();
-                if (sender == null) {
-                    return;
-                }
-                handleCapability(message, sender);
-            });
-        }
+    String modelId() {
+        return modelId;
     }
 
-    private static void handleCapability(C2SSetStarModelPacket message, ServerPlayer sender) {
-        StarModelsCapability.get(sender).ifPresent(cap -> {
-            if (message.isAdd) {
-                cap.addModel(message.modelId);
-            } else {
-                cap.removeModel(message.modelId);
-            }
-        });
+    boolean isAdd() {
+        return isAdd;
     }
 }

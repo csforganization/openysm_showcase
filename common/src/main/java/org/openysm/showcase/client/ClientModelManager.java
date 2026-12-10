@@ -12,14 +12,18 @@ import org.openysm.showcase.client.upload.UploadManager;
 import org.openysm.showcase.config.GeneralConfig;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoModel;
 import org.openysm.showcase.model.BundledModels;
-import org.openysm.showcase.model.ServerModelManager;
-import org.openysm.showcase.model.format.ServerModelData;
+import org.openysm.showcase.model.ModelStoragePaths;
+import org.openysm.showcase.fabric.ShowcaseFabricIds;
+import org.openysm.showcase.model.export.ExportResult;
 import org.openysm.showcase.model.format.ServerModelInfo;
+import org.openysm.showcase.model.format.ServerPackInfo;
+import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientImpl;
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.network.message.C2SModelSyncPayload;
 import org.openysm.showcase.network.message.S2CCatalogPart;
 import org.openysm.showcase.publication.LookProtocol.Mode;
 import org.openysm.showcase.publication.client.ShowcaseClient;
+import org.openysm.showcase.resource.ModelInfoMapper;
 import org.openysm.showcase.resource.YSMBinaryDeserializer;
 import org.openysm.showcase.resource.YSMClientMapper;
 import org.openysm.showcase.resource.YSMFolderDeserializer;
@@ -51,8 +55,7 @@ import org.openysm.showcase.internal.security.YsmCrypt;
 import org.openysm.showcase.internal.security.YsmCrypt.CachePayload;
 
 import java.io.File;
-import java.net.URI;
-import java.net.URL;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.*;
@@ -181,25 +184,9 @@ public class ClientModelManager {
 
 
         try {
-            String resourcePath = "/assets/openysm_showcase/builtin/default";
-            URL resourceUrl = OpenYsmShowcase.class.getResource(resourcePath);
-            if (resourceUrl == null) {
-                OpenYsmShowcase.LOGGER.error("[YSM] Builtin default model not found in classpath: " + resourcePath);
-                return;
-            }
-            URI uri = resourceUrl.toURI();
-            Path defaultPath;
-            FileSystem jarFs = null;
-            if ("jar".equals(uri.getScheme())) {
-                try {
-                    jarFs = FileSystems.getFileSystem(uri);
-                } catch (FileSystemNotFoundException e) {
-                    jarFs = FileSystems.newFileSystem(uri, Collections.emptyMap());
-                }
-                defaultPath = jarFs.getPath(resourcePath);
-            } else {
-                defaultPath = Paths.get(uri);
-            }
+            String resourcePath = "assets/" + OpenYsmShowcase.MOD_ID + "/builtin/default";
+            Path defaultPath = ShowcaseFabricIds.container(ShowcaseFabricIds.CLIENT).findPath(resourcePath)
+                    .orElseThrow(() -> new IOException("Missing client resource: " + resourcePath));
 
             try (YSMFolderDeserializer deserializer = new YSMFolderDeserializer(defaultPath)) {
                 RawYsmModel rawModel = deserializer.deserialize();
@@ -215,58 +202,6 @@ public class ClientModelManager {
 
         } catch (Exception e) {
             OpenYsmShowcase.LOGGER.error("[YSM] Failed to load builtin default model", e);
-        }
-    }
-
-    private static void registerIntegratedModelCatalog() {
-        registerIntegratedModelCatalog(false);
-    }
-
-    private static void registerIntegratedModelCatalog(boolean refreshed) {
-        if (!Minecraft.getInstance().isLocalServer()) return;
-        boolean all = refreshed || isLazyModelLoadingEnabled() || ClientOnlyMode.isActive();
-        OpenYsmShowcase.LOGGER.info("[YSM] Registering local model catalog for lazy loading...");
-        Map<String, ServerModelData> serverModelInfo = ServerModelManager.getServerModelInfo();
-        if (serverModelInfo != null && !serverModelInfo.isEmpty()) {
-            runPendingModelCallback();
-            for (Map.Entry<String, ServerModelData> entry : serverModelInfo.entrySet()) {
-                String modelId = entry.getKey();
-                if ("default".equals(modelId) || !all && !BundledModels.contains(modelId)) continue;
-
-                ServerModelData modelData = entry.getValue();
-                boolean isAuth = modelData.isAuth();
-
-                try {
-                    String sha256 = modelData.getLoadedModelData().getModelHash();
-                    long[] hashes = YsmCrypt.calculateModelHashes(sha256, ServerModelManager.serverKey);
-                    String cacheFileName = String.format("%016x%016x", hashes[0], hashes[1]);
-                    Path cacheFile = ServerModelManager.CACHE_SERVER.resolve(cacheFileName);
-
-                    if (Files.exists(cacheFile)) {
-                        LazyModelSource localSource = new LazyModelSource(cacheFile, ServerModelManager.serverKey,
-                                modelData.getLoadedModelData(), isAuth, false);
-                        var previous = lazyModelSources.putIfAbsent(modelId, localSource);
-                        localOnlyModelIds.add(modelId);
-                        boolean changed = refreshed && (previous == null || !previous.cacheFile().equals(cacheFile)
-                                || previous.isAuth() != isAuth);
-                        if (changed) lazyModelSources.put(modelId, localSource);
-                        if (changed || !modelAssemblyMap.containsKey(modelId)) {
-                            LazyModelSource source = lazyModelSources.get(modelId);
-                            pendingModelQueue.add(new PendingModel(new LazyModelAssembly(modelId, source), modelId, source));
-                        }
-                    }
-                } catch (Exception e) {
-                    OpenYsmShowcase.LOGGER.error("[YSM] Failed to register local model: " + modelId, e);
-                }
-            }
-            flushPendingModels();
-            Minecraft.getInstance().execute(() -> {
-                if (syncState.currentState == SyncState.SYNCING) {
-                    syncState.syncedModels = syncState.totalModels;
-                    int total = syncState.totalModels;
-                    forEachGuiWidget(guiWidget -> guiWidget.onSyncProgress(total, total));
-                }
-            });
         }
     }
 
@@ -288,34 +223,9 @@ public class ClientModelManager {
     public static void refreshLocalModels() {
         if (localRefreshStatus == LocalRefreshStatus.SCANNING) return;
         localRefreshStatus = LocalRefreshStatus.SCANNING;
-        var client = Minecraft.getInstance();
-        var listener = client.getConnection();
-        if (client.isLocalServer() && listener != null && listener.getConnection().isMemoryConnection()) {
-            refreshIntegratedModels(client, listener.getConnection());
-        } else if (!startLocalScan(true, null)) {
+        if (!startLocalScan(true, null)) {
             setLocalRefreshResult(LocalRefreshStatus.FAILED);
         }
-    }
-
-    private static void refreshIntegratedModels(Minecraft client, Connection connection) {
-        YSMThreadPool.submit(() -> {
-            boolean started = ServerModelManager.loadModels(result -> client.execute(() -> {
-                if (!isCurrentConnection(connection)) return;
-                if (result.isSuccess()) {
-                    var definitions = result.getModelDefinitions();
-                    var removed = modelAssemblyMap.keySet().stream()
-                            .filter(id -> !"default".equals(id) && !definitions.containsKey(id)).toArray(String[]::new);
-                    onModelContextsUpdated(removed, null, null, null);
-                    registerIntegratedModelCatalog(true);
-                    onModelPacksReceived(parseModelPacks(ServerModelManager.getPacks()).toArray(ModelPackData[]::new));
-                }
-                setLocalRefreshResult(result.isSuccess() ? LocalRefreshStatus.COMPLETE : LocalRefreshStatus.FAILED);
-                if (result.isSuccess()) forEachGuiWidget(widget -> widget.onModelsUpdated(modelAssemblyMap));
-            }), null);
-            if (!started) client.execute(() -> {
-                if (isCurrentConnection(connection)) setLocalRefreshResult(LocalRefreshStatus.FAILED);
-            });
-        });
     }
 
     public static LocalRefreshStatus getLocalRefreshStatus() {
@@ -520,19 +430,14 @@ public class ClientModelManager {
         var minecraft = Minecraft.getInstance();
         minecraft.execute(() -> {
             syncState.setState(SyncState.LOADING);
-            if (minecraft.isLocalServer()) {
-                registerIntegratedModelCatalog();
-                registerLocalModelPacks();
-                if (!isLazyModelLoadingEnabled()) requestAllLazyModels();
-                finishClientOnlyCatalog(true);
-            } else if (!startLocalScan(false, ClientModelManager::finishClientOnlyCatalog)) {
+            if (!startLocalScan(false, ClientModelManager::finishClientOnlyCatalog)) {
                 finishClientOnlyCatalog(false);
             }
         });
     }
 
     private static void finishClientOnlyCatalog(boolean success) {
-        if (!NetworkHandler.isClientConnected()) syncState.setState(SyncState.IDLE);
+        if (!YSMChannelClientImpl.isClientConnected()) syncState.setState(SyncState.IDLE);
         if (success) {
             forEachGuiWidget(IGuiWidget::onSyncComplete);
             applyClientOnlySelection();
@@ -545,8 +450,7 @@ public class ClientModelManager {
                 || !ClientOnlySelection.hasSelection()) return;
         LocalPlayer player = Minecraft.getInstance().player;
         if (player == null) return;
-        boolean separated = !Minecraft.getInstance().isLocalServer();
-        String modelId = "default".equals(ClientOnlySelection.getModelId()) ? "default" : ClientOnlySelection.resolveLocalModelId(separated);
+        String modelId = "default".equals(ClientOnlySelection.getModelId()) ? "default" : ClientOnlySelection.resolveLocalModelId(true);
         if (modelId == null || !modelAssemblyMap.containsKey(modelId)) return;
         PlayerCapability.get(player).ifPresent(cap -> {
             if (!modelId.equals(cap.getModelId()) || !ClientOnlySelection.getTextureId().equals(cap.getCurrentTextureName())) {
@@ -644,25 +548,22 @@ public class ClientModelManager {
         buf.getRawBuf().readBytes(clientKey);
 
         int unkSize = buf.readVarInt();
-        boolean deferredDirectory = !serverConnection.isMemoryConnection();
-        if (deferredDirectory ? unkSize != -1 : unkSize < 0) return;
+        boolean deferredDirectory = unkSize == -1;
+        if (unkSize < -1) return;
         long catalogToken = 0;
         if (deferredDirectory) {
             catalogToken = buf.getRawBuf().readLong();
             unkSize = buf.readVarInt();
             if (catalogToken == 0 || unkSize < 0 || unkSize > buf.getRawBuf().readableBytes() / 6) return;
         }
-        File cacheDir = ServerModelManager.CACHE_CLIENT.resolve(currentCacheFolderName).toFile();
-        boolean useLocalModelCatalog = !deferredDirectory && isLazyModelLoadingEnabled();
+        File cacheDir = ModelStoragePaths.CLIENT_BODIES.resolve(currentCacheFolderName).toFile();
         Map<UUID, File> localCacheMap = Map.of();
         if (!deferredDirectory) {
-            if (!useLocalModelCatalog) localCacheMap = YSMClientCache.buildCacheIndex(cacheDir, clientKey);
+            localCacheMap = YSMClientCache.buildCacheIndex(cacheDir, clientKey);
             onSyncProgress(unkSize);
         }
         Map<String, ServerModelContext> deferredModels = new LinkedHashMap<>();
         List<ModelHash> modelsToRequest = new ArrayList<>();
-
-        if (!deferredDirectory) registerIntegratedModelCatalog();
 
         Set<String> validServerModelIds = new HashSet<>();
         List<String> previousModelIds = new ArrayList<>();
@@ -867,7 +768,7 @@ public class ClientModelManager {
 
             if (ctx.downloadFile == null) {
                 String folder = currentCacheFolderName != null ? currentCacheFolderName : "default_cache";
-                Path cacheDir = ServerModelManager.CACHE_CLIENT.resolve(folder);
+                Path cacheDir = ModelStoragePaths.CLIENT_BODIES.resolve(folder);
                 Files.createDirectories(cacheDir);
                 ctx.downloadFile = Files.createTempFile(cacheDir, ".ysm-download-", ".part");
                 ctx.totalSize = totalSize;
@@ -1006,7 +907,7 @@ public class ClientModelManager {
         if (context.generation != modelLoadGeneration.get()) return;
         try (YSMBinaryDeserializer deserializer = new YSMBinaryDeserializer(cachePayload.data(), cachePayload.formatVersion())) {
             RawYsmModel rawModel = deserializer.deserializeKeepOpen();
-            ServerModelInfo modelInfo = YSMClientMapper.buildModelInfo(rawModel);
+            ServerModelInfo modelInfo = ModelInfoMapper.buildModelInfo(rawModel);
             if (context.generation != modelLoadGeneration.get()) return;
 
             LazyModelSource source = new LazyModelSource(cacheFile, cacheKey, modelInfo, context.isAuth, true);
@@ -1208,7 +1109,7 @@ public class ClientModelManager {
 
     private static void sendModelFile(ByteBuffer byteBuffer) {
         try {
-            NetworkHandler.sendToServer(serverConnection, new C2SModelSyncPayload(byteBuffer));
+            YSMChannelClientImpl.sendToServer(serverConnection, new C2SModelSyncPayload(byteBuffer));
         } catch (Exception e) {
             OpenYsmShowcase.LOGGER.warn("Could not send model request", e);
         }
@@ -1248,14 +1149,9 @@ public class ClientModelManager {
         }
     }
 
-    private static void registerLocalModelPacks() {
-        var packs = ServerModelManager.getPacks();
-        if (!packs.isEmpty()) onModelPacksReceived(parseModelPacks(packs).toArray(new ModelPackData[0]));
-    }
-
-    private static List<ModelPackData> parseModelPacks(Map<String, ServerModelManager.ServerPackData> packs) {
+    private static List<ModelPackData> parseModelPacks(Map<String, ServerPackInfo> packs) {
         List<ModelPackData> parsedPacks = new ArrayList<>();
-        for (ServerModelManager.ServerPackData pack : packs.values()) {
+        for (ServerPackInfo pack : packs.values()) {
             OuterFileTexture iconTexture = null;
             if (pack.iconData != null) {
                 try {
@@ -1271,7 +1167,7 @@ public class ClientModelManager {
         return parsedPacks;
     }
 
-    private static void installLocalPacks(Map<String, ServerModelManager.ServerPackData> packs) {
+    private static void installLocalPacks(Map<String, ServerPackInfo> packs) {
         var manager = Minecraft.getInstance().getTextureManager();
         var next = new HashMap<String, ModelPackData>();
         for (var pack : parseModelPacks(packs)) {
@@ -1687,7 +1583,7 @@ public class ClientModelManager {
                 byte[] cachedFileData = YsmCrypt.transcodeServerDataToClientCache(fileBuffer, serverKey, clientKey, context.hash1, context.hash2);
                 if (context.generation != modelLoadGeneration.get()) return;
 
-                Path cacheDir = ServerModelManager.CACHE_CLIENT.resolve(cacheFolder);
+                Path cacheDir = ModelStoragePaths.CLIENT_BODIES.resolve(cacheFolder);
                 Files.createDirectories(cacheDir);
                 String cacheName = YSMClientCache.generateCacheFileName(context.hash1, context.hash2, clientKey);
                 Path cacheFile = cacheDir.resolve(cacheName);
@@ -1896,7 +1792,7 @@ public class ClientModelManager {
                 }
 
                 String folder = currentCacheFolderName != null ? currentCacheFolderName : "default_cache";
-                File cacheDir = ServerModelManager.CACHE_CLIENT.resolve(folder).toFile();
+                File cacheDir = ModelStoragePaths.CLIENT_BODIES.resolve(folder).toFile();
 
                 if (!cacheDir.exists() || !cacheDir.isDirectory()) {
                     if (callback != null) {
@@ -1962,7 +1858,7 @@ public class ClientModelManager {
 
                             byte[] finalEncrypted = YsmCrypt.encryptYsmFile(rawBytes);
 
-                            Path exportPath = ServerModelManager.EXPORT.resolve(exportName + ".ysm");
+                            Path exportPath = ModelStoragePaths.CLIENT_EXPORTS.resolve(exportName + ".ysm");
                             Files.createDirectories(exportPath.getParent());
                             Files.write(exportPath, finalEncrypted);
 

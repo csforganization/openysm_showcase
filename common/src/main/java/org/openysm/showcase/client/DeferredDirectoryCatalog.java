@@ -3,6 +3,7 @@ package org.openysm.showcase.client;
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.client.model.ModelAssemblyFactory;
+import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientImpl;
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.network.message.C2SCatalogRequest;
 import org.openysm.showcase.network.message.S2CCatalogPart;
@@ -138,7 +139,7 @@ final class DeferredDirectoryCatalog {
         t.waitingToSend = false;
         t.receiving = true;
         touch(t);
-        NetworkHandler.sendToServer(connection, new C2SCatalogRequest(token, t.request, t.entry.uuid, t.received));
+        YSMChannelClientImpl.sendToServer(connection, new C2SCatalogRequest(token, t.request, t.entry.uuid, t.received));
     }
 
     void receive(Connection sender, S2CCatalogPart part) {

@@ -4,9 +4,12 @@ import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.client.ClientModelManager;
 import org.openysm.showcase.client.ClientOnlyMode;
 import org.openysm.showcase.config.GeneralConfig;
+import org.openysm.showcase.fabric.ShowcaseFabricIds;
+import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientImpl;
 import org.openysm.showcase.network.NetworkHandler;
 import dev.architectury.event.events.client.ClientPlayerEvent;
 import dev.architectury.event.events.client.ClientTickEvent;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
@@ -48,10 +51,16 @@ public final class ClientPlayerJoinNotification {
         ClientModelManager.runPendingModelCallback();
         notified = true;
         if (!OpenYsmShowcase.isAvailable()) {
-            OpenYsmShowcase.sendUnavailableMessage();
+            ClientUnavailableMessage.send();
             return;
         }
         if (Minecraft.getInstance().isLocalServer()) {
+            FabricLoader loader = FabricLoader.getInstance();
+            // The old mod ID is present only for the internal monolith, which also runs server code.
+            if (ClientOnlyMode.isForced() || (!loader.isModLoaded(ShowcaseFabricIds.SERVER)
+                    && !loader.isModLoaded(OpenYsmShowcase.MOD_ID))) {
+                ClientOnlyMode.activateStandalone();
+            }
             return;
         }
         if (ClientOnlyMode.isForced()) {
@@ -107,7 +116,7 @@ public final class ClientPlayerJoinNotification {
             handshakeProbeDelay--;
             return;
         }
-        NetworkHandler.sendVersionCheck(player.connection.getConnection());
+        YSMChannelClientImpl.sendVersionCheck(player.connection.getConnection());
         handshakeProbeIndex++;
         handshakeProbeDelay = probeInterval();
     }

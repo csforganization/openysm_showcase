@@ -1,8 +1,6 @@
 package org.openysm.showcase.network.message;
 
-import org.openysm.showcase.model.ServerModelManager;
 import net.minecraft.network.FriendlyByteBuf;
-import org.openysm.showcase.internal.api.network.PacketContext;
 
 import java.util.UUID;
 
@@ -23,12 +21,5 @@ public record C2SCatalogRequest(long catalog, int request, UUID hash, int offset
             throw new IllegalArgumentException("Invalid directory body request");
         }
         return message;
-    }
-
-    public static void handle(C2SCatalogRequest message, PacketContext ctx) {
-        var sender = ctx.getSender();
-        if (ctx.isServerSide() && sender != null) {
-            ctx.enqueueWork(() -> ServerModelManager.requestDirectoryBody(sender, ctx.getConnection(), message));
-        }
     }
 }

@@ -2,6 +2,20 @@
 
 Run from the repository root on Linux with JDK 25, Python 3.11+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.33+mc26.2.jar`. `--minimum-fabric` selects Loader 0.19.3, API 0.154.0+26.2, and GameTest 4.0.21+4a7fa0819e from the populated cache.
 
+Build the two installable JARs with `./gradlew assembleShowcaseDistributions`. For a split run, pass the client JAR as `--mod` and the server JAR as `--server-mod`. The runner extracts the embedded core only into its private compile directory and installs only the declared distribution on each game instance.
+
+```sh
+CLIENT=build/showcase-distributions/openysm-showcase-client-fabric-1.2.0-dev.36+mc26.2.jar
+SERVER=build/showcase-distributions/openysm-showcase-server-fabric-1.2.0-dev.36+mc26.2.jar
+# Launch an ordinary dedicated server at TCP 25565 inside its own network namespace, not on the LAN.
+# Offline test profile, no server fixture, verifies same-build PLAY, Policy, OP4, save and stop.
+python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" --release-smoke
+python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" --minimum-fabric --lan-split
+python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" --minimum-fabric --experience --bundled-models
+python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --minimum-fabric --appearance-handshake older-server \
+  --server-mod dist/openysm-showcase-fabric-1.2.0-dev.16+mc26.2.jar
+```
+
 ```sh
 # Verify dedicated Fabric GameTest, three real TCP clients, and fixture controls.
 python3 -B scripts/showcase-multiplayer/run.py --bind-smoke

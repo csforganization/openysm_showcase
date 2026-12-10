@@ -1,17 +1,6 @@
 package org.openysm.showcase.network.message;
 
-import org.openysm.showcase.OpenYsmShowcase;
-import org.openysm.showcase.capability.PlayerCapability;
-import net.fabricmc.api.EnvType;
-import net.fabricmc.api.Environment;
-import org.openysm.showcase.internal.compat.touhoulittlemaid.TouhouMaidCompat;
-import org.openysm.showcase.geckolib3.resource.GeckoLibCache;
-import org.openysm.showcase.molang.parser.ParseException;
-import net.minecraft.client.Minecraft;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.player.Player;
-import org.openysm.showcase.internal.api.network.PacketContext;
 
 public class S2CExecuteMolangPacket {
 
@@ -38,31 +27,11 @@ public class S2CExecuteMolangPacket {
         return new S2CExecuteMolangPacket(buf.readVarIntArray(), buf.readUtf());
     }
 
-    public static void handle(S2CExecuteMolangPacket message, PacketContext ctx) {
-        if (ctx.isClientSide()) {
-            ctx.enqueueWork(() -> handleCapability(message));
-        }
+    int[] entityIds() {
+        return entityIds;
     }
 
-    @Environment(EnvType.CLIENT)
-    public static void handleCapability(S2CExecuteMolangPacket message) {
-        Minecraft minecraft = Minecraft.getInstance();
-        if (minecraft.level == null) {
-            return;
-        }
-        for (int i : message.entityIds) {
-            Entity entity = minecraft.level.getEntity(i);
-            if (entity instanceof Player) {
-                PlayerCapability.get(entity).ifPresent(cap -> {
-                    try {
-                        cap.executeExpression(GeckoLibCache.parseSimpleExpression(message.expression), true, false, null);
-                    } catch (ParseException e) {
-                        OpenYsmShowcase.LOGGER.error("Failed to execute molang " + message.expression, e);
-                    }
-                });
-            } else if (TouhouMaidCompat.isMaidEntity(entity)) {
-                TouhouMaidCompat.playMaidAnimation(entity, message.expression);
-            }
-        }
+    String expression() {
+        return expression;
     }
 }

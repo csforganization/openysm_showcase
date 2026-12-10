@@ -22,14 +22,25 @@ jobs:
           printf '02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239  %s\n' "$RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.15.2" >> "$GITHUB_PATH"
-      - name: Compile and verify the universal jar
+      - name: Build and verify the two Fabric distributions
+        shell: bash
         run: |
           bash scripts/build-native.sh all
-          ./gradlew build verifyNativeJar nativeSmokeTest --no-daemon
+          ./gradlew build assembleShowcaseDistributions nativeSmokeTest --no-daemon
+          cd build/showcase-distributions
+          shopt -s nullglob
+          client=(openysm-showcase-client-fabric-*.jar)
+          server=(openysm-showcase-server-fabric-*.jar)
+          [[ ${#client[@]} -eq 1 && ${#server[@]} -eq 1 ]]
+          sha256sum "${client[0]}" "${server[0]}" > SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: openysm-showcase-fabric-26.2
-          path: build/libs/openysm-showcase-fabric-*.jar
+          name: openysm-showcase-fabric-26.2-candidates
+          path: |
+            build/showcase-distributions/openysm-showcase-client-fabric-*.jar
+            build/showcase-distributions/openysm-showcase-server-fabric-*.jar
+            build/showcase-distributions/SHA256SUMS
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:

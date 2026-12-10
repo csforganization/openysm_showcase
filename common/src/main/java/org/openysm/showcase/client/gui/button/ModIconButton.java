@@ -5,7 +5,7 @@ import org.openysm.showcase.capability.PlayerCapability;
 import org.openysm.showcase.capability.StarModelsCapability;
 import org.openysm.showcase.client.ClientModelCatalog;
 import org.openysm.showcase.client.ClientModelManager;
-import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientImpl;
 import org.openysm.showcase.network.message.C2SSetStarModelPacket;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -51,7 +51,7 @@ public class ModIconButton extends FlatColorButton {
     private static void removeFavorite(StarModelsCapability stars, String key) {
         if (key == null || !stars.containsModel(key)) return;
         stars.removeModel(key);
-        NetworkHandler.sendToServer(C2SSetStarModelPacket.remove(key));
+        YSMChannelClientImpl.sendToServer(C2SSetStarModelPacket.remove(key));
     }
 
     @Override
@@ -68,7 +68,7 @@ public class ModIconButton extends FlatColorButton {
                     ClientModelManager.legacyBundledFavorites(id).forEach(alias -> removeFavorite(stars, alias));
                 } else {
                     stars.addModel(key);
-                    NetworkHandler.sendToServer(C2SSetStarModelPacket.add(key));
+                    YSMChannelClientImpl.sendToServer(C2SSetStarModelPacket.add(key));
                 }
             });
         }

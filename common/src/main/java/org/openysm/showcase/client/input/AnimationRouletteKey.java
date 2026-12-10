@@ -5,8 +5,6 @@ import org.openysm.showcase.capability.PlayerCapability;
 import org.openysm.showcase.client.gui.AnimationRouletteScreen;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.config.GeneralConfig;
-import org.openysm.showcase.config.ServerConfig;
-import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.util.InputUtil;
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.architectury.event.EventResult;
@@ -37,20 +35,18 @@ public final class AnimationRouletteKey {
             if (!OpenYsmShowcase.isAvailable() || action != GLFW_PRESS || !InputUtil.isPlayerReady()
                     || !InputUtil.isKeyPressed(event, KEY_ROULETTE)) return EventResult.pass();
             if (MaidRoulette.openAimed(client)) return EventResult.interruptFalse();
-            if (!NetworkHandler.isClientConnected() || ServerConfig.CAN_SWITCH_MODEL.get()) {
-                if (TouhouLittleMaidCompat.isMaidChatAvailable()) {
-                    TouhouLittleMaidCompat.openMaidChat();
-                } else if (client.player != null) {
-                    PlayerCapability.get(client.player).ifPresent(cap -> {
-                        String modelId = cap.getModelId();
-                        ModelAssembly modelAssembly = cap.getModelAssembly();
-                        if (modelAssembly != null && !modelAssembly.getModelData().getModelProperties().getExtraAnimation().isEmpty()) {
-                            client.gui.setScreen(GeneralConfig.effectiveModernRoulette()
-                                    ? new ModernAnimationRouletteScreen(modelId, modelAssembly, cap)
-                                    : new AnimationRouletteScreen(modelId, modelAssembly, cap));
-                        }
-                    });
-                }
+            if (TouhouLittleMaidCompat.isMaidChatAvailable()) {
+                TouhouLittleMaidCompat.openMaidChat();
+            } else if (client.player != null) {
+                PlayerCapability.get(client.player).ifPresent(cap -> {
+                    String modelId = cap.getModelId();
+                    ModelAssembly modelAssembly = cap.getModelAssembly();
+                    if (modelAssembly != null && !modelAssembly.getModelData().getModelProperties().getExtraAnimation().isEmpty()) {
+                        client.gui.setScreen(GeneralConfig.effectiveModernRoulette()
+                                ? new ModernAnimationRouletteScreen(modelId, modelAssembly, cap)
+                                : new AnimationRouletteScreen(modelId, modelAssembly, cap));
+                    }
+                });
             }
             return EventResult.pass();
         });

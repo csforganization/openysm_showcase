@@ -27,7 +27,7 @@ def write_json(path, data):
 
 def make_sources(output, ztx):
     make_model(output, with_action=True, size=64, sound=b"")
-    model = output / "config/openysm_showcase/custom/showcase-fixture"
+    model = output / "config/openysm_showcase_client/models/custom/showcase-fixture"
     manifest = model / "ysm.json"
     data = json.loads(manifest.read_text(encoding="utf-8"))
     data.update(owner="fixture", name="interop", version="1.0.0")

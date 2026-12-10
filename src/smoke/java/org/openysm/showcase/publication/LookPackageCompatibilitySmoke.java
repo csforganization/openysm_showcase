@@ -2,8 +2,6 @@ package org.openysm.showcase.publication;
 
 import net.minecraft.resources.Identifier;
 import org.openysm.showcase.client.gui.ModelMetadataPresenter;
-import org.openysm.showcase.client.gui.custom.AbstractConfig;
-import org.openysm.showcase.client.gui.custom.configs.RadioConfig;
 import org.openysm.showcase.client.model.ModelAssemblyFactory;
 import org.openysm.showcase.publication.client.ShowcaseModels;
 import org.openysm.showcase.client.texture.OuterFileTexture;
@@ -11,6 +9,8 @@ import org.openysm.showcase.molang.runtime.ExpressionEvaluatorImpl;
 import org.openysm.showcase.resource.YSMBinaryDeserializer;
 import org.openysm.showcase.resource.YSMBinarySerializer;
 import org.openysm.showcase.resource.YSMClientMapper;
+import org.openysm.showcase.resource.models.forms.AbstractConfig;
+import org.openysm.showcase.resource.models.forms.RadioConfig;
 import org.openysm.showcase.resource.pojo.RawYsmModel;
 import org.openysm.showcase.resource.pojo.RawYsmModel.*;
 

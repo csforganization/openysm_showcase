@@ -9,7 +9,7 @@ import org.openysm.showcase.client.entity.PlayerPreviewEntity;
 import org.openysm.showcase.client.gui.ModelMetadataPresenter;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
-import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientImpl;
 import org.openysm.showcase.network.message.C2SRequestSwitchModelPacket;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -37,8 +37,8 @@ public class TextureButton extends Button {
             String model = previewEntity.getModelId();
             if (ShowcaseClient.texture(model, texture)) return;
             cap.setCurrentTexture(texture);
-            if (NetworkHandler.isClientConnected() && !ClientOnlyMode.isForced() && !ClientModelCatalog.isLocalKey(model)) {
-                NetworkHandler.sendToServer(new C2SRequestSwitchModelPacket(model, texture));
+            if (YSMChannelClientImpl.isClientConnected() && !ClientOnlyMode.isForced() && !ClientModelCatalog.isLocalKey(model)) {
+                YSMChannelClientImpl.sendToServer(new C2SRequestSwitchModelPacket(model, texture));
                 return;
             }
             cap.initModelWithTexture(model, texture);

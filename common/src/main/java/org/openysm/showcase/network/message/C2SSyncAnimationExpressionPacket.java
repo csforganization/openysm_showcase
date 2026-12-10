@@ -1,10 +1,7 @@
 package org.openysm.showcase.network.message;
 
-import org.openysm.showcase.network.NetworkHandler;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.server.level.ServerPlayer;
-import org.openysm.showcase.internal.api.network.PacketContext;
 
 public class C2SSyncAnimationExpressionPacket {
 
@@ -30,10 +27,7 @@ public class C2SSyncAnimationExpressionPacket {
         return new C2SSyncAnimationExpressionPacket(floatArrayList);
     }
 
-    public static void handle(C2SSyncAnimationExpressionPacket message, PacketContext ctx) {
-        ServerPlayer sender = ctx.getSender();
-        if (ctx.isServerSide() && sender != null) {
-            ctx.enqueueWork(() -> NetworkHandler.sendToTrackingEntityAndSelf(new S2CSyncAnimationExpressionPacket(sender.getId(), message.floatData), sender));
-        }
+    FloatArrayList floatData() {
+        return floatData;
     }
 }

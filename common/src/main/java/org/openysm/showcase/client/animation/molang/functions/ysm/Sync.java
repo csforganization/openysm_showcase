@@ -8,7 +8,7 @@ import org.openysm.showcase.geckolib3.core.molang.funciton.entity.LivingEntityFu
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidAnimatable;
 import org.openysm.showcase.molang.runtime.ExecutionContext;
 import org.openysm.showcase.molang.runtime.PublishedExecution;
-import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientImpl;
 import org.openysm.showcase.network.message.C2SSyncAnimationExpressionPacket;
 import org.openysm.showcase.publication.client.ShowcaseClient;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
@@ -43,8 +43,8 @@ public class Sync extends LivingEntityFunction {
                 if (!ShowcaseClient.sendAnimationEvent(values.toFloatArray())) player.executeAnimationExpression(values);
                 return null;
             }
-            if (NetworkHandler.isClientConnected()) {
-                NetworkHandler.sendToServer(new C2SSyncAnimationExpressionPacket(values));
+            if (YSMChannelClientImpl.isClientConnected()) {
+                YSMChannelClientImpl.sendToServer(new C2SSyncAnimationExpressionPacket(values));
                 return null;
             }
         }

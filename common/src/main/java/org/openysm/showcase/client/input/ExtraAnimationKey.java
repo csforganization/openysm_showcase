@@ -8,7 +8,7 @@ import org.openysm.showcase.client.event.AnimationLockEvent;
 import org.openysm.showcase.client.gui.AnimationRouletteScreen;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
-import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientImpl;
 import org.openysm.showcase.network.message.C2SPlayAnimationPacket;
 import org.openysm.showcase.resource.models.ModelProperties;
 import org.openysm.showcase.util.InputUtil;
@@ -76,8 +76,8 @@ public final class ExtraAnimationKey {
                         String rouletteKey = map.getKeyAt(index);
                         if ("#return".equals(rouletteKey)) {
                             if (ShowcaseModels.playSelectedAction("")) return;
-                            if (NetworkHandler.isClientConnected()) {
-                                NetworkHandler.sendToServer(C2SPlayAnimationPacket.createDefault());
+                            if (YSMChannelClientImpl.isClientConnected()) {
+                                YSMChannelClientImpl.sendToServer(C2SPlayAnimationPacket.createDefault());
                             } else {
                                 cap.requestModelSwitch(StringPool.EMPTY);
                             }
@@ -89,8 +89,8 @@ public final class ExtraAnimationKey {
                             return;
                         }
                         if (ShowcaseModels.playSelectedAction(rouletteKey)) return;
-                        if (NetworkHandler.isClientConnected()) {
-                            NetworkHandler.sendToServer(new C2SPlayAnimationPacket(index, StringPool.EMPTY));
+                        if (YSMChannelClientImpl.isClientConnected()) {
+                            YSMChannelClientImpl.sendToServer(new C2SPlayAnimationPacket(index, StringPool.EMPTY));
                         } else {
                             cap.requestModelSwitch(rouletteKey);
                         }

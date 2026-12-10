@@ -1,12 +1,6 @@
 package org.openysm.showcase.network.message;
 
-import org.openysm.showcase.model.ServerModelManager;
-import org.openysm.showcase.capability.AuthModelsCapability;
-import org.openysm.showcase.capability.ModelInfoCapability;
-import org.openysm.showcase.config.ServerConfig;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.server.level.ServerPlayer;
-import org.openysm.showcase.internal.api.network.PacketContext;
 
 public class C2SRequestSwitchModelPacket {
 
@@ -28,28 +22,11 @@ public class C2SRequestSwitchModelPacket {
         return new C2SRequestSwitchModelPacket(buf.readUtf(), buf.readUtf());
     }
 
-    public static void handle(C2SRequestSwitchModelPacket message, PacketContext ctx) {
-        if (ctx.isServerSide()) {
-            ctx.enqueueWork(() -> {
-                ServerPlayer sender = ctx.getSender();
-                if (sender != null && ServerConfig.CAN_SWITCH_MODEL.get()) {
-                    handleCapability(message, sender);
-                }
-            });
-        }
+    String modelId() {
+        return modelId;
     }
 
-    private static void handleCapability(C2SRequestSwitchModelPacket message, ServerPlayer sender) {
-        ModelInfoCapability.get(sender).ifPresent(cap -> {
-            AuthModelsCapability.get(sender).ifPresent(cap2 -> {
-                String str = message.modelId;
-                if (!ServerModelManager.getServerModelInfo().containsKey(str) || ((ServerModelManager.getAuthModels().contains(str) && !cap2.containsModel(message.modelId)) || !ServerModelManager.getServerModelInfo().get(str).getModelInfo().getTextures().contains(message.textureId))) {
-                    cap.resetToDefault();
-                } else {
-                    cap.setModelAndTexture(message.modelId, message.textureId);
-                }
-                cap.stopAnimation(sender);
-            });
-        });
+    String textureId() {
+        return textureId;
     }
 }

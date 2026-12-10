@@ -1,9 +1,9 @@
 package org.openysm.showcase.internal.api.network;
 
-import net.minecraft.network.Connection;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
@@ -18,24 +18,12 @@ public final class YSMChannel {
     private YSMChannel() {
     }
 
-    public static void init(Identifier channelId, String version) {
-        YSMChannelImpl.init(channelId, version);
+    public static void registerPayload(Identifier channelId) {
+        YSMChannelImpl.registerPayload(channelId);
     }
 
-    public static <T> void register(int discriminator, Class<T> type, BiConsumer<T, FriendlyByteBuf> encoder, Function<FriendlyByteBuf, T> decoder, BiConsumer<T, PacketContext> handler, PacketDirection direction) {
-        YSMChannelImpl.register(discriminator, type, encoder, decoder, handler, direction);
-    }
-
-    public static Connection getClientConnection() {
-        return YSMChannelImpl.getClientConnection();
-    }
-
-    public static void sendToServer(Object packet) {
-        YSMChannelImpl.sendToServer(getClientConnection(), packet);
-    }
-
-    public static void sendToServer(Connection connection, Object packet) {
-        YSMChannelImpl.sendToServer(connection, packet);
+    public static <T> void register(int discriminator, Class<T> type, BiConsumer<T, FriendlyByteBuf> encoder, Function<FriendlyByteBuf, T> decoder, PacketDirection direction) {
+        YSMChannelImpl.register(discriminator, type, encoder, decoder, direction);
     }
 
     public static boolean canSendToClientPlayer(ServerPlayer player) {
@@ -46,8 +34,8 @@ public final class YSMChannel {
         YSMChannelImpl.sendToClientPlayer(packet, player);
     }
 
-    public static void sendToAll(Object packet) {
-        YSMChannelImpl.sendToAll(packet);
+    public static void sendToAll(MinecraftServer server, Object packet) {
+        YSMChannelImpl.sendToAll(server, packet);
     }
 
     public static void sendToTrackingEntity(Object packet, Entity entity) {
@@ -66,7 +54,4 @@ public final class YSMChannel {
         return YSMChannelImpl.toClientboundPackets(packet);
     }
 
-    public static Packet<?> toServerboundPacket(Object packet) {
-        return YSMChannelImpl.toServerboundPacket(packet);
-    }
 }

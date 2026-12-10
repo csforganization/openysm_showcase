@@ -1,6 +1,5 @@
 package org.openysm.showcase.network.sync;
 
-import org.openysm.showcase.client.event.ShieldBlockCooldownEvent;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.network.message.S2CSyncPlayerStatePacket;
@@ -128,7 +127,7 @@ public class PlayerStateSynchronizer {
                 message.setForwardInput(forward);
             }
         }
-        boolean onCooldown = ShieldBlockCooldownEvent.isOnCooldown(serverPlayer);
+        boolean onCooldown = ShieldBlockCooldownState.isOnCooldown(serverPlayer);
         if (this.isShieldBlocking != onCooldown) {
             this.isShieldBlocking = onCooldown;
             if (sendNow) {
@@ -198,7 +197,7 @@ public class PlayerStateSynchronizer {
         message.setStrafeInput(input.x);
         message.setVerticalInput(serverPlayer.yya);
         message.setForwardInput(input.y);
-        if (ShieldBlockCooldownEvent.isOnCooldown(serverPlayer)) {
+        if (ShieldBlockCooldownState.isOnCooldown(serverPlayer)) {
             message.setShieldBlockCooldown(true);
         }
         message.setModelSwitch(this.syncedModelId);

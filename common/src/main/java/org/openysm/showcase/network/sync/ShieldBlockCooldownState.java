@@ -1,13 +1,13 @@
-package org.openysm.showcase.client.event;
+package org.openysm.showcase.network.sync;
 
 import net.minecraft.world.entity.LivingEntity;
 import org.openysm.showcase.internal.api.entity.EntityDataBridge;
 
-public class ShieldBlockCooldownEvent {
+public class ShieldBlockCooldownState {
 
     public static final String TAG_KEY = "openysm_showcase$shield_block_cooldown";
 
-    private ShieldBlockCooldownEvent() {
+    private ShieldBlockCooldownState() {
     }
 
     public static void onShieldBlock(LivingEntity entity) {

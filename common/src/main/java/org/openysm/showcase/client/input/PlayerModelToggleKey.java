@@ -1,13 +1,10 @@
 package org.openysm.showcase.client.input;
 
 import org.openysm.showcase.OpenYsmShowcase;
+import org.openysm.showcase.client.event.ClientUnavailableMessage;
 import org.openysm.showcase.client.gui.DisclaimerScreen;
-import org.openysm.showcase.client.gui.ExtraPlayerConfigScreen;
 import org.openysm.showcase.client.gui.PlayerModelScreen;
-import org.openysm.showcase.client.gui.ShowcaseModeScreen;
 import org.openysm.showcase.config.GeneralConfig;
-import org.openysm.showcase.config.ServerConfig;
-import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.util.InputUtil;
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.architectury.event.EventResult;
@@ -38,12 +35,11 @@ public final class PlayerModelToggleKey {
     private static void onKeyInput(int action, KeyEvent event) {
         if (InputUtil.isPlayerReady() && action == 1 && InputUtil.isKeyPressed(event, KEY_MAPPING)) {
             if (!OpenYsmShowcase.isAvailable()) {
-                OpenYsmShowcase.sendUnavailableMessage();
+                ClientUnavailableMessage.send();
                 return;
             }
-            if (NetworkHandler.isClientConnected() && !ServerConfig.CAN_SWITCH_MODEL.get() && !ShowcaseModeScreen.canManage()) {
-                Minecraft.getInstance().gui.setScreen(new ExtraPlayerConfigScreen(null));
-            } else if (GeneralConfig.DISCLAIMER_SHOW.get()) {
+            // Directory v1 does not advertise CanSwitchModel; the server checks public model requests.
+            if (GeneralConfig.DISCLAIMER_SHOW.get()) {
                 Minecraft.getInstance().gui.setScreen(new DisclaimerScreen());
             } else {
                 Minecraft.getInstance().gui.setScreen(new PlayerModelScreen());

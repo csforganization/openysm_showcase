@@ -1,19 +1,19 @@
 # OpenYSM Showcase for Minecraft 26.2 / Fabric
 
-OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环境为 **Minecraft 26.2** 和 **Java 25**，模组 ID 为 `openysm_showcase`。
+OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环境为 **Minecraft 26.2** 和 **Java 25**。客户端包 ID 为 `openysm_showcase_client`，服务端包 ID 为 `openysm_showcase_server`；两包各自带一份内嵌核心，无需安装第三个包。
 
 ## 安装与试用
 
-1. 在 Minecraft 26.2 实例中安装 Fabric Loader 0.19.3 或更新的兼容版本，以及 Fabric API 0.154.0+26.2 或更新的 26.2 版本。客户端和专服安装同一版 Showcase。随包已提供 Architectury API、Forge Config API Port 和所需的 Cardinal Components 模块。
-2. 把 `openysm-showcase-fabric-1.2.0-dev.33+mc26.2.jar` 放进实例的 `mods`。更新时用新版替换原 JAR，保留原实例的 `config/`。旧 OpenYSM 或 Yes Steve Model 可保留在另一实例。若同一实例装了两个模组，Fabric 会在启动时报告冲突。
-3. 将 `.ysm`、`.mxc`、模型目录、ZIP 或 7z 复制到本实例的 `config/openysm_showcase/custom/`。归档可直接包含模型文件，也可用子目录包裹或组织多个模型。按 **Y → 刷新模型** 可以重新扫描本机文件和更新列表。服主在主机的 `config/openysm_showcase/server-models/` 增删公开目录模型后，运行 `/openysm_showcase model reload` 即可更新在线玩家的列表，无需重启。
+1. 在 Minecraft 26.2 实例中安装 Fabric Loader 0.19.3 或更新的兼容版本，以及 Fabric API 0.154.0+26.2 或更新的 26.2 版本。两包已包含所需的 Architectury API、Forge Config API Port 和 Cardinal Components 模块。
+2. 把合适的包放进实例的 `mods`。玩家只装 `openysm-showcase-client-fabric-*.jar`，专服只装 `openysm-showcase-server-fabric-*.jar`。单机能用本地外观；要让单机房主的外观在 LAN 公开，房主的同一实例须再装服务端包，然后在游戏中开放 LAN。访客仍只装客户端包。两包不要与旧 Showcase 单体或 Yes Steve Model 装进同一个实例；保留旧实例的数据，新包不会导入它们。
+3. 把私有 `.ysm`、`.mxc`、模型目录、ZIP 或 7z 放进 `config/openysm_showcase_client/models/custom/`。按 **Y → 刷新模型** 重新扫描。服主在 `config/openysm_showcase_server/public-models/` 增删愿意提供给玩家的目录模型后，运行 `/openysm_showcase model reload` 即可更新在线列表。该目录只决定服务器下发的模型目录；不控制玩家是否能发布自己的外观。
 4. 游戏里按 **Y → 外观模式** 选择原版、本地或公开。Android 也可从暂停菜单打开选模。没有保存偏好时，进服应用服务器设置的默认模式。默认为本地，可恢复本机的模型和贴图。进入公开模式先显示服务器默认模型，选择本机模型时才会准备发布。重连同一服务器时恢复该账号上次选择的模式、模型和贴图，无需重新打包或上传。同一连接内死亡重生和跨维度也保留外观。按 **Y → 设置 → HUD** 或默认快捷键 **P**，可拖动、缩放、隐藏和保存 HUD 人偶。
 
-设置页的「应用」和「保存」会写入实例的 `config/openysm_showcase-client.toml`，首次提示的确认也写入同一文件。 「锁定轮盘」「打开动画调试」和「打开额外玩家渲染配置」在新实例中默认未绑定。Minecraft 保存的已有键位可继续使用。
+设置页的「应用」和「保存」会写入实例的 `config/openysm_showcase_client-client.toml`，首次提示的确认也写入同一文件。 「锁定轮盘」「打开动画调试」和「打开额外玩家渲染配置」在新实例中默认未绑定。Minecraft 保存的已有键位可继续使用。
 
 选模列表按模型原有路径展示。本机根目录的模型直接显示在首页，作者自建的文件夹保留。同名本机和服端模型各有一张卡片，可在提示中看来源。原有本机选择和收藏可以继续读取。 模组随包的四款杂项模型各显示一次。公开使用时仅同步模型标识和贴图，不上传或下载这些模型的正文。 艾力克斯和史蒂夫分别使用所选模型的细手臂和宽手臂。玩家有布局匹配的自定义皮肤时使用该皮肤，否则使用对应的原版贴图。普通玩家可直接选择服务端目录里的公开模型；这一操作不受玩家上传开关影响，仍遵守服主的换模及单独授权规则。
 
-如果外观模式提示找不到匹配的频道，请核对服务端和客户端实际加载的 OpenYSM Showcase 版本。频道已匹配但尚未收到回复时，客户端会继续低频重试。服务器要求登录时，正常完成登录后可以留在当前连接等待。dev.33 使用 `appearance_v15` 和 LOOK v5。公开模式需要服务端和客户端协商到同一协议。如果日志提示 Zstandard 加载故障，查看第一条 Showcase 异常的 `Caused by`，可区分缺失本地库和接口版本冲突。
+客户端和服务端各自管理发布版本。公开模式要求双方协商相同的 `appearance_v15`，模型正文使用 LOOK v5。发布版本相同不是协议检查的替代品；共装 LAN 的两包还必须接受同一个内嵌核心版本。缺少匹配频道时无法公开，仍可用本地外观；频道已匹配但尚未回复时，客户端会低频重试。详见[协议与安装矩阵](<docs/verification/showcase-split-compatibility.md>)。如果日志提示 Zstandard 加载故障，查看第一条 Showcase 异常的 `Caused by`，区分缺失本地库和接口版本冲突。
 
 ## 车万女仆
 
@@ -29,17 +29,17 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 
 同一份运行包携带播放所需的几何、贴图、模型动画、MoLang、模型函数、控制器回调、时间线、模型音轨、载具及投射物资源，以及语言表和已定义的表单文案。观察端用本地模型的解析和播放链路运行这些数据。使用 Opus 或 Vorbis 的模型音轨、RGBA、BMP、PNG、JPEG、WebP、AVIF 图片和 `ysm.particle` / `ysm.abs_particle` 可通过这条链路。公开模型在观察端受表达式复杂度、运算量、音频和粒子额度限制。`ysm.sync` 负责数值事件，`v.roaming` 负责漫游变量。OP 可在 **Y → 服务器管理 → 服务器设置** 开启「保存动画状态」（`[showcase].PersistAnimationState`，默认关闭）。公开玩家和女仆的动作配置始终向获准旁观者实时同步。开启保存后，同一已批准模型的动作进度、保持末帧和模型设置可在重连后恢复。支持有限的数值、布尔选项和字符串状态；接续不会重放已播过的动作触发和音效。私有模型状态保留在本机，不上传。关闭开关不删除已保存记录。
 
-OP 从 **Y → 服务器管理** 查看这个世界已保存公开模型的玩家，名单标明在线或离线。可查看已保存的模型和贴图、拖动旋转预览，或撤下记录。**服务器管理 → 服务器设置** 可选择默认外观模式和传输限额。默认模式写入 `config/openysm_showcase-server.toml` 的 `[showcase].DefaultAppearanceMode`，可选 `VANILLA`（原版）、`LOCAL`（本地）或 `PUBLIC`（公开）。已有偏好继续优先，在线玩家保留当前模式。设为公开时，新玩家先显示服务器默认模型，首次公开本机模型需要确认。上传默认开启，可设大小、全服上传并发、上传分块窗口、每位玩家下载并发及全服下载并发。关闭上传会拒绝新上传并停止在途上传，已确认的外观仍可分发、预览和恢复。`MaxUploadMB` 默认 8 MB，范围 0–128 MB（1 MB = 1,048,576 字节），仅计算实际上传的压缩运行包。0 关闭服主设定的单文件限额。公开包以字节限制传输和解包资源，并检查格式、贴图尺寸和脚本执行边界。关键帧、骨骼、动画等内容使用统一资源预算。旧配置的字节上限升级时换算为 MB，沿用已有的开关和并发值。服务端总出站限速读取 `[server_scheduler].BandwidthLimit`，每个世界的公开外观正文和暂存共用 256 MiB / 1,024 项额度。每位玩家同时只有一个公开外观。重复点击当前已公开的同一份本机模型会保留贴图和发布状态，选其他模型会替换当前外观。专服校验数据、权限和限额，并按内容去重。4 MiB 以内的上传可使用每世界 16 MiB 的共享暂存预算，直接校验收到的分块再落盘。大包和超出暂存预算的上传使用磁盘暂存。多人同时看同一模型时可共用分块读取。低带宽下缩小预读窗口，让不同模型也能轮流发出。超限或校验失败时，选模界面显示发布状态。
+OP 从 **Y → 服务器管理** 查看这个世界已保存公开模型的玩家，名单标明在线或离线。可查看已保存的模型和贴图、拖动旋转预览，或撤下记录。**服务器管理 → 服务器设置** 可选择默认外观模式和传输限额。默认模式写入 `config/openysm_showcase_server-server.toml` 的 `[showcase].DefaultAppearanceMode`，可选 `VANILLA`（原版）、`LOCAL`（本地）或 `PUBLIC`（公开）。已有偏好继续优先，在线玩家保留当前模式。设为公开时，新玩家先显示服务器默认模型，首次公开本机模型需要确认。上传默认开启，可设大小、全服上传并发、上传分块窗口、每位玩家下载并发及全服下载并发。关闭上传会拒绝新上传并停止在途上传，已确认的外观仍可分发、预览和恢复。`MaxUploadMB` 默认 8 MB，范围 0–128 MB（1 MB = 1,048,576 字节），仅计算实际上传的压缩运行包。0 关闭服主设定的单文件限额。公开包以字节限制传输和解包资源，并检查格式、贴图尺寸和脚本执行边界。关键帧、骨骼、动画等内容使用统一资源预算。双包不会读取或迁移旧单体 TOML；如需沿用某项，由管理员核对后在新配置中手动设置。服务端总出站限速读取 `[server_scheduler].BandwidthLimit`，每个世界的公开外观正文和暂存共用 256 MiB / 1,024 项额度。每位玩家同时只有一个公开外观。重复点击当前已公开的同一份本机模型会保留贴图和发布状态，选其他模型会替换当前外观。专服校验数据、权限和限额，并按内容去重。4 MiB 以内的上传可使用每世界 16 MiB 的共享暂存预算，直接校验收到的分块再落盘。大包和超出暂存预算的上传使用磁盘暂存。多人同时看同一模型时可共用分块读取。低带宽下缩小预读窗口，让不同模型也能轮流发出。超限或校验失败时，选模界面显示发布状态。
 
-服务端身份、暂存和已应用外观位于 `<world>/openysm_showcase/`，每位玩家只有一条已应用的公开外观。离线时停止对外发布，重连再按当前规则恢复。玩家主动切换到本地或原版及 OP 撤回时，服务端删除该玩家的恢复记录。旁观端缓存位于 `config/openysm_showcase/cache/showcase-client/`，缓存密钥位于 `config/openysm_showcase/keys/showcase-cache.key`。旁观端收到有效发布引用后才可读取对应缓存。已校验并可用的运行包按服务器和玩家登记在缓存目录的 `player-cache.index`。对方更换模型后，新包准备好才更新归属并回收无人引用的旧 `.bin`。共享包由仍在使用它的玩家保留。升级前的缓存会在命中时补记归属，其余旧条目按现有过期规则清理。公开意味着旁观者能接触自己收到的渲染数据。 客户端在 `config/openysm_showcase/preferences/server-appearances/` 按账号、地址和世界身份保存偏好。同服恢复优先使用匹配的本机模型，源文件改变或缺失时读取服务端已确认的运行包。新版双方使用 `appearance_v15` 和运行包 v5。观察端读取时保留当前缓存，直到读取结束。安装时请同步更新发布者、观察者和专服。首次扫描会重建模型派生缓存。
+服务端身份、暂存和已应用外观位于 `<world>/openysm_showcase_server/`。每位玩家只有一条已应用的公开外观，离线时停止对外发布，重连按当前规则恢复；主动切换到本地或原版以及 OP 撤回会删除该玩家的恢复记录。旁观端收到有效发布引用后才会读取对应缓存；更换模型后，新包准备好才更新索引并回收无人引用的旧正文。其他玩家仍在使用的共享包会保留。公开意味着旁观者能接触自己收到的渲染数据。客户端按账号、地址和世界身份保存偏好；同服恢复优先用匹配的本机模型，源文件变更或缺失时读取服务端已确认的运行包。双包不沿用旧单体的偏好或缓存，首次扫描会重建派生缓存。
 
 本版支持 Yes Steve Model 3.0 快照中容器和模型版本均为 `0.1.2-unstable` 的完整 `.mxc`。支持的动画、MoLang、表单、贴图和附件可以本地播放，也可使用现有公开流程。兼容性按实测的格式和功能记录。公开贴图尺寸上限为 2,048 × 2,048，几何的逻辑 UV 图集可以更大。7z 支持普通单流压缩头、最多 16,384 项和 512 MiB 展开数据。 [MXC 验收](<docs/verification/mxc-import/README.md>) · [历史模型兼容验收](<docs/verification/model-compatibility/README.md>)
 
 ## 模型、配置和缓存目录
 
-`config/openysm_showcase/` 下，`custom/` 和 `built/` 供本机选模，主机从 `server-models/` 读取服主提供的公开目录模型。模组随包提供内置模型，`auth/` 继续保存单独授权的模型，`export/` 存放导出的模型。已有文件保留原位，服主可以手动将要公开的模型复制到 `server-models/`。`preferences/` 保存本地选择、按服务器区分的外观偏好和私人动作状态，`keys/` 单独保存加密密钥。启动时识别旧偏好与密钥位置并迁移，发现目标已有不同内容时保留两份。TOML 管理位置不变。服务器公开外观及动作状态按世界保存在 `<world>/openysm_showcase/saved-looks/`。
-
-`cache/local-picker` 是本机选模派生缓存。`cache/server` 只有在启动单人世界、局域网主机或专服时才生成，只联机的客户端不会再多扫一份。`cache/client` 保存实际下载的服务端目录模型，`cache/showcase-client` 保存接收到的公开模型包。升级不会清空旧缓存。需要腾出空间时可以在完全退出游戏和本实例服务器后清理派生缓存，它们会按需重建；不要删除模型来源、偏好或世界数据。
+- 客户端 `config/openysm_showcase_client/`：`models/custom/`、`models/built/` 和 `models/authorized/` 是本机模型来源；`exports/` 保存导出模型。`preferences/` 保存本地选择、按服务器区分的外观偏好和私人动作状态，`keys/` 保存客户端密钥。`cache/local-picker/` 是本机选模缓存，`cache/bodies/` 保存下载的目录模型，`cache/showcase-client/` 保存收到的公开运行包。
+- 服务端 `config/openysm_showcase_server/`：`public-models/` 是服主明确提供给玩家的目录，`authorized-models/` 用于单独授权；`keys/` 和 `cache/` 是服务端独有。`<world>/openysm_showcase_server/` 保存该世界的服务端身份、公开记录和动作状态。
+- 旧单体的 `config/openysm_showcase/`、原 TOML、旧世界目录与缓存均保留原位，不自动导入、公开或删除。若仍需要旧模型，只手动复制已确认用途的源文件；私有模型不要放进服务端的公开目录。不要删除模型来源、偏好、密钥或世界数据。
 
 ## 渲染与构建
 
@@ -55,9 +55,9 @@ C++ 库用 x64 SSE2 或 ARM64 NEON 计算模型骨骼和顶点，Blaze3D 负责�
 
 ```bash
 bash scripts/build-native.sh all
-./gradlew build verifyNativeJar nativeSmokeTest showcasePressureTest
+./gradlew build assembleShowcaseDistributions nativeSmokeTest showcasePressureTest
 ```
 
-`build` 包含 Fabric GameTest、独立模组身份、运行包、加密缓存和 MoLang 测试。`nativeSmokeTest` 在本机调用 JNI 并与 Java 顶点输出比较。`showcasePressureTest` 覆盖格式、缓存、专服传输和两种渲染的极限用例。构建前执行 `clean` 会清除生成的原生库，需要重新运行原生构建。
+`assembleShowcaseDistributions` 需要 Python 3.11+（Windows 可用 `-PshowcasePython=python`）。发布输出在 `build/showcase-distributions/`：客户端、服务端版本用 `-PshowcaseClientVersion=` 和 `-PshowcaseServerVersion=` 分别设置。核心内容改变时必须使用新的 `-PshowcaseCoreVersion=`，审核[核心内容锁](<gradle/showcase-core-lock.json>)并重新验收共装；仅更改外包不需要更新核心。`build/libs/` 的 Loom 单体仅用于开发回归，不安装或发布。`build` 包含 Fabric GameTest、独立模组身份、运行包、加密缓存和 MoLang 测试。`nativeSmokeTest` 在本机调用 JNI 并与 Java 顶点输出比较。`showcasePressureTest` 覆盖格式、缓存、专服传输和两种渲染的极限用例。构建前执行 `clean` 会清除生成的原生库，需要重新运行原生构建。
 
 [上游版本和许可证](<THIRD_PARTY_NOTICES.md>) · [1.2.0-dev.2 压测与审查](<docs/verification/stress-audit/README.md>) · [1.2.0-dev.1 性能数据](<docs/verification/deep-optimization/README.md>) · [1.1.0 验证](<docs/verification/optimization/README.md>) · [1.0.0 验证](<docs/verification/standalone/README.md>) · [联机测试复现](<scripts/showcase-multiplayer/README.md>)

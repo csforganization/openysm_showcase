@@ -14,11 +14,10 @@ import org.openysm.showcase.client.input.PlayerModelToggleKey;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
 import org.openysm.showcase.config.GeneralConfig;
-import org.openysm.showcase.config.ServerConfig;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
+import org.openysm.showcase.model.BundledModelVisibility;
 import org.openysm.showcase.model.BundledModels;
-import org.openysm.showcase.model.ServerModelManager;
-import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.model.ModelStoragePaths;
 import org.openysm.showcase.resource.models.AuthorInfo;
 import org.openysm.showcase.resource.models.Metadata;
 import org.openysm.showcase.resource.models.ModelPackData;
@@ -28,7 +27,7 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import com.mojang.blaze3d.platform.InputConstants;
-import dev.architectury.platform.Platform;
+import org.openysm.showcase.fabric.ShowcaseFabricIds;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import net.minecraft.ChatFormatting;
@@ -109,6 +108,7 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
 
     private final PickerState picker;
     private final boolean playerControls;
+    private final BundledModelVisibility bundledVisibility = BundledModelVisibility.load(ModelStoragePaths.CLIENT_BUNDLED_BLACKLIST);
     private int columns = 5;
     private int rows = 2;
     protected int previewWidth = 135;
@@ -129,9 +129,7 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
         this.filteredModels = Maps.newHashMap();
         this.filteredPacks = Maps.newHashMap();
         this.category = Category.ALL;
-        if (NetworkHandler.isClientConnected()) {
-            this.hiddenModels.addAll(ServerConfig.CLIENT_NOT_DISPLAY_MODELS.get());
-        }
+
     }
 
     public ModelButton createModelButton(int x, int y, boolean isAuthLocked, PlayerPreviewEntity previewEntity, ModelAssembly modelAssembly) {
@@ -292,7 +290,7 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
 
     private boolean isHidden(String id) {
         // Server list settings do not hide the owner's similarly named local file.
-        return ServerModelManager.isBundledPickerHidden(id) || !ClientModelCatalog.isLocalKey(id)
+        return bundledVisibility.hides(id) || !ClientModelCatalog.isLocalKey(id)
                 && this.hiddenModels.contains(FileTypeUtil.getFinalPathSegment(ClientModelCatalog.displayPath(id)));
     }
 
@@ -617,7 +615,7 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
 
     private void renderPlayerPickerFooter(GuiGraphicsExtractor guiGraphics) {
         boolean useSimd = NativeLibLoader.isLoaded() && !GeneralConfig.USE_COMPATIBILITY_RENDERER.get();
-        String version = Platform.getMod(OpenYsmShowcase.MOD_ID).getVersion();
+        String version = ShowcaseFabricIds.container(ShowcaseFabricIds.CLIENT).getMetadata().getVersion().getFriendlyString();
         Component versionLabel = Component.literal(version + " (")
                 .append(Component.literal(useSimd ? "SIMD" : "Java")
                         .withStyle(useSimd ? ChatFormatting.GREEN : ChatFormatting.YELLOW))

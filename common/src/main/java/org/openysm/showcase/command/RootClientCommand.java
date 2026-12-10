@@ -75,8 +75,8 @@ public class RootClientCommand {
         return Suggestions.empty();
     });
 
-    public static void registerClientCommands(CommandDispatcher<CommandSourceStack> commandDispatcher) {
-        LiteralArgumentBuilder<CommandSourceStack> root = Commands.literal(ROOT_NAME).requires(commandSourceStack -> YSMMessageFormatter.isCurrentClientPlayer(commandSourceStack.getEntity()));
+    public static void registerIntegratedDebugCommands(CommandDispatcher<CommandSourceStack> commandDispatcher) {
+        LiteralArgumentBuilder<CommandSourceStack> root = Commands.literal(ROOT_NAME).requires(YSMMessageFormatter::isIntegratedHost);
         root.then(MoLangCommand.register());
         root.then(WatchCommand.register());
         root.then(DebugCommand.register());

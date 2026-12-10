@@ -586,7 +586,7 @@ public final class MaidFixtureClient implements ClientModInitializer {
                 check(target != null && target.animatable() != null, "Missing actual maid settings target");
                 var entity = target.animatable();
                 var button = entity.getModelAssembly().getModelData().getModelProperties().getExtraAnimationButtons().get("fixture_pose");
-                var radio = (org.openysm.showcase.client.gui.custom.configs.RadioConfig) button.getConfigForms()[1];
+                var radio = (org.openysm.showcase.resource.models.forms.RadioConfig) button.getConfigForms()[1];
                 int choice = action[1].equals("cobalt") ? 1 : 0;
                 org.openysm.showcase.internal.gui.molang.MolangOption.executeForm(entity, button.getId(), 1, radio, choice,
                         radio.getLabels().getValueAt(choice));

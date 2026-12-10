@@ -1,6 +1,6 @@
 package org.openysm.showcase.client.gui;
 
-import org.openysm.showcase.model.ServerModelManager;
+import org.openysm.showcase.model.ModelStoragePaths;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
@@ -22,7 +22,7 @@ public class OpenModelFolderScreen extends Screen {
         int y = (this.height / 2) + 60;
         clearWidgets();
         addRenderableWidget(Button.builder(Component.translatable("gui.openysm_showcase.open_model_folder.open"), button ->
-                Util.getPlatform().openFile(ServerModelManager.CUSTOM.toFile())).bounds(x, y, 150, 20).build());
+                Util.getPlatform().openFile(ModelStoragePaths.CLIENT_CUSTOM.toFile())).bounds(x, y, 150, 20).build());
         addRenderableWidget(Button.builder(Component.translatable("gui.openysm_showcase.model.return"), button ->
                 Minecraft.getInstance().gui.setScreen(parentScreen)).bounds(x + 160, y, 150, 20).build());
     }

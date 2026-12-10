@@ -38,7 +38,7 @@ public class AudioPlayerManager {
                 soundInstance = null;
             }
         } else {
-            soundInstance = entity.getAudioStreamFactory(soundName).map(audioStreamFactory -> new YSMSoundInstance(ModSoundEvents.CUSTOM_SOUND.get(), audioStreamFactory, entity.getEntity())).orElse(null);
+            soundInstance = entity.getAudioStreamFactory(soundName).map(audioStreamFactory -> new YSMSoundInstance(ModSoundEvents.CUSTOM_SOUND, audioStreamFactory, entity.getEntity())).orElse(null);
         }
         if (callback != null) {
             callback.accept(soundInstance);

@@ -11,6 +11,7 @@ import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 
@@ -33,11 +34,12 @@ public class MoLangCommand {
     }
 
     private static int executeMoLang(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
-        return sendMoLangToPlayers(StringArgumentType.getString(context, EXP_NAME), EntityArgument.getPlayers(context, TARGETS_NAME));
+        return sendMoLangToPlayers(context.getSource().getServer(), StringArgumentType.getString(context, EXP_NAME),
+                EntityArgument.getPlayers(context, TARGETS_NAME));
     }
 
-    private static int sendMoLangToPlayers(String str, Collection<ServerPlayer> collection) {
-        NetworkHandler.sendToAll(new S2CExecuteMolangPacket(collection.stream().mapToInt(Entity::getId).toArray(), str));
+    private static int sendMoLangToPlayers(MinecraftServer server, String str, Collection<ServerPlayer> collection) {
+        NetworkHandler.sendToAll(server, new S2CExecuteMolangPacket(collection.stream().mapToInt(Entity::getId).toArray(), str));
         return Command.SINGLE_SUCCESS;
     }
 }

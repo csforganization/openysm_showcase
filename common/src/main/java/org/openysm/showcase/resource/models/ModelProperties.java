@@ -1,6 +1,6 @@
 package org.openysm.showcase.resource.models;
 
-import org.openysm.showcase.client.gui.custom.ExtraAnimationButtons;
+import org.openysm.showcase.resource.models.forms.ExtraAnimationButtons;
 import org.openysm.showcase.util.data.OrderedStringMap;
 import org.openysm.showcase.util.data.StringMapPair;
 import com.google.common.collect.Maps;

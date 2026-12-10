@@ -19,12 +19,16 @@
       "org.openysm.showcase.fabric.client.OpenYsmShowcaseFabricClient"
     ],
     "cardinal-components-entity": [
-      "org.openysm.showcase.fabric.YsmComponents"
+      "org.openysm.showcase.fabric.YsmComponents",
+      "org.openysm.showcase.fabric.YsmServerComponents"
     ]
   },
   "mixins": [
-    "openysm_showcase.mixins.json",
-    "openysm_showcase_fabric.mixins.json",
+    "openysm_showcase.core.mixins.json",
+    "openysm_showcase.server.mixins.json",
+    {"config": "openysm_showcase.client.mixins.json", "environment": "client"},
+    "openysm_showcase_fabric.server.mixins.json",
+    {"config": "openysm_showcase_fabric.client.mixins.json", "environment": "client"},
     {"config": "openysm_showcase_maid.mixins.json", "environment": "client"}
   ],
   "depends": {

@@ -9,9 +9,14 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.Connection;
+import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import org.jetbrains.annotations.Nullable;
 import org.openysm.showcase.internal.api.network.fabric.YSMChannelImpl;
 import org.openysm.showcase.internal.api.network.fabric.YSMPayload;
+import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.network.message.C2SVersionCheckPacket;
+import org.openysm.showcase.network.message.ClientDirectoryPackets;
 
 @Environment(EnvType.CLIENT)
 public final class YSMChannelClientImpl {
@@ -21,17 +26,41 @@ public final class YSMChannelClientImpl {
     private YSMChannelClientImpl() {
     }
 
-    public static void init(CustomPacketPayload.Type<YSMPayload> type) {
-        ClientPlayNetworking.registerGlobalReceiver(type, (payload, context) ->
-                YSMChannelImpl.dispatch(payload, new ClientPacketContext(context.client(), context.player().connection.getConnection())));
+    public static void registerReceiver() {
+        ClientPlayNetworking.registerGlobalReceiver(YSMChannelImpl.payloadType(), (payload, context) ->
+                YSMChannelImpl.dispatch(payload, new ClientPacketContext(context.client(), context.player().connection.getConnection()),
+                        ClientDirectoryPackets::receive));
     }
 
-    public static Connection getConnection() {
+    public static boolean isClientConnected() {
+        return NetworkHandler.isConnectionValid(getConnection());
+    }
+
+    public static void sendToServer(Object packet) {
+        sendToServer(getConnection(), packet);
+    }
+
+    public static void sendToServer(@Nullable Connection connection, Object packet) {
+        if (NetworkHandler.isConnectionValid(connection)) send(connection, packet);
+    }
+
+    public static void sendVersionCheck(Connection connection) {
+        send(connection, new C2SVersionCheckPacket());
+    }
+
+    private static void send(Connection connection, Object packet) {
+        if (!canSend(connection, YSMChannelImpl.payloadType())) return;
+        for (YSMPayload part : YSMChannelImpl.encodeServerbound(packet)) {
+            connection.send(new ServerboundCustomPayloadPacket(part));
+        }
+    }
+
+    private static @Nullable Connection getConnection() {
         ClientPacketListener listener = Minecraft.getInstance().getConnection();
         return listener == null ? null : listener.getConnection();
     }
 
-    public static boolean canSend(Connection connection, CustomPacketPayload.Type<YSMPayload> type) {
+    private static boolean canSend(@Nullable Connection connection, CustomPacketPayload.Type<YSMPayload> type) {
         if (connection == null || !connection.isConnected()) {
             return false;
         }

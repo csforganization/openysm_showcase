@@ -1,4 +1,4 @@
-package org.openysm.showcase.client.gui.custom;
+package org.openysm.showcase.resource.models.forms;
 
 public abstract class AbstractConfig {
     //          {

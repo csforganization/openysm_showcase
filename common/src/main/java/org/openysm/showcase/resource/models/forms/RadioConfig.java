@@ -1,6 +1,5 @@
-package org.openysm.showcase.client.gui.custom.configs;
+package org.openysm.showcase.resource.models.forms;
 
-import org.openysm.showcase.client.gui.custom.AbstractConfig;
 import org.openysm.showcase.util.data.OrderedStringMap;
 
 public class RadioConfig extends AbstractConfig {

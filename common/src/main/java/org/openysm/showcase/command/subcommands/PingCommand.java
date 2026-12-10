@@ -1,6 +1,6 @@
 package org.openysm.showcase.command.subcommands;
 
-import org.openysm.showcase.OpenYsmShowcase;
+import org.openysm.showcase.fabric.ShowcaseFabricIds;
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.network.message.S2CVersionCheckPacket;
 import com.mojang.brigadier.Command;
@@ -11,7 +11,6 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
-import dev.architectury.platform.Platform;
 
 public class PingCommand {
 
@@ -23,7 +22,7 @@ public class PingCommand {
 
     private static int executePing(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
         ServerPlayer playerOrException = context.getSource().getPlayerOrException();
-        playerOrException.sendSystemMessage(Component.translatable("message.openysm_showcase.client.ping_result", Platform.getMod(OpenYsmShowcase.MOD_ID).getVersion()));
+        playerOrException.sendSystemMessage(Component.translatable("message.openysm_showcase.client.ping_result", ShowcaseFabricIds.container(ShowcaseFabricIds.SERVER).getMetadata().getVersion().getFriendlyString()));
         if (!NetworkHandler.isPlayerConnected(playerOrException)) {
             NetworkHandler.sendToClientPlayer(new S2CVersionCheckPacket(), playerOrException);
             return Command.SINGLE_SUCCESS;

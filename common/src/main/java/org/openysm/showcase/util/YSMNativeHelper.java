@@ -1,16 +1,12 @@
 package org.openysm.showcase.util;
 
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
-import net.fabricmc.api.EnvType;
-import net.fabricmc.api.Environment;
-import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 
 import org.jetbrains.annotations.Nullable;
 
 import java.util.HashMap;
-import java.util.UUID;
 
 public class YSMNativeHelper {
     public static Object createTranslatableComponent(String str, @Nullable Object[] objArr) {
@@ -35,11 +31,6 @@ public class YSMNativeHelper {
         }
 
         return indexMap.keySet().stream().mapToInt(indexMap::get).toArray();
-    }
-
-    @Environment(EnvType.CLIENT)
-    public static UUID getClientPlayerUUID() {
-        return Minecraft.getInstance().getUser().getProfileId();
     }
 
     public static int getAvailableCpuCores() {

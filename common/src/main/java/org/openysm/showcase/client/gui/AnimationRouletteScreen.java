@@ -8,11 +8,6 @@ import org.openysm.showcase.client.gui.button.AnimationSlider;
 import org.openysm.showcase.client.gui.button.ConfigCheckBox;
 import org.openysm.showcase.client.gui.button.FlatColorButton;
 import org.openysm.showcase.client.gui.button.FlatIconButton;
-import org.openysm.showcase.client.gui.custom.AbstractConfig;
-import org.openysm.showcase.client.gui.custom.ExtraAnimationButtons;
-import org.openysm.showcase.client.gui.custom.configs.CheckboxConfig;
-import org.openysm.showcase.client.gui.custom.configs.RadioConfig;
-import org.openysm.showcase.client.gui.custom.configs.RangeConfig;
 import org.openysm.showcase.client.input.AnimationRouletteKey;
 import org.openysm.showcase.client.input.ExtraAnimationKey;
 import org.openysm.showcase.client.model.ModelAssembly;
@@ -21,10 +16,15 @@ import org.openysm.showcase.geckolib3.core.AnimatableEntity;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.mixin.client.ScreenAccessor;
 import org.openysm.showcase.molang.parser.ParseException;
-import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientImpl;
 import org.openysm.showcase.network.message.C2SPlayAnimationPacket;
 import org.openysm.showcase.internal.gui.molang.MolangOption;
 import org.openysm.showcase.resource.models.ModelProperties;
+import org.openysm.showcase.resource.models.forms.AbstractConfig;
+import org.openysm.showcase.resource.models.forms.CheckboxConfig;
+import org.openysm.showcase.resource.models.forms.ExtraAnimationButtons;
+import org.openysm.showcase.resource.models.forms.RadioConfig;
+import org.openysm.showcase.resource.models.forms.RangeConfig;
 import org.openysm.showcase.util.data.OrderedStringMap;
 import com.google.common.collect.Lists;
 import org.openysm.showcase.internal.gpu.Pie;
@@ -197,7 +197,7 @@ public class AnimationRouletteScreen extends Screen {
             });
         } else {
             addRenderableWidget(new FlatColorButton(this.centerX - 20, this.centerY - 10, 40, 20, Component.translatable("gui.openysm_showcase.roulette.stop"), button2 -> {
-                NetworkHandler.sendToServer(C2SPlayAnimationPacket.createWithIndex(this.animatableModel.getEntity().getId()));
+                YSMChannelClientImpl.sendToServer(C2SPlayAnimationPacket.createWithIndex(this.animatableModel.getEntity().getId()));
                 onClose();
             }));
         }
@@ -567,7 +567,7 @@ public class AnimationRouletteScreen extends Screen {
         }
         LocalPlayer localPlayer = Minecraft.getInstance().player;
         boolean handled = this.animatableModel.getEntity() == localPlayer && ShowcaseModels.playSelectedAction(str);
-        if (!handled && NetworkHandler.isClientConnected()) {
+        if (!handled && YSMChannelClientImpl.isClientConnected()) {
             Pair<String, Integer> pairPeekLast = navigationStack.peekLast();
             String str2 = StringPool.EMPTY;
             if (pairPeekLast != null && StringUtils.isNotBlank(pairPeekLast.getLeft())) {
@@ -575,9 +575,9 @@ public class AnimationRouletteScreen extends Screen {
             }
             Entity entity = this.animatableModel.getEntity();
             if (entity instanceof Player) {
-                NetworkHandler.sendToServer(new C2SPlayAnimationPacket(this.hoveredIndex, str2));
+                YSMChannelClientImpl.sendToServer(new C2SPlayAnimationPacket(this.hoveredIndex, str2));
             } else {
-                NetworkHandler.sendToServer(new C2SPlayAnimationPacket(this.hoveredIndex, str2, entity.getId()));
+                YSMChannelClientImpl.sendToServer(new C2SPlayAnimationPacket(this.hoveredIndex, str2, entity.getId()));
             }
         } else if (!handled && localPlayer != null) {
             PlayerCapability.get(localPlayer).ifPresent(cap -> {

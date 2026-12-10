@@ -1,6 +1,6 @@
 package org.openysm.showcase.fabric.mixin;
 
-import org.openysm.showcase.client.event.MobEffectEvent;
+import org.openysm.showcase.event.MobEffectEvent;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;

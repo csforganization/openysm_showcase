@@ -1,17 +1,14 @@
 package org.openysm.showcase.util;
 
-import net.minecraft.client.Minecraft;
+import dev.architectury.utils.GameInstance;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permission;
 import net.minecraft.server.permissions.Permissions;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.player.Player;
-import dev.architectury.utils.GameInstance;
 import org.jetbrains.annotations.Nullable;
-import org.openysm.showcase.internal.api.PlatformAPI;
+import org.openysm.showcase.network.NetworkHandler;
 
 public class YSMMessageFormatter {
 
@@ -21,8 +18,16 @@ public class YSMMessageFormatter {
         return Component.literal(PREFIX).append(component);
     }
 
-    public static boolean isCurrentClientPlayer(Entity entity) {
-        return entity != null && !PlatformAPI.isServer() && entity.getUUID().equals(Minecraft.getInstance().getUser().getProfileId());
+    public static boolean isIntegratedHost(CommandSourceStack source) {
+        if (!(source.getEntity() instanceof ServerPlayer player)) {
+            return false;
+        }
+        MinecraftServer server = source.getServer();
+        var profile = server.isDedicatedServer() ? null : server.getSingleplayerProfile();
+        var connection = NetworkHandler.getPlayerConnection(player);
+        // The local owner's exception is not available on a LAN visitor's network connection.
+        return profile != null && player.getUUID().equals(profile.id())
+                && connection != null && connection.isMemoryConnection();
     }
 
     private static Permission permissionFor(int level) {
@@ -35,20 +40,9 @@ public class YSMMessageFormatter {
         };
     }
 
-    public static boolean hasPermission(@Nullable Entity entity, int level) {
-        if (entity == null) {
-            return false;
-        }
-        Permission permission = permissionFor(level);
-        return (entity instanceof Player p && (permission == null || p.permissions().hasPermission(permission))) || isCurrentClientPlayer(entity);
-    }
-
     public static boolean hasCommandPermission(CommandSourceStack commandSourceStack, int level) {
         Permission permission = permissionFor(level);
-        if (permission == null || commandSourceStack.permissions().hasPermission(permission)) {
-            return true;
-        }
-        return commandSourceStack.getEntity() != null && isCurrentClientPlayer(commandSourceStack.getEntity());
+        return permission == null || commandSourceStack.permissions().hasPermission(permission) || isIntegratedHost(commandSourceStack);
     }
 
     public static void sendServerMessage(@Nullable CommandSourceStack commandSourceStack, Component component, boolean broadcastToOps) {

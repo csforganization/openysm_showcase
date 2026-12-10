@@ -6,15 +6,15 @@ import org.openysm.showcase.capability.PlayerCapability;
 import org.openysm.showcase.client.event.AnimationLockEvent;
 import org.openysm.showcase.client.gui.ModelMetadataPresenter;
 import org.openysm.showcase.client.gui.button.FlatColorButton;
-import org.openysm.showcase.client.gui.custom.ExtraAnimationButtons;
 import org.openysm.showcase.client.input.AnimationRouletteKey;
 import org.openysm.showcase.client.input.ExtraAnimationKey;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.config.GeneralConfig;
 import org.openysm.showcase.geckolib3.core.AnimatableEntity;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
-import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientImpl;
 import org.openysm.showcase.network.message.C2SPlayAnimationPacket;
+import org.openysm.showcase.resource.models.forms.ExtraAnimationButtons;
 import org.openysm.showcase.util.data.OrderedStringMap;
 import com.google.common.collect.Lists;
 import net.minecraft.ChatFormatting;
@@ -395,7 +395,7 @@ public class ModernAnimationRouletteScreen extends Screen {
             } else if (animatableModel.getEntity() instanceof Player) {
                 AnimationLockEvent.toggleLock();
             } else {
-                NetworkHandler.sendToServer(C2SPlayAnimationPacket.createWithIndex(animatableModel.getEntity().getId()));
+                YSMChannelClientImpl.sendToServer(C2SPlayAnimationPacket.createWithIndex(animatableModel.getEntity().getId()));
                 onClose();
             }
             return true;
@@ -471,12 +471,12 @@ public class ModernAnimationRouletteScreen extends Screen {
         }
         LocalPlayer player = Minecraft.getInstance().player;
         boolean handled = animatableModel.getEntity() == player && ShowcaseModels.playSelectedAction(key);
-        if (!handled && NetworkHandler.isClientConnected()) {
+        if (!handled && YSMChannelClientImpl.isClientConnected()) {
             Pair<String, Integer> last = navigationStack.peekLast();
             String submenu = (last != null && StringUtils.isNotBlank(last.getLeft())) ? last.getLeft() : StringPool.EMPTY;
             Entity entity = animatableModel.getEntity();
-            if (entity instanceof Player) NetworkHandler.sendToServer(new C2SPlayAnimationPacket(hoveredIndex, submenu));
-            else NetworkHandler.sendToServer(new C2SPlayAnimationPacket(hoveredIndex, submenu, entity.getId()));
+            if (entity instanceof Player) YSMChannelClientImpl.sendToServer(new C2SPlayAnimationPacket(hoveredIndex, submenu));
+            else YSMChannelClientImpl.sendToServer(new C2SPlayAnimationPacket(hoveredIndex, submenu, entity.getId()));
         } else if (!handled && player != null) {
             PlayerCapability.get(player).ifPresent(cap -> cap.requestModelSwitch(key));
         }

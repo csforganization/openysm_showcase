@@ -1,6 +1,4 @@
-package org.openysm.showcase.client.gui.custom.configs;
-
-import org.openysm.showcase.client.gui.custom.AbstractConfig;
+package org.openysm.showcase.resource.models.forms;
 
 public class CheckboxConfig extends AbstractConfig {
     public static final String TYPE = "checkbox";

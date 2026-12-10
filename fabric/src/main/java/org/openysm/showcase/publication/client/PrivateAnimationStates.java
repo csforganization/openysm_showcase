@@ -57,7 +57,7 @@ final class PrivateAnimationStates {
     PrivateAnimationStates(String scope, UUID account) {
         try {
             var key = MessageDigest.getInstance("SHA-256").digest((account + "\n" + scope).getBytes(StandardCharsets.UTF_8));
-            file = ModelStoragePaths.PREFERENCES.resolve("animation-state").resolve(HexFormat.of().formatHex(key) + ".json");
+            file = ModelStoragePaths.CLIENT_PREFERENCES.resolve("animation-state").resolve(HexFormat.of().formatHex(key) + ".json");
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException(impossible);
         }

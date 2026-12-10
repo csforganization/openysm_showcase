@@ -7,7 +7,7 @@ import org.openysm.showcase.client.ClientModelManager;
 import org.openysm.showcase.client.ClientOnlyMode;
 import org.openysm.showcase.client.ClientOnlySelection;
 import org.openysm.showcase.client.model.ModelAssembly;
-import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientImpl;
 import org.openysm.showcase.model.BundledModels;
 import org.openysm.showcase.model.ModelStoragePaths;
 import org.openysm.showcase.publication.LookProtocol.*;
@@ -24,10 +24,9 @@ import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.Connection;
 import net.minecraft.client.player.LocalPlayer;
-import org.openysm.showcase.publication.server.ShowcaseServer;
 import org.openysm.showcase.capability.PlayerCapability;
-import org.openysm.showcase.config.ServerConfig;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.storage.LevelResource;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.HashMap;
@@ -61,7 +60,8 @@ public final class ShowcaseClient {
     public static void register() {
         ClientPlayNetworking.registerGlobalReceiver(ToClient.TYPE, (packet, context) -> {
             Session session = current;
-            if (session != null && session.sender == context.responseSender() && session.live()) {
+            if (session != null && session.sender == context.responseSender() && session.live()
+                    && session.transportEligible()) {
                 session.receive(packet.message());
             }
         });
@@ -69,17 +69,23 @@ public final class ShowcaseClient {
             if (listener != client.getConnection()) return;
             close();
             current = new Session(listener, sender, client);
-            if (current.remote) {
-                current.hello();
-                current.loadLocalCatalog();
-            }
+            current.hello();
+            current.loadLocalCatalog();
         }));
         ClientPlayConnectionEvents.DISCONNECT.register((listener, client) -> client.execute(() -> {
             if (current != null && current.listener == listener) close();
         }));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             clock++;
-            if (current != null && !current.live()) close();
+            if (current != null) {
+                if (!current.live()) close();
+                else if (current.helloAttempts != 0 && !current.transportEligible()) {
+                    var unpublished = current;
+                    close();
+                    current = new Session(unpublished.listener, unpublished.sender, client);
+                    current.loadLocalCatalog();
+                }
+            }
             TRANSFERS.reap();
             if (current != null) current.tick();
             TRANSFERS.pruneCache(clock);
@@ -96,9 +102,10 @@ public final class ShowcaseClient {
         }
     }
 
+    /** Transport advertisement only; publication requires a Policy received on this connection. */
     public static boolean negotiatedChannel() {
-        Minecraft client = Minecraft.getInstance();
-        return !client.isLocalServer() && client.getConnection() != null && ClientPlayNetworking.canSend(ToServer.TYPE);
+        var session = current;
+        return session != null && session.canSendOnTransport();
     }
 
     static @Nullable ShowcaseMaidClient maids() {
@@ -116,7 +123,8 @@ public final class ShowcaseClient {
     }
     public static boolean isServerForced() { return current != null && current.forced(); }
     public static boolean isLocalOverride() {
-        return current != null && current.remote && (current.policy != null || current.localOverride || isLocalVanilla());
+        return current != null && current.usesShowcaseSelection()
+                && (policy() != null || current.localOverride || isLocalVanilla());
     }
     public static void onDirectoryCatalogReady(Connection connection) {
         Session session = current;
@@ -131,7 +139,7 @@ public final class ShowcaseClient {
         }) ClientModelManager.requestDirectoryModel(selected.model());
     }
 
-    public static Policy policy() { return current == null ? null : current.policy; }
+    public static Policy policy() { return current == null ? null : current.usablePolicy(); }
     public static ManagerPage manager() { return current == null ? null : current.manager; }
 
     public static long inspect(UUID target, long revision) {
@@ -181,7 +189,7 @@ public final class ShowcaseClient {
     /** An advertised Fabric channel can take longer to become usable than Minecraft login. */
     public static String connectionStatus() {
         Session session = current;
-        if (session == null || !session.remote || !session.live()) return "unavailable";
+        if (session == null || !session.transportEligible() || !session.live()) return "unavailable";
         if (session.policy != null) return "";
         if (!ClientPlayNetworking.canSend(ToServer.TYPE)) return "appearance_channel_missing";
         return session.helloAttempts < HELLO_FAST_ATTEMPTS ? "appearance_handshake" : "appearance_no_reply";
@@ -249,7 +257,8 @@ public final class ShowcaseClient {
 
     public static Appearance appearance(UUID owner) {
         Session session = current;
-        if (session == null || !session.live() || session.level != session.client.level) return null;
+        if (session == null || session.usablePolicy() == null || !session.live()
+                || session.level != session.client.level) return null;
         if (owner.equals(session.self)) {
             Appearance own = session.own;
             if (session.forced()) return own;
@@ -297,7 +306,8 @@ public final class ShowcaseClient {
     /** Keeps exact local sources used by a pending publication or by the visible player. */
     public static boolean retainsLocalPublicationSource(String id, String sourceHash) {
         var session = current;
-        return session != null && session.remote && session.mode == Mode.PUBLIC && !session.forced()
+        return session != null && session.policy != null && session.transportEligible()
+                && session.mode == Mode.PUBLIC && !session.forced()
                 && (session.ownSource != null && session.ownSource.matches(id, sourceHash)
                     || session.displayedOwnSource != null && session.displayedOwnSource.matches(id, sourceHash));
     }
@@ -432,8 +442,9 @@ public final class ShowcaseClient {
         private final ClientPacketListener listener;
         private final PacketSender sender;
         private final Minecraft client;
-        private final boolean remote;
-        private final String address;
+        private final boolean remoteConnection;
+        private final @Nullable String address;
+        private final @Nullable String privateWorldScope;
         private final UUID self;
         private final @Nullable ShowcaseMaidClient maids;
         private final Map<UUID, Ref> references = new HashMap<>();
@@ -489,10 +500,13 @@ public final class ShowcaseClient {
             this.listener = listener;
             this.sender = sender;
             this.client = client;
-            remote = !client.isLocalServer();
-            address = configuredAddress(client);
+            remoteConnection = !listener.getConnection().isMemoryConnection();
+            address = remoteConnection ? configuredAddress(client) : null;
+            var integrated = remoteConnection ? null : client.getSingleplayerServer();
+            privateWorldScope = integrated == null ? null
+                    : "world:" + integrated.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
             self = listener.getLocalGameProfile().id();
-            maids = MaidIntegration.supported() ? new ShowcaseMaidClient(TRANSFERS, this, client, () -> policy, address, self) : null;
+            maids = MaidIntegration.supported() ? new ShowcaseMaidClient(TRANSFERS, this, client, this::usablePolicy, address, self) : null;
             level = client.level;
             boundPlayer = client.player;
         }
@@ -500,13 +514,34 @@ public final class ShowcaseClient {
         @Override public boolean live() {
             return current == this && client.getConnection() == listener && listener.getConnection().isConnected();
         }
+        private boolean transportEligible() {
+            var integrated = client.getSingleplayerServer();
+            return remoteConnection || (integrated != null && integrated.isPublished());
+        }
+
+        private boolean canSendOnTransport() {
+            return live() && transportEligible() && ClientPlayNetworking.canSend(ToServer.TYPE);
+        }
+
+        private @Nullable Policy usablePolicy() {
+            return transportEligible() ? policy : null;
+        }
+
+        private boolean usesShowcaseSelection() {
+            // Until Showcase has replied, a co-installed host still uses the parent V1 picker path.
+            return remoteConnection || usablePolicy() != null || ClientOnlyMode.isActive();
+        }
+
         @Override public boolean send(Request request) {
-            if (!remote || !live() || !ClientPlayNetworking.canSend(ToServer.TYPE)) return false;
+            if ((!(request instanceof Hello) && policy == null) || !canSendOnTransport()) return false;
             sender.sendPacket(new ToServer(request));
             return true;
         }
         @Override public long tickNow() { return clock; }
-        @Override public String scope() { return policy == null || address == null ? null : policy.serverScope() + "|" + address; }
+        @Override public String scope() {
+            String endpoint = remoteConnection ? address : "integrated";
+            return policy == null || endpoint == null ? null : policy.serverScope() + "|" + endpoint;
+        }
         @Override public Limits limits() { return policy.limits(); }
         @Override public boolean valid(ShowcaseClientTransfers.Wanted wanted) {
             if (!live() || level == null || level != client.level) return false;
@@ -595,7 +630,7 @@ public final class ShowcaseClient {
         }
 
         private void hello() {
-            if (!remote || policy != null || clock < nextHello || !send(new Hello(ClientOnlyMode.isForced(), maids != null))) return;
+            if (policy != null || clock < nextHello || !send(new Hello(ClientOnlyMode.isForced(), maids != null))) return;
             helloAttempts++;
             if (helloAttempts == HELLO_FAST_ATTEMPTS + 1) {
                 OpenYsmShowcase.LOGGER.warn("[Showcase] No policy received on appearance_v{} yet. Retrying at a lower rate.", VERSION);
@@ -609,16 +644,16 @@ public final class ShowcaseClient {
 
         private void setMode(Mode next) {
             if (mode == next && toRestore == null && !inheritsDefaultMode()
-                    || remote && next == Mode.PUBLIC && policy == null) return;
+                    || next == Mode.PUBLIC && (policy == null || !canSendOnTransport())) return;
             markUserChoice();
             if (next == Mode.PUBLIC) confirmFirstPublicUpload = false;
-            if (mode != next || remote && own == null && policy != null && intent == 0) switchMode(next);
+            if (mode != next || own == null && policy != null && intent == 0) switchMode(next);
             savePreference(mode == Mode.LOCAL ? localDirectoryChoice() : null);
         }
 
         private void switchMode(Mode next) {
             mode = next;
-            if (!remote) return;
+            if (!usesShowcaseSelection()) return;
             changeIntent();
             if (!forced()) {
                 if (next == Mode.PUBLIC) applyDefault();
@@ -684,13 +719,19 @@ public final class ShowcaseClient {
 
         private void loadLocalCatalog() {
             ClientModelManager.loadShowcaseLocalCatalog(listener.getConnection(), () -> {
-                localCatalogReady = true;
-                if (mode == Mode.LOCAL && !forced()) applyLocalSelection();
-                if (preferRestoredSource() && own != null && own.kind() == Kind.CUSTOM) {
-                    status = "published";
-                    refreshWanted(false);
-                }
+                // The world may have stopped sharing while this connection's disk scan was running.
+                var session = current;
+                if (session != null && session.listener == listener && session.live()) session.localCatalogLoaded();
             });
+        }
+
+        private void localCatalogLoaded() {
+            localCatalogReady = true;
+            if (mode == Mode.LOCAL && !forced()) applyLocalSelection();
+            if (preferRestoredSource() && own != null && own.kind() == Kind.CUSTOM) {
+                status = "published";
+                refreshWanted(false);
+            }
         }
 
         private boolean preferRestoredSource() {
@@ -748,6 +789,8 @@ public final class ShowcaseClient {
             retainedLocalModel = model;
             retainedLocalTexture = texture;
             localOverride = true;
+            // The base client model is not a user source or one of the catalog's bundled cards.
+            if (!remoteConnection && "default".equals(model)) ClientOnlySelection.save(model, texture);
             ShowcaseModels.applyLocal(model, texture, true);
             if (mode == Mode.LOCAL) savePreference(localDirectoryChoice());
         }
@@ -758,8 +801,16 @@ public final class ShowcaseClient {
         }
 
         private boolean applyLocalSelection() {
-            String model = retainedLocalModel.isEmpty() ? ClientOnlySelection.resolveLocalModelId(true) : retainedLocalModel;
-            String texture = retainedLocalModel.isEmpty() ? ClientOnlySelection.getTextureId() : retainedLocalTexture;
+            String model;
+            String texture;
+            if (retainedLocalModel.isEmpty()) {
+                model = !remoteConnection && "default".equals(ClientOnlySelection.getModelId())
+                        ? "default" : ClientOnlySelection.resolveLocalModelId(true);
+                texture = ClientOnlySelection.getTextureId();
+            } else {
+                model = retainedLocalModel;
+                texture = retainedLocalTexture;
+            }
             if (model == null || texture == null) return false;
             localOverride = true;
             ShowcaseModels.applyLocal(model, texture, false);
@@ -796,7 +847,7 @@ public final class ShowcaseClient {
         }
 
         private boolean select(String model, String texture) {
-            if (!remote) return false;
+            if (!usesShowcaseSelection()) return false;
             if (forced() || model == null || !validText(ClientModelCatalog.displayPath(model))
                     || !validText(texture)) return true;
             boolean trusted = ShowcaseModels.hasLocalSource(model);
@@ -806,7 +857,7 @@ public final class ShowcaseClient {
                 return true;
             }
             if (mode != Mode.PUBLIC) {
-                if (!trusted && policy == null && NetworkHandler.isClientConnected()) {
+                if (!trusted && policy == null && YSMChannelClientImpl.isClientConnected()) {
                     markUserChoice();
                     localOverride = false;
                     retainedLocalModel = retainedLocalTexture = "";
@@ -873,14 +924,14 @@ public final class ShowcaseClient {
         }
 
         private boolean texture(String model, String texture) {
-            if (!remote) return false;
+            if (!usesShowcaseSelection()) return false;
             if (forced() || model == null || !validText(ClientModelCatalog.displayPath(model)) || !validText(texture)) return true;
             if (mode == Mode.VANILLA) {
                 if (ShowcaseModels.hasLocalSource(model) || BundledModels.contains(model)) rememberLocal(model, texture);
                 return true;
             }
             if (mode != Mode.PUBLIC) {
-                if (!ShowcaseModels.hasLocalSource(model) && policy == null && NetworkHandler.isClientConnected() && !localOverride) {
+                if (!ShowcaseModels.hasLocalSource(model) && policy == null && YSMChannelClientImpl.isClientConnected() && !localOverride) {
                     markUserChoice();
                     return false;
                 }
@@ -914,7 +965,8 @@ public final class ShowcaseClient {
         }
 
         private boolean canCosmetics() {
-            if (own == null || own.intent() != intent || preview || !ShowcaseModels.replacement(own)) return false;
+            if (usablePolicy() == null || own == null || own.intent() != intent || preview
+                    || !ShowcaseModels.replacement(own)) return false;
             var drawn = ShowcaseModels.applied(client.player);
             return mode == Mode.PUBLIC && drawn != null && drawn.revision() == own.revision();
         }
@@ -931,6 +983,7 @@ public final class ShowcaseClient {
         }
 
         private void receive(Reply reply) {
+            if (!(reply instanceof Policy) && policy == null) return;
             syncLevel();
             switch (reply) {
                 case Policy incoming -> acceptPolicy(incoming);
@@ -1004,7 +1057,7 @@ public final class ShowcaseClient {
         }
 
         private void acceptPolicy(Policy incoming) {
-            if (!remote || helloAttempts == 0 || !incoming.limits().valid()
+            if (helloAttempts == 0 || !incoming.limits().valid()
                     || !ClientModelCatalog.isDirectoryKey(incoming.defaultModel())) return;
             if (policy != null && !policy.serverScope().equals(incoming.serverScope())) return;
             boolean first = policy == null;
@@ -1216,7 +1269,7 @@ public final class ShowcaseClient {
         }
 
         private void bindOwnAppearance() {
-            if (client.player == null || !remote) return;
+            if (client.player == null || !usesShowcaseSelection()) return;
             if (forced()) {
                 if (own.kind() == Kind.FORCED_DIRECTORY) ShowcaseModels.bindOwn(own, null, null);
             } else if (mode == Mode.LOCAL) {
@@ -1234,11 +1287,7 @@ public final class ShowcaseClient {
 
         private @Nullable PrivateAnimationStates privateAnimationStates() {
             if (privateStates != null) return privateStates;
-            String world = scope();
-            if (!remote && client.getSingleplayerServer() != null) {
-                UUID identity = ShowcaseServer.worldScope(client.getSingleplayerServer());
-                world = identity == null ? null : "world:" + identity;
-            }
+            String world = remoteConnection ? scope() : privateWorldScope;
             UUID account = client.getUser().getProfileId();
             if (world == null || account == null) return null;
             privateStates = new PrivateAnimationStates(world, account);
@@ -1271,8 +1320,7 @@ public final class ShowcaseClient {
         }
 
         private boolean motionPersistenceEnabled() {
-            return remote ? policy != null && policy.limits().persistActions()
-                    : client.getSingleplayerServer() != null && ServerConfig.getShowcaseLimits().persistActions();
+            return policy != null && policy.limits().persistActions();
         }
 
         private void flushPrivateAnimation() {

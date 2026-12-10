@@ -257,6 +257,42 @@ tasks.register('verifyStandaloneJar') {
     }
 }
 
+// The root Loom JAR is an internal regression fixture. Only these two artifacts are distributions.
+def sideVersions = [
+    core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.1'),
+    client: providers.gradleProperty('showcaseClientVersion').orElse('1.2.0-dev.36+mc26.2'),
+    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.0-dev.36+mc26.2')
+]
+tasks.register('assembleShowcaseDistributions', Exec) {
+    group = 'build'
+    description = 'Build independently versioned client and server Fabric JARs with one embedded runtime.'
+    dependsOn tasks.named('jar'), tasks.named('verifyNativeJar')
+    def source = tasks.named('jar', Jar).flatMap { it.archiveFile }
+    def packer = layout.projectDirectory.file('scripts/package-showcase-sides.py')
+    def coreLock = layout.projectDirectory.file('gradle/showcase-core-lock.json')
+    def allowNewCore = providers.gradleProperty('showcaseAllowNewCore').map { it.toBoolean() }.orElse(false)
+    def output = layout.buildDirectory.dir('showcase-distributions')
+    def launcher = javaToolchains.launcherFor(java.toolchain)
+    inputs.file(source)
+    inputs.file(packer)
+    inputs.file(coreLock)
+    inputs.property('allowNewCore', allowNewCore)
+    sideVersions.each { side, sideVersion -> inputs.property("${side}Version", sideVersion) }
+    outputs.files(sideVersions.findAll { side, ignored -> side != 'core' }.collect { side, sideVersion ->
+        output.zip(sideVersion) { directory, v -> directory.file("openysm-showcase-${side}-fabric-${v}.jar") }
+    })
+    doFirst {
+        def javaHome = launcher.get().metadata.installationPath
+        def jdepsName = System.getProperty('os.name').startsWith('Windows') ? 'jdeps.exe' : 'jdeps'
+        commandLine(providers.gradleProperty('showcasePython').getOrElse('python3'), '-B', packer.asFile,
+                '--input', source.get().asFile, '--output', output.get().asFile,
+                '--jdeps', javaHome.file("bin/${jdepsName}").asFile, '--core-lock', coreLock.asFile,
+                '--core-version', sideVersions.core.get(), '--client-version', sideVersions.client.get(),
+                '--server-version', sideVersions.server.get())
+        if (allowNewCore.get()) args '--allow-new-core'
+    }
+}
+
 def requiredNativeLibraries = [
     'windows-x64/openysm-showcase-core.dll',
     'linux-x64/libopenysm-showcase-core.so',

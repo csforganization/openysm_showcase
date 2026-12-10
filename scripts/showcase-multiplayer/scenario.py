@@ -18,10 +18,13 @@ DEFAULT_UPLOAD_BYTES = 8 << 20
 LOW_UPLOAD_BYTES = 1 << 17
 
 
-def make_model(instance, name="showcase-fixture", with_action=False, storage="openysm_showcase", sound=None,
+def make_model(instance, name="showcase-fixture", with_action=False, storage="openysm_showcase_client", sound=None,
                size=256, seed=1206, alternate_texture=False, source_dir="custom"):
     """Generate a legacy folder model with a small multi-window runtime texture."""
-    model = instance / "config" / storage / source_dir / name
+    root = instance / "config" / storage
+    if storage == "openysm_showcase_client":
+        root = root / "models"
+    model = root / source_dir / name
     model.mkdir(parents=True)
     geometry = {
         "format_version": "1.12.0",
@@ -123,6 +126,22 @@ def require(condition, detail):
         raise RuntimeError(detail)
 
 
+def require_legacy_configs_unchanged(work):
+    require((work / PUBLISHER / "config/openysm_showcase-client.toml").read_bytes()
+            == b"[general]\nSoundVolume = 17\n", "Legacy client TOML changed")
+    require((work / "server/config/openysm_showcase-server.toml").read_bytes()
+            == b"[showcase]\nMaxUploadMB = 1.0\n", "Legacy server TOML changed")
+
+
+def assert_legacy_config_hashes(work, signals):
+    hashes = json.loads((signals / "legacy-config-hashes.json").read_text(encoding="ascii"))
+    for relative, name in (("Publisher/config/openysm_showcase-client.toml", "openysm_showcase-client.toml"),
+                           ("server/config/openysm_showcase-server.toml", "openysm_showcase-server.toml")):
+        path = work / relative
+        require(hashlib.sha256(path.read_bytes()).hexdigest() == hashes[name],
+                f"Legacy config was changed or migrated: {path}")
+
+
 def run_experience(args, work, signals, watch, restart, marker, wait_for):
     def note(message):
         with (work / "scenario.txt").open("a", encoding="utf-8") as report:
@@ -161,14 +180,31 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
         return tuple(int(owner[key]) for key in ("packCalls", "offers", "up"))
 
     wait("Showcase policy on all peers", lambda: all(get(role, "ready") == "1" for role in (PUBLISHER, *VIEWERS)))
+    assert_legacy_config_hashes(work, signals)
     server("catalog-scope startup")
+    require_legacy_configs_unchanged(work)
+    require(get(PUBLISHER, "maxUploadBytes") == str(8 * 1024 * 1024), "Legacy server TOML was applied")
+    require((work / PUBLISHER / "config/openysm_showcase_client-client.toml").is_file(), "New client TOML missing")
+    assert (signals / "legacy-world-state").read_text() == "preserved"
+    assert (work / "server/config/openysm_showcase/custom/split-migration-sentinel.txt").read_text() == "server"
+    server_root = work / "server/config/openysm_showcase_server"
+    assert (server_root / "public-models").is_dir()
+    blacklist = server_root / "blacklist.txt"
+    require(blacklist.is_file() and not blacklist.is_symlink(), "Server did not create a regular bundled model blacklist")
+    for role in (PUBLISHER, *VIEWERS):
+        client_root = work / role / "config/openysm_showcase_client"
+        assert (client_root / "models/custom").is_dir()
+        require(not (client_root / "blacklist.txt").is_dir(), "Client bootstrap created a directory at its blacklist path")
+        assert (client_root.parent / "openysm_showcase/custom/split-migration-sentinel.txt").read_text() == role
+    note("Client and server roots were created separately. Legacy split-migration sentinels stayed in place and were not imported.")
     fixture_server = work / "server"
-    make_model(fixture_server, name="server-reload-fixture", size=32, source_dir="server-models")
+    make_model(fixture_server, name="server-reload-fixture", size=32,
+               storage="openysm_showcase_server", source_dir="public-models")
     server("catalog-reload add")
     server("catalog-scope added")
     wait("online clients receive the newly added model", lambda: all(
         get(role, "liveCatalogFixture") == "true" for role in (PUBLISHER, *VIEWERS)))
-    added = fixture_server / "config/openysm_showcase/server-models/server-reload-fixture"
+    added = fixture_server / "config/openysm_showcase_server/public-models/server-reload-fixture"
     removed = work / "removed-server-reload-fixture"
     require(added.resolve(strict=True) == added and added.is_relative_to(work) and not removed.exists(),
             "Server reload fixture removal target is not isolated")
@@ -295,11 +331,11 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
         client(PUBLISHER, "model-menu refresh")
         wait("refresh is available in the ordinary Y model picker", lambda: get(PUBLISHER, "refreshControlReady") == "true")
         require(get(PUBLISHER, "refreshCard") == "false", "Test model was already in the picker")
-        make_model(editor, name="refresh-fixture", size=24)
+        make_model(editor, name="refresh-fixture", size=24, storage="openysm_showcase_client")
         client(PUBLISHER, "refresh-models add")
         wait("new model card appears in the same open screen", lambda:
              get(PUBLISHER, "refreshCard") == "true" and get(PUBLISHER, "refreshControlReady") == "true")
-        added = editor / "config/openysm_showcase/custom/refresh-fixture"
+        added = editor / "config/openysm_showcase_client/models/custom/refresh-fixture"
         target = work / "removed-refresh-fixture"
         require(added.resolve(strict=True) == added and added.is_relative_to(work) and not target.exists(),
                 "Fixture removal target is not isolated")
@@ -310,7 +346,7 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
         before = get(PUBLISHER, "refreshPickerSource")
         require(before and get(PUBLISHER, "refreshAppliedSource") == before,
                 "The original local source was not bound before the same-path edit")
-        source = editor / "config/openysm_showcase/custom/showcase-fixture/main.json"
+        source = editor / "config/openysm_showcase_client/models/custom/showcase-fixture/main.json"
         original = source.read_bytes()
         geometry = json.loads(original)
         geometry["minecraft:geometry"][0]["bones"][0]["cubes"][0]["size"][0] = 7
@@ -613,7 +649,7 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
     note("A fresh client JVM recovered the same appearance with zero packs, upload offers, or upload bytes.")
 
     def edit_model():
-        source = work / PUBLISHER / "config/openysm_showcase/custom/showcase-fixture/main.json"
+        source = work / PUBLISHER / "config/openysm_showcase_client/models/custom/showcase-fixture/main.json"
         model = json.loads(source.read_text(encoding="utf-8"))
         model["minecraft:geometry"][0]["bones"][0]["cubes"][0]["size"][0] = 7
         source.write_text(json.dumps(model), encoding="utf-8")
@@ -733,7 +769,7 @@ def run_scenario(args, work, signals, watch, restart, marker, wait_for):
                 and report.get("publisherRendered") == "true")
 
     def body_files(size, digest):
-        candidates = (work / "server").glob("**/openysm_showcase/saved-looks/*.look")
+        candidates = (work / "server").glob("**/openysm_showcase_server/saved-looks/*.look")
         matches = []
         for file in candidates:
             try:
@@ -903,7 +939,7 @@ def run_scenario(args, work, signals, watch, restart, marker, wait_for):
     note(f"Two players published the same SHA-256 and shared one server body file ({digest}).")
 
     if args.player_cache:
-        directory = work / "ViewerA/config/openysm_showcase/cache/showcase-client"
+        directory = work / "ViewerA/config/openysm_showcase_client/cache/showcase-client"
         index = directory / "player-cache.index"
 
         def owner_index():
@@ -1105,6 +1141,8 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
         print(message, flush=True)
 
     await_state("three upgraded clients ready", lambda: all(state(role).get("ready") == "1" for role in (PUBLISHER, *VIEWERS)))
+    assert_legacy_config_hashes(work, signals)
+    require_legacy_configs_unchanged(work)
     server("stage")
     server("near vanilla")
     send(PUBLISHER, "vanilla")
@@ -1343,8 +1381,10 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
             "Restoring the directory appearance uploaded a model from the client")
     note("The publisher restarted into the same public directory model and texture without opening the picker or uploading any model bytes.")
 
+    require_legacy_configs_unchanged(work)
+
     viewer = "ViewerA"
-    config_path = work / viewer / "config/openysm_showcase-client.toml"
+    config_path = work / viewer / "config/openysm_showcase_client-client.toml"
 
     def client_config():
         return tomllib.loads(config_path.read_text(encoding="utf-8"))
@@ -1415,7 +1455,7 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
         require(publication_sends() == sent, f"ViewerA automatically sent a public selection or model body {stage}")
 
     def body_files():
-        return set((work / "server").glob("**/openysm_showcase/saved-looks/*.look"))
+        return set((work / "server").glob("**/openysm_showcase_server/saved-looks/*.look"))
 
     def view_matches(report, digest):
         return (report.get("viewerAKind") == "CUSTOM" and report.get("viewerAMode") == "PUBLIC"
@@ -1500,7 +1540,7 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
 
     def change_local_source():
         await_offline_look()
-        geometry = work / viewer / "config/openysm_showcase/custom/settings-fixture/main.json"
+        geometry = work / viewer / "config/openysm_showcase_client/models/custom/settings-fixture/main.json"
         source = json.loads(geometry.read_text(encoding="utf-8"))
         source["minecraft:geometry"][0]["bones"][0]["cubes"][0]["size"][0] = 7
         geometry.write_text(json.dumps(source), encoding="utf-8")
@@ -1669,7 +1709,7 @@ def run_local_model(args, work, signals, watch, marker, wait_for):
                 state.get("publisherMode") == "LOCAL" and state.get("publisherAssembly") == "false"
                 and state.get("publisherRendered") == "false"))
     await_state("sole saved body is retired after withdrawal", lambda:
-                not any((work / "server").glob("**/openysm_showcase/saved-looks/*.look")))
+                not any((work / "server").glob("**/openysm_showcase_server/saved-looks/*.look")))
     require(int(report(PUBLISHER)["up"]) == size, "Expected precisely one uploaded model body")
     origin = ("Generated large model" if args.staged_upload else
               f"Imported {args.local_model.suffix.lower() or 'folder'} model")
@@ -1683,7 +1723,7 @@ def run_local_model(args, work, signals, watch, marker, wait_for):
 def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, restart, marker, wait_for):
     roles = (PUBLISHER, *VIEWERS)
     ordinary, staff = VIEWERS
-    global_config = work / "server/config/openysm_showcase-server.toml"
+    global_config = work / "server/config/openysm_showcase_server-server.toml"
     config = work / "server/world/serverconfig" / global_config.name if args.migrate_policy else global_config
 
     def state(role):
@@ -1715,7 +1755,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
                    for report in map(state, peers))
 
     def server_bodies():
-        return list((work / "server").glob("**/openysm_showcase/saved-looks/*.look"))
+        return list((work / "server").glob("**/openysm_showcase_server/saved-looks/*.look"))
 
     def owner_offline():
         return PUBLISHER not in (signals / "server-presence").read_text().split()
@@ -1899,7 +1939,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
 
     action("deop")
     await_state("staff will reconnect with ordinary permissions", lambda: get(staff, "operator") == "false")
-    (world_scope,) = (work / "server").glob("*/openysm_showcase/server-scope")
+    (world_scope,) = (work / "server").glob("*/openysm_showcase_server/server-scope")
     require(world_scope.read_text() == scope, "Server scope does not match its existing world file")
 
     (owner_record,) = old_body.parent.glob("*.json")
@@ -2042,7 +2082,7 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
     editor, staff = VIEWERS
     roles = (PUBLISHER, *VIEWERS)
     owners = dict(zip(roles, ("publisher", "viewerA", "viewerB")))
-    config = work / "server/config/openysm_showcase-server.toml"
+    config = work / "server/config/openysm_showcase_server-server.toml"
 
     def state(role):
         path = signals / f"state-{role}"
@@ -2083,7 +2123,7 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
                 and (mode != "PUBLIC" or (report.get(owner + "Mode") == mode and report.get(owner + "Kind") == kind)))
 
     def read_preference(role):
-        directory = work / role / "config/openysm_showcase/preferences/server-appearances"
+        directory = work / role / "config/openysm_showcase_client/preferences/server-appearances"
         files = list(directory.glob("*.json"))
         require(len(files) <= 1, f"Unexpected extra preferences for {role}: {files}")
         return json.loads(files[0].read_text()) if files else None
@@ -2272,8 +2312,9 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
 
 def make_maid_models(instance, sound):
     for name, seed, cubes in (("maid-a", 1206, 2), ("maid-b", 1208, 1)):
-        make_model(instance, name=name, size=32, seed=seed, with_action=True, alternate_texture=True)
-        folder = instance / "config/openysm_showcase/custom" / name
+        make_model(instance, name=name, size=32, seed=seed, with_action=True, alternate_texture=True,
+                   storage="openysm_showcase_client")
+        folder = instance / "config/openysm_showcase_client/models/custom" / name
         support = "seat_group" if name == "maid-a" else "hips"
         foot_base_y = 0 if name == "maid-a" else 2
         for filename in ("main.json", "arm.json"):
@@ -2416,7 +2457,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
         return tuple(int(get(role, key)) for key in ("offers", "up", "pulls", "down"))
 
     def bodies():
-        return list((work / "server").glob("**/openysm_showcase/saved-looks/*.look"))
+        return list((work / "server").glob("**/openysm_showcase_server/saved-looks/*.look"))
 
     def model_work(role):
         return (int(get(role, "packs")), *transfer(role))
@@ -2431,7 +2472,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
         get(role, "policy") == "true" and get(role, "operator") == "false"
         and get(role, "protocolGeneration") == "15" and get(role, "defaultMaidMode") == "VANILLA"
         and get(role, "defaultMode") == "LOCAL" and get(role, "persistActions") == "false" for role in (owner, observer)))
-    config = work / "server/config/openysm_showcase-server.toml"
+    config = work / "server/config/openysm_showcase_server-server.toml"
     initial_config = tomllib.loads(config.read_text())["showcase"]
     require(initial_config["DefaultMaidAppearanceMode"] == "VANILLA" and initial_config["DefaultAppearanceMode"] == "LOCAL"
             and initial_config["PersistAnimationState"] is False,
@@ -2715,30 +2756,32 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     wait("dedicated server stores one exact shared body file", lambda: len(bodies()) == 1)
     blob, = bodies()
     packed = blob.read_bytes()
-    original_source = work / owner / "config/openysm_showcase/custom/maid-a.ysm"
+    original_source = work / owner / "config/openysm_showcase_client/models/custom/maid-a.ysm"
     look_header = "59534d4c00000005"
     require(hashlib.sha256(packed).hexdigest() == digest and packed[:8].hex() == look_header
             and packed != original_source.read_bytes() and all(get(role, key) == look_header for role, key in
                 ((owner, "maidUploadHeader"), (observer, "lookPullHeader"))),
             "Maid upload/pull and persisted bytes must use LOOK v5 instead of the imported archive")
     note(f"The real .ysm input was {original_source.stat().st_size} bytes. Upload, disk and received body carried the LOOK v5 header and {len(packed)} bytes.")
-    owner_config = work / owner / "config/openysm_showcase"
+    owner_config = work / owner / "config/openysm_showcase_client"
     preference_dirs = ("server-appearances", "maid-appearances")
     for name in preference_dirs:
         records = list((owner_config / "preferences" / name).glob("*.json"))
         require(len(records) == 1 and len(records[0].stem) == 64 and all(c in "0123456789abcdef" for c in records[0].stem),
                 f"Expected one hashed preference in {name}: {records}")
-    require(all((owner_config / path).is_file() for path in ("preferences/client_selection.json", "keys/local-picker/key"))
-            and (work / observer / "config/openysm_showcase/keys/showcase-cache.key").is_file()
-            and (work / "server/config/openysm_showcase/keys/server_index").is_file()
-            and all(not (work / role / "config/openysm_showcase/cache/server").exists() for role in (owner, observer)),
+    require(all((owner_config / path).is_file() for path in ("preferences/selection.json", "keys/local-picker/key"))
+            and (work / observer / "config/openysm_showcase_client/keys/showcase-cache.key").is_file()
+            and (work / "server/config/openysm_showcase_server/keys/server_index").is_file()
+            and all(not (work / role / "config/openysm_showcase_client/cache/server").exists() for role in (owner, observer)),
             "Role-specific preferences, keys or dedicated cache ownership do not match the new layout")
-    require((owner_config / "keys/local-picker/key").read_bytes() == bytes(range(56))
+    legacy = work / owner / "config/openysm_showcase"
+    require(len((owner_config / "keys/local-picker/key").read_bytes()) == 56
             and not (owner_config / "cache/local-picker/key").exists()
-            and not (owner_config / "client_selection.json").exists()
-            and (owner_config / "legacy-model-note.txt").read_bytes() == b"fixture user file\n",
-            "Legacy key/selection did not migrate exactly or upgrade touched a user file")
-    note("Legacy picker key migrated byte-for-byte; client-only selection moved; unrelated user data remained untouched; remote clients did not build a served catalog.")
+            and (legacy / "cache/local-picker/key").read_bytes() == bytes(range(56))
+            and json.loads((legacy / "client_selection.json").read_text()) == {"model_id": "default", "texture_id": "default"}
+            and (legacy / "legacy-model-note.txt").read_bytes() == b"fixture user file\n",
+            "Legacy user settings or key were modified or automatically migrated")
+    note("Legacy picker key/settings and unrelated user data stayed in the old root; new client keys, selection, appearance cache and server catalog were written to separate roots.")
     note(f"Public confirmation while untracked fetched one {first[1]}-byte body after return. Both clients rendered UUID {get(owner, 'uuid0')} with digest {digest} and independent native neighbor.")
 
     peers = (owner, observer)
@@ -3335,7 +3378,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     close_maid(0, "local-texture-refresh")
     wait("the selected private accent texture is actually drawn", lambda: get(owner, "draw0").endswith("maid-b:accent"))
     previous = {role: model_work(role) for role in peers}
-    folder = work / owner / "config/openysm_showcase/custom/maid-b"
+    folder = work / owner / "config/openysm_showcase_client/models/custom/maid-b"
     assert folder.resolve(strict=True) == folder
     source = folder / "accent.png"
     moved = work / "removed-fixture-accent.png"

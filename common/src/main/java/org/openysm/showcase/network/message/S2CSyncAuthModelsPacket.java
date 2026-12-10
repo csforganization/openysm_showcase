@@ -1,12 +1,7 @@
 package org.openysm.showcase.network.message;
 
-import org.openysm.showcase.capability.AuthModelsCapability;
 import com.google.common.collect.Sets;
-import net.fabricmc.api.EnvType;
-import net.fabricmc.api.Environment;
-import net.minecraft.client.Minecraft;
 import net.minecraft.network.FriendlyByteBuf;
-import org.openysm.showcase.internal.api.network.PacketContext;
 
 import java.util.HashSet;
 import java.util.Set;
@@ -35,20 +30,7 @@ public class S2CSyncAuthModelsPacket {
         return new S2CSyncAuthModelsPacket(tmp);
     }
 
-    public static void handle(S2CSyncAuthModelsPacket message, PacketContext ctx) {
-        if (ctx.isClientSide()) {
-            ctx.enqueueWork(() -> handleCapability(message));
-        }
-    }
-
-
-    @Environment(EnvType.CLIENT)
-    public static void handleCapability(S2CSyncAuthModelsPacket message) {
-        Minecraft minecraft = Minecraft.getInstance();
-        if (minecraft.player != null) {
-            AuthModelsCapability.get(minecraft.player).ifPresent(cap -> {
-                cap.setAuthModels(message.authModels);
-            });
-        }
+    Set<String> authModels() {
+        return authModels;
     }
 }

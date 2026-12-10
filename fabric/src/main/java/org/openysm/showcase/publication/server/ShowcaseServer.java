@@ -18,7 +18,6 @@ import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.EntityTrackingEvents;
-import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.PlayerLookup;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
@@ -78,15 +77,7 @@ public final class ShowcaseServer {
         this.maids = new ShowcaseMaidServer(files, transfers, motion, this::peer);
     }
 
-    /** Immutable save identity, safe to sample from the integrated client thread. */
-    public static @Nullable UUID worldScope(MinecraftServer server) {
-        var state = SERVERS.get(server);
-        return state == null ? null : state.files.scope;
-    }
-
     public static void register() {
-        PayloadTypeRegistry.serverboundPlay().register(ToServer.TYPE, ToServer.CODEC);
-        PayloadTypeRegistry.clientboundPlay().register(ToClient.TYPE, ToClient.CODEC);
         ServerPlayNetworking.registerGlobalReceiver(ToServer.TYPE, (packet, context) -> {
             ShowcaseServer state = SERVERS.get(context.server());
             if (state != null) state.receive(context.player(), packet.message());
@@ -221,7 +212,7 @@ public final class ShowcaseServer {
     }
 
     private boolean available() {
-        return (server.isDedicatedServer() || server.isPublished()) && !ServerModelManager.isClientOnlyHost();
+        return server.isDedicatedServer() || server.isPublished();
     }
 
     private void receive(ServerPlayer player, Request request) {

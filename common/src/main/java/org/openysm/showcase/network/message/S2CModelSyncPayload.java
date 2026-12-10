@@ -1,8 +1,6 @@
 package org.openysm.showcase.network.message;
 
-import org.openysm.showcase.client.ClientModelManager;
 import net.minecraft.network.FriendlyByteBuf;
-import org.openysm.showcase.internal.api.network.PacketContext;
 
 import java.nio.ByteBuffer;
 
@@ -24,9 +22,7 @@ public class S2CModelSyncPayload {
         return new S2CModelSyncPayload(data);
     }
 
-    public static void handle(S2CModelSyncPayload message, PacketContext ctx) {
-        if (ctx.isClientSide()) {
-            ctx.enqueueWork(() -> ClientModelManager.startSync(ctx.getConnection(), message.data));
-        }
+    ByteBuffer data() {
+        return data;
     }
 }

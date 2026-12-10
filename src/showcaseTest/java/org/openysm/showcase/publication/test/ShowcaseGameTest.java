@@ -363,6 +363,27 @@ public final class ShowcaseGameTest {
             }
             case "catalog-reload" -> command(server, "openysm_showcase model reload");
             case "catalog-scope" -> {
+                if (input[1].equals("startup")) {
+                    var oldRoot = server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
+                            .resolve("openysm_showcase");
+                    var oldScope = oldRoot.resolve("server-scope");
+                    var oldRecord = oldRoot.resolve("saved-looks/old-record.json");
+                    var newRoot = server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
+                            .resolve("openysm_showcase_server");
+                    try {
+                        if (!java.nio.file.Files.readString(oldScope).equals("11111111-1111-4111-8111-111111111111")
+                                || !java.nio.file.Files.readString(oldRecord).equals("{\"name\":\"legacy-only\"}")
+                                || !java.nio.file.Files.isRegularFile(newRoot.resolve("server-scope"))
+                                || java.nio.file.Files.readString(newRoot.resolve("server-scope")).equals(
+                                        java.nio.file.Files.readString(oldScope))
+                                || java.nio.file.Files.exists(newRoot.resolve("saved-looks/old-record.json"))) {
+                            throw new IllegalStateException("Old world appearance state was modified or imported");
+                        }
+                        Signals.write("legacy-world-state", "preserved");
+                    } catch (java.io.IOException e) {
+                        throw new IllegalStateException("Could not verify legacy world state remains untouched", e);
+                    }
+                }
                 var catalog = ServerModelManager.getServerModelInfo();
                 var auth = ServerModelManager.getAuthModels();
                 if (!catalog.containsKey("directory-fixture") || !catalog.containsKey("server-auth-fixture")

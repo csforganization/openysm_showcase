@@ -5,8 +5,9 @@ import net.fabricmc.api.Environment;
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.model.BundledModels;
 import org.openysm.showcase.model.ModelStoragePaths;
-import org.openysm.showcase.model.ServerModelManager;
+import org.openysm.showcase.model.ModelCatalogScanner;
 import org.openysm.showcase.model.format.ServerModelData;
+import org.openysm.showcase.model.format.ServerPackInfo;
 import org.openysm.showcase.internal.security.YsmCrypt;
 
 import java.io.IOException;
@@ -26,7 +27,7 @@ final class LocalModelReload {
     private static final int KEY_BYTES = 56;
 
     record Entry(Path body, ServerModelData model) {}
-    record Snapshot(byte[] key, Map<String, Entry> models, Map<String, ServerModelManager.ServerPackData> packs,
+    record Snapshot(byte[] key, Map<String, Entry> models, Map<String, ServerPackInfo> packs,
                     int failures) {}
 
     private LocalModelReload() {}
@@ -47,7 +48,7 @@ final class LocalModelReload {
         }
         if (key.length != KEY_BYTES) throw new IOException("Invalid local model cache key length");
 
-        var result = ServerModelManager.scanLocalModels(key, recheckContent);
+        var result = ModelCatalogScanner.scanLocalModels(key, recheckContent);
         var models = new HashMap<String, Entry>();
         var retained = new HashSet<>(bodiesInUse);
         for (var model : result.models().entrySet()) {

@@ -1,11 +1,7 @@
 package org.openysm.showcase.network.message;
 
-import org.openysm.showcase.capability.PlayerCapability;
-import org.openysm.showcase.publication.client.ShowcaseClient;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
-import net.minecraft.client.Minecraft;
 import net.minecraft.network.FriendlyByteBuf;
-import org.openysm.showcase.internal.api.network.PacketContext;
 
 public class S2CSyncAnimationExpressionPacket {
 
@@ -36,15 +32,11 @@ public class S2CSyncAnimationExpressionPacket {
         return new S2CSyncAnimationExpressionPacket(varInt, floatArrayList);
     }
 
-    public static void handleCapability(S2CSyncAnimationExpressionPacket message, PacketContext ctx) {
-        if (ctx.isClientSide()) {
-            ctx.enqueueWork(() -> {
-                var client = Minecraft.getInstance();
-                if (client.level == null) return;
-                var entity = client.level.getEntity(message.entityId);
-                if (entity == null || ShowcaseClient.appearance(entity.getUUID()) != null) return;
-                PlayerCapability.get(entity).ifPresent(cap -> cap.executeAnimationExpression(message.floatData));
-            });
-        }
+    int entityId() {
+        return entityId;
+    }
+
+    FloatArrayList floatData() {
+        return floatData;
     }
 }

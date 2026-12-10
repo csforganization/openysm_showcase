@@ -8,6 +8,5 @@
     "client.HandBackgroundMixin",
     "client.ItemInHandRendererMixin",
     "client.YSMSoundInstanceFabricMixin"
-  ],
-  "mixins": ["LivingEntityEffectMixin", "PlayerListShowcaseMixin", "ServerEntityShowcaseMixin"]
+  ]
 }

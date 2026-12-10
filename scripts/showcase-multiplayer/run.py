@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 import zipfile
 
 
@@ -113,7 +114,7 @@ def classpath(paths):
     return os.pathsep.join(str(path) for path in paths)
 
 
-def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=()):
+def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), compile_sides=(), requirements=None):
     api_jars = []
     with zipfile.ZipFile(api) as archive:
         for entry in archive.namelist():
@@ -129,21 +130,39 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=()):
         files = [file for file in files if not file.name.startswith("Maid")]
     if mode == "old-peer":
         files.append(next((SOURCES / "java").rglob("Signals.java")))
-    elif mode == "smoke":
+    elif mode == "release-smoke":
+        files = [file for file in files if file.name in ("ReleaseProbeClient.java", "Signals.java")]
+    elif mode in ("smoke", "handshake"):
         names = {"ShowcaseGameTest.java", "FixtureClient.java", "Signals.java", "GameTestServerMixin.java"}
+        if mode == "handshake":
+            names.update(("HandshakeFixtureClient.java", "WireTap.java", "ConnectionMixin.java"))
         files = [file for file in files if file.name in names]
     result = subprocess.run([javac, "-proc:none", "--release", "25", "-encoding", "UTF-8",
-                             "-classpath", classpath([*client, mod, gametest, *api_jars, *maid_mods]),
+                             "-classpath", classpath([*client, mod, *compile_sides, gametest, *api_jars, *maid_mods]),
                              "-d", str(classes), *(str(path) for path in files)], cwd=work)
     if result.returncode:
         raise RuntimeError(f"Fixture javac exited with code {result.returncode}")
     fixture = work / f"showcase-test-{mode}.jar"
     metadata = json.loads((source / "resources/fabric.mod.json").read_text())
+    if requirements is not None:
+        for mod_id in ("openysm_showcase", "openysm_showcase_client", "openysm_showcase_server", "openysm_showcase_core"):
+            metadata["depends"].pop(mod_id, None)
+        metadata["depends"].update({mod_id: "*" for mod_id in requirements})
     mixin_name, = metadata["mixins"]
     mixins = json.loads((source / "resources" / mixin_name).read_text())
+    if mode == "release-smoke":
+        metadata["environment"] = "client"
+        metadata["entrypoints"] = {"client": ["org.openysm.showcase.publication.test.ReleaseProbeClient"]}
+        metadata.pop("mixins")
+    if mode == "lan-split":
+        metadata["entrypoints"] = {"client": ["org.openysm.showcase.publication.test.LanSplitFixture"]}
+        mixins.pop("mixins", None)
+        mixins["client"] = ["WorldAppearanceObservationMixin"]
     if mode == "smoke":
         del mixins["client"]
         metadata["entrypoints"]["client"].pop()
+    if mode == "handshake":
+        metadata["entrypoints"]["client"][-1] = "org.openysm.showcase.publication.test.HandshakeFixtureClient"
     if mode == "maid":
         metadata["entrypoints"]["client"][-1] = "org.openysm.showcase.publication.test.MaidFixtureClient"
         mixins["client"].extend(("MaidShowcaseDrawMixin", "MaidNativeDrawMixin", "MaidPacketObservationMixin",
@@ -161,7 +180,8 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=()):
         mixins["client"].append("AdminPreviewObservationMixin")
     with zipfile.ZipFile(fixture, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("fabric.mod.json", json.dumps(metadata))
-        archive.writestr(mixin_name, json.dumps(mixins))
+        if "mixins" in metadata:
+            archive.writestr(mixin_name, json.dumps(mixins))
         for path in sorted(classes.rglob("*.class")):
             archive.write(path, path.relative_to(classes))
     return fixture
@@ -196,8 +216,9 @@ def terminate(process):
 
 def start(stack, command, directory, log, env, **kwargs):
     output = stack.enter_context(log.open("wb"))
+    kwargs.setdefault("stdin", subprocess.DEVNULL)
     process = subprocess.Popen(command, cwd=directory, stdout=output, stderr=subprocess.STDOUT,
-                               stdin=subprocess.DEVNULL, env=env, **kwargs)
+                               env=env, **kwargs)
     stack.callback(terminate, process)
     return process
 
@@ -323,6 +344,9 @@ def main():
     parser.add_argument("--xvfb", default=shutil.which("Xvfb") or str(probe / "test-display/root/usr/bin/Xvfb"))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--bind-smoke", action="store_true", help="Only verify three real client joins and TCP isolation.")
+    mode.add_argument("--lan-split", action="store_true", help="Verify the client-only and co-installed integrated LAN host paths.")
+    mode.add_argument("--release-smoke", action="store_true",
+                      help="Verify an offline-mode dedicated server's isolated TCP 25565, same-build client and OP4.")
     mode.add_argument("--appearance-handshake", choices=("late-policy", "older-server"),
                       help="Verify automatic retry on a late policy or the message for an older appearance channel.")
     mode.add_argument("--old-peer", type=Path, help="Run ViewerA with the historical .2 JAR and verify isolation.")
@@ -358,6 +382,8 @@ def main():
     parser.add_argument("--evidence-dir", type=Path, help="Save the scenario, GameTest XML and I/O counters outside the temporary instance.")
     parser.add_argument("--keep-work", action="store_true", help="Retain the isolated instance and full logs for debugging.")
     args = parser.parse_args()
+    if (args.lan_split or args.release_smoke) and not args.server_mod:
+        parser.error("--lan-split and --release-smoke require split client and server JARs")
     if args.appearance_handshake == "older-server" and not args.server_mod:
         parser.error("--appearance-handshake older-server requires --server-mod with an older protocol")
     if args.maid_model and (not args.maid_mod or args.maid_model.suffix.lower() != ".ysm"):
@@ -430,6 +456,160 @@ def export_evidence(work, destination):
     print(f"Showcase evidence: {destination}", flush=True)
 
 
+def run_release_smoke(args, work, client, server, java_options, env, main_class, api, natives, assets, asset_index,
+                      client_mod, server_mod, fixture):
+    if (os.readlink("/proc/self/ns/net") == os.environ.get("OPENYSM_SHOWCASE_PARENT_NET_NS")
+            or {name for _, name in socket.if_nameindex()} != {"lo"}):
+        raise RuntimeError("Release smoke must run in its own loopback-only network namespace")
+    account = "limao996"
+    profile = uuid.UUID(bytes=hashlib.md5(f"OfflinePlayer:{account}".encode(), usedforsecurity=False).digest(), version=3)
+    signals = work / "signals"
+    signals.mkdir()
+    host, visitor = work / "server", work / account
+    setup_instance(host, [server_mod, api])
+    setup_instance(visitor, [client_mod, api, fixture])
+    (host / "eula.txt").write_text("eula=true\n")
+    (host / "server.properties").write_text(
+        "server-ip=127.0.0.1\nserver-port=25565\nonline-mode=false\nop-permission-level=4\n"
+        "enable-rcon=false\nenable-query=false\nlevel-type=minecraft:flat\nlevel-seed=249670925\n"
+        "generate-structures=false\nview-distance=3\nsimulation-distance=3\n")
+    (visitor / "options.txt").write_text("renderDistance:3\npauseOnLostFocus:false\nmaxFps:30\nsoundCategory_master:0.0\n")
+
+    def settings(instance):
+        return [*java_options, "-Djava.net.preferIPv4Stack=true", "-Xms256m",
+                f"-Duser.home={instance / 'home'}", f"-Djava.io.tmpdir={instance}"]
+
+    server_log, client_log = work / "release-server.log", work / "release-client.log"
+    with ExitStack() as stack:
+        server_process = start(stack, [*settings(host), "-Xmx2g", "-cp", classpath(server),
+                                       main_class["server"], "nogui"], host, server_log, env, stdin=subprocess.PIPE)
+        assert server_process.stdin is not None
+
+        def has_log(substring):
+            return substring in server_log.read_text(errors="replace")
+
+        try:
+            wait_for("dedicated server Done", lambda: has_log(")! For help, type"), [("Server", server_process)], args.timeout)
+            sockets = subprocess.run(["ss", "-H", "-ltn", "sport = :25565"], check=True, capture_output=True, text=True).stdout.splitlines()
+            if len(sockets) != 1 or sockets[0].split()[3] != "127.0.0.1:25565":
+                raise RuntimeError(f"Expected exactly one isolated listener on TCP 25565: {sockets}")
+            display = start_display(stack, args.xvfb, work, env)
+            client_process = start(stack, [*settings(visitor), "-Xmx1536m", f"-Dorg.lwjgl.librarypath={natives}",
+                                           f"-Dshowcase.test.signals={signals}", "-cp", classpath(client), main_class["client"],
+                                           "--username", account, "--uuid", str(profile), "--assetIndex", asset_index,
+                                           "--assetsDir", str(assets), "--graphicsBackend", "opengl", "--width", "640", "--height", "480",
+                                           "--quickPlayMultiplayer", "127.0.0.1:25565"],
+                                   visitor, client_log, {**env, "DISPLAY": display})
+            watch = [("Server", server_process), ("Client", client_process)]
+            wait_for("connected matching client with a Showcase Policy and no admin commands",
+                     (signals / "joined-non-op").is_file, watch, args.timeout)
+            if (signals / "joined-non-op").read_text() != str(profile) or not has_log(f"{account}[/127.0.0.1:"):
+                raise RuntimeError("The logged-in profile or client transport did not match the offline account")
+            marker(signals, "permit-save")
+            server_process.stdin.write(f"op {account}\n".encode())
+            server_process.stdin.flush()
+            wait_for("OP owner's command tree and live save", lambda: (signals / "observed-op").is_file()
+                     and has_log(f"[{account}: Saved the game]"), watch, args.timeout)
+            operators = json.loads((host / "ops.json").read_text())
+            if operators != [{"uuid": str(profile), "name": account, "level": 4, "bypassesPlayerLimit": False}]:
+                raise RuntimeError("The isolated server did not persist exactly the expected offline OP4 profile")
+            if (signals / "observed-op").read_text() != str(profile) or not has_log(f"Made {account} a server operator"):
+                raise RuntimeError("The same connected player did not receive administrator commands")
+            marker(signals, "permit-stop")
+            if server_process.wait(timeout=40) != 0 or not has_log(f"[{account}: Stopping the server]") or not has_log("All dimensions are saved"):
+                raise RuntimeError("The OP client did not stop and save the isolated server normally")
+            marker(signals, "quit")
+            if client_process.wait(timeout=30) != 0:
+                raise RuntimeError("The release probe client did not exit normally")
+            report = (f"Ordinary Fabric dedicated server (no server fixture) listened at {sockets[0].split()[3]}.\n"
+                      f"{account} entered PLAY and negotiated Showcase with offline UUID {profile}.\n"
+                      "Owner commands were absent as non-OP. Console granted OP4; the same client saved and stopped the server.\n"
+                      "ops.json level 4 matched the connected account; both JVMs exited 0 and all dimensions were saved.\n"
+                      "FABRIC RELEASE SMOKE PASS.\n")
+            (work / "scenario.txt").write_text(report, encoding="utf-8")
+            print(report, end="", flush=True)
+        finally:
+            # A failed test must still first attempt a graceful shutdown of its isolated server.
+            if server_process.poll() is None:
+                try:
+                    server_process.stdin.write(b"stop\n")
+                    server_process.stdin.flush()
+                    server_process.wait(timeout=30)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass  # ExitStack terminates any remaining test process.
+
+
+def run_lan_split(args, work, client, java_options, env, client_main, api, natives, assets, asset_index,
+                  client_mod, server_mod, fixture):
+    signals = work / "signals"
+    signals.mkdir()
+    port = available_port()
+    if port == 25565:
+        raise RuntimeError("Refusing to use the player-facing port for an isolated test")
+    for role in ("Solo", "Publisher", "Guest"):
+        setup_instance(work / role, [client_mod, api, fixture, *([server_mod] if role == "Publisher" else [])])
+        (work / role / "options.txt").write_text("renderDistance:6\nsimulationDistance:5\n"
+                                                "pauseOnLostFocus:false\nmaxFps:30\nsoundCategory_master:0.0\n")
+
+    def record(text):
+        print(text, flush=True)
+        with (work / "scenario.txt").open("a", encoding="utf-8") as report:
+            report.write(text + "\n")
+
+    with ExitStack() as stack:
+        env = {**env, "DISPLAY": start_display(stack, args.xvfb, work, env)}
+
+        def boot(role, suffix="", *quick, create_world=True):
+            directory = work / role
+            profile = uuid.UUID(bytes=hashlib.md5(f"OfflinePlayer:{role}".encode(), usedforsecurity=False).digest(), version=3)
+            options = [*java_options, "-Xms256m", "-Xmx1536m", f"-Duser.home={directory / 'home'}",
+                       f"-Djava.io.tmpdir={directory}", f"-Dorg.lwjgl.librarypath={natives}",
+                       f"-Dshowcase.test.role={role}", f"-Dshowcase.test.signals={signals}",
+                       f"-Dshowcase.test.port={port}", f"-Dshowcase.test.createWorld={str(create_world).lower()}",
+                       "-cp", classpath(client), client_main, "--username", role, "--uuid", str(profile),
+                       "--assetIndex", asset_index, "--assetsDir", str(assets), "--graphicsBackend", "opengl",
+                       "--width", "640", "--height", "480", *quick]
+            return start(stack, options, directory, work / f"{role}{suffix}.log", env)
+
+        def see(marker_name, watch):
+            wait_for(marker_name, (signals / marker_name).is_file, watch, args.timeout)
+
+        def stop(role, process):
+            marker(signals, f"stop-{role}")
+            if process.wait(timeout=45) != 0:
+                raise RuntimeError(f"{role} failed to shut down normally")
+            (signals / f"stop-{role}").unlink()
+
+        solo = boot("Solo")
+        see("solo-local-selected", [("Solo", solo)])
+        stop("Solo", solo)
+        solo = boot("Solo", "-reopen", create_world=False)
+        see("solo-local-restored", [("Solo", solo)])
+        marker(signals, "publish-Solo")
+        see("solo-no-server-policy", [("Solo", solo)])
+        stop("Solo", solo)
+        if (work / "Solo/config/openysm_showcase_server").exists() or any((work / "Solo/saves").glob("*/openysm_showcase_server")):
+            raise RuntimeError("Client-only world wrote server-owned data")
+        record("Client-only installed: selected Alex in a new world, reopened with selection, no Policy after vanilla LAN and no server directory.")
+
+        host = boot("Publisher")
+        see("closed-policy-gate", [("Publisher", host)])
+        marker(signals, "publish-Publisher")
+        see("published-Publisher", [("Publisher", host)])
+        guest = boot("Guest", "", "--quickPlayMultiplayer", f"127.0.0.1:{port}")
+        watch = [("Publisher", host), ("Guest", guest)]
+        see("host-policy", watch)
+        see("host-applied", watch)
+        see("guest-rendered-host", watch)
+        record("Client-only TCP guest submitted host's chosen public geometry: " + (signals / "guest-rendered-host").read_text())
+        marker(signals, "unpublish")
+        see("host-unpublished", [("Publisher", host)])
+        stop("Guest", guest)
+        stop("Publisher", host)
+        record("Co-installed closed world rejected Public; vanilla LAN enabled the memory-link policy, and unpublishing cleared it.")
+        record("FABRIC LAN SPLIT PASS.")
+
+
 def run(args, work):
     source_mod = args.mod.resolve(strict=True)
     mod = work / ("fixture-input-" + source_mod.name)
@@ -449,8 +629,10 @@ def run(args, work):
     print(f"Fabric Loader {fabric_versions[0]}, Fabric API {fabric_versions[1]}, GameTest {fabric_versions[2]}.", flush=True)
     client, server, api, gametest, natives, assets, asset_index, main_class = launch_inputs(args.gradle_home.resolve(), work, fabric_versions)
     maid_mods = copy_maid_mods(args.maid_mod, args.maid_config_api, work) if args.maid_mod else []
-    mode = ("maid" if args.maid_mod else "smoke" if args.bind_smoke else "actions" if args.actions else "experience" if args.experience
-            else "model-motion" if args.model_motion else "restart-policy" if restart_policy or args.default_mode else "current")
+    mode = ("release-smoke" if args.release_smoke else "lan-split" if args.lan_split else "maid" if args.maid_mod
+            else "smoke" if args.bind_smoke else "actions" if args.actions else "experience" if args.experience
+            else "handshake" if args.appearance_handshake else "model-motion" if args.model_motion
+            else "restart-policy" if restart_policy or args.default_mode else "current")
     env = sanitized_env()
     processors = 2 if args.stress_rounds else 4
     if args.stress_rounds:
@@ -464,7 +646,43 @@ def run(args, work):
     if args.coinstall:
         run_coinstall(args, work, java_options, env, server, main_class["server"], api, mod)
         return
-    fixture = build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods)
+    compile_sides = ()
+    with zipfile.ZipFile(mod) as client_jar:
+        client_metadata = json.loads(client_jar.read("fabric.mod.json"))
+        if client_metadata["id"] == "openysm_showcase_client":
+            with zipfile.ZipFile(server_mod) as server_jar:
+                server_metadata = json.loads(server_jar.read("fabric.mod.json"))
+                if server_metadata["id"] != "openysm_showcase_server" and not (
+                        args.appearance_handshake and server_metadata["id"] == "openysm_showcase"):
+                    raise RuntimeError("Split harness requires --server-mod with the server distribution")
+                client_core, = (item["file"] for item in client_metadata["jars"])
+                core = client_jar.read(client_core)
+                if server_metadata["id"] == "openysm_showcase_server":
+                    server_core, = (item["file"] for item in server_metadata["jars"])
+                    if core != server_jar.read(server_core) and not args.appearance_handshake:
+                        raise RuntimeError("This fixture requires matching embedded cores; use --appearance-handshake to test independent TCP releases")
+                embedded_core = work / "fixture-compile-core.jar"
+                embedded_core.write_bytes(core)
+                compile_sides = (embedded_core, server_mod)
+        elif args.appearance_handshake:
+            with zipfile.ZipFile(server_mod) as server_jar:
+                if json.loads(server_jar.read("fabric.mod.json"))["id"] == "openysm_showcase_server":
+                    compile_sides = (server_mod,)
+    # The compatibility fixture intentionally spans two installations; neither peer gets the other peer's mod.
+    requirements = () if args.appearance_handshake else ("openysm_showcase_core",) if compile_sides else None
+    fixture = build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods, compile_sides, requirements)
+    if args.release_smoke:
+        if not compile_sides:
+            raise RuntimeError("--release-smoke requires split client and server JARs")
+        run_release_smoke(args, work, client, server, java_options, env, main_class, api, natives, assets, asset_index,
+                          mod, server_mod, fixture)
+        return
+    if args.lan_split:
+        if not compile_sides:
+            raise RuntimeError("--lan-split requires split client and server JARs")
+        run_lan_split(args, work, client, java_options, env, main_class["client"], api, natives, assets, asset_index,
+                      mod, server_mod, fixture)
+        return
     old_fixture = old_mod = None
     if args.old_peer:
         old_mod = copy_historical_jar(args.old_peer, work)
@@ -475,10 +693,18 @@ def run(args, work):
         old_fixture = build_fixture(javac, work, client, old_mod, api, gametest, "old-peer")
     serv_dir = work / "server"
     setup_instance(serv_dir, [server_mod, api, gametest, fixture, *maid_mods])
+    if args.experience:
+        legacy = serv_dir / "config/openysm_showcase/custom"
+        legacy.mkdir(parents=True, exist_ok=True)
+        (legacy / "split-migration-sentinel.txt").write_text("server", encoding="utf8")
+        legacy_world = serv_dir / "world/openysm_showcase"
+        (legacy_world / "saved-looks").mkdir(parents=True, exist_ok=True)
+        (legacy_world / "server-scope").write_text("11111111-1111-4111-8111-111111111111", encoding="ascii")
+        (legacy_world / "saved-looks/old-record.json").write_text('{"name":"legacy-only"}', encoding="utf8")
     if args.migrate_policy:
         # The dedicated GameTest uses the default world directory. Give the world override a distinct cap.
         for directory, packed in (("config", 1_048_576), ("world/serverconfig", 786_432)):
-            config = serv_dir / directory / "openysm_showcase-server.toml"
+            config = serv_dir / directory / "openysm_showcase_server-server.toml"
             config.parent.mkdir(parents=True)
             config.write_text(f"[showcase]\nAllowUploads = false\nMaxPackedBytes = {packed}\n"
                               "MaxUnpackedBytes = 1572864\nUploadsGlobal = 3\nUploadWindow = 2\n"
@@ -487,10 +713,14 @@ def run(args, work):
     client_dirs = {role: work / role for role in roles}
     max_fps = 20 if args.stress_rounds else 30
     for role, directory in client_dirs.items():
-        if role == "ViewerA" and args.old_peer:
+        if args.old_peer and role == "ViewerA":
             setup_instance(directory, [old_mod, api, old_fixture])
         else:
             setup_instance(directory, [mod, api, fixture, *maid_mods])
+        if args.experience:
+            legacy = directory / "config/openysm_showcase/custom"
+            legacy.mkdir(parents=True, exist_ok=True)
+            (legacy / "split-migration-sentinel.txt").write_text(role, encoding="utf8")
         view_distance = 6 if args.maid_model and role == "ViewerA" else 3
         (directory / "options.txt").write_text(f"renderDistance:{view_distance}\nsimulationDistance:5\n"
                                                f"pauseOnLostFocus:false\nenableVsync:false\nmaxFps:{max_fps}\n"
@@ -506,6 +736,16 @@ def run(args, work):
     action_id = "showcase-fixture"
     # The fixture import should leave the checked-out test sources untouched.
     sys.dont_write_bytecode = True
+    legacy_hashes = {}
+    if args.experience or args.actions:
+        for path, data in (
+            (client_dirs["Publisher"] / "config/openysm_showcase-client.toml", b"[general]\nSoundVolume = 17\n"),
+            (serv_dir / "config/openysm_showcase-server.toml", b"[showcase]\nMaxUploadMB = 1.0\n"),
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            legacy_hashes[path.name] = hashlib.sha256(data).hexdigest()
+
     if not args.bind_smoke:
         from scenario import (make_model, run_scenario, run_old_peer_scenario, run_actions_scenario,
                               run_experience, run_local_model)
@@ -520,14 +760,14 @@ def run(args, work):
         if args.action_source:
             source = args.action_source.resolve(strict=True)
             action_id += source.suffix
-            for instance, source_dir in ((client_dirs["Publisher"], "custom"), (serv_dir, "server-models")):
-                model_dir = instance / "config/openysm_showcase" / source_dir
+            for instance, storage, source_dir in ((client_dirs["Publisher"], "openysm_showcase_client/models", "custom"), (serv_dir, "openysm_showcase_server", "public-models")):
+                model_dir = instance / "config" / storage / source_dir
                 model_dir.mkdir(parents=True)
                 shutil.copyfile(source, model_dir / action_id)
         elif args.maid_mod and args.maid_model:
             source = args.maid_model.resolve(strict=True)
             if not source.is_file(): raise RuntimeError("Expected a regular .ysm model file")
-            custom = client_dirs["Publisher"] / "config/openysm_showcase/custom"
+            custom = client_dirs["Publisher"] / "config/openysm_showcase_client/models/custom"
             custom.mkdir(parents=True)
             supplied = custom / "reported-maid.ysm"
             shutil.copyfile(source, supplied)
@@ -537,9 +777,10 @@ def run(args, work):
             make_maid_models(client_dirs["Publisher"], sound)
             make_model(client_dirs["Publisher"], name="maid-cutover", size=32, seed=1210)
             legacy = client_dirs["Publisher"] / "config/openysm_showcase"
-            custom = legacy / "custom"
+            legacy.mkdir(parents=True, exist_ok=True)
+            custom = client_dirs["Publisher"] / "config/openysm_showcase_client/models/custom"
             folder = custom / "maid-a"
-            assert folder.resolve(strict=True) == work / "Publisher/config/openysm_showcase/custom/maid-a"
+            assert folder.resolve(strict=True) == work / "Publisher/config/openysm_showcase_client/models/custom/maid-a"
             source = custom / "maid-a.ysm"
             subprocess.run([*java_options, "-cp", classpath([*client, mod, fixture]),
                             "org.openysm.showcase.publication.test.PackedModelFixture", str(folder), str(source)],
@@ -553,13 +794,13 @@ def run(args, work):
             make_model(client_dirs["Publisher"], with_action=True, size=1152, alternate_texture=True)
             make_model(client_dirs["Publisher"], name="replacement-fixture", size=32, seed=1208)
             make_model(client_dirs["ViewerA"], name="private-fixture", size=32, alternate_texture=True)
-            make_model(serv_dir, name="directory-fixture", size=32, alternate_texture=True, source_dir="server-models")
-            make_model(serv_dir, name="server-private-fixture", size=32)
-            make_model(serv_dir, name="server-built-fixture", size=32, source_dir="built")
-            make_model(serv_dir, name="server-auth-fixture", size=32, source_dir="auth")
+            make_model(serv_dir, name="directory-fixture", size=32, alternate_texture=True, storage="openysm_showcase_server", source_dir="public-models")
+            make_model(serv_dir, name="server-private-fixture", size=32, storage="openysm_showcase", source_dir="custom")
+            make_model(serv_dir, name="server-built-fixture", size=32, storage="openysm_showcase", source_dir="built")
+            make_model(serv_dir, name="server-auth-fixture", size=32, storage="openysm_showcase_server", source_dir="authorized-models")
         elif args.local_model:
             source = args.local_model.resolve(strict=True)
-            custom = client_dirs["Publisher"] / "config/openysm_showcase/custom"
+            custom = client_dirs["Publisher"] / "config/openysm_showcase_client/models/custom"
             custom.mkdir(parents=True)
             if source.is_dir():
                 imported_id = "showcase-fixture"
@@ -581,20 +822,21 @@ def run(args, work):
                 make_model(client_dirs[role], name="showcase-shared", size=384, seed=1205)
         else:
             for role in ("Publisher", "ViewerB"):
-                make_model(client_dirs[role], with_action=args.actions, sound=sound if role == "Publisher" else None)
+                make_model(client_dirs[role], with_action=args.actions, sound=sound if role == "Publisher" else None,
+                           storage="openysm_showcase_client")
         if restart_policy or args.default_mode:
             make_model(client_dirs["ViewerA"])
         if args.default_mode:
-            make_model(serv_dir, name="directory-fixture", size=32, source_dir="server-models")
+            make_model(serv_dir, name="directory-fixture", size=32, storage="openysm_showcase_server", source_dir="public-models")
         if args.player_cache:
             for role in ("Publisher", "ViewerB"):
                 make_model(client_dirs[role], name="showcase-shared", seed=1208)
         if args.actions:
             make_model(client_dirs["ViewerA"], name="settings-fixture", size=32, alternate_texture=True)
         if args.actions and not args.action_source:
-            make_model(serv_dir, source_dir="server-models")
+            make_model(serv_dir, storage="openysm_showcase_server", source_dir="public-models")
         if args.old_peer:
-            make_model(serv_dir, name="showcase-directory", source_dir="server-models")
+            make_model(serv_dir, name="showcase-directory", storage="openysm_showcase_server", source_dir="public-models")
             make_model(serv_dir, name="old-data-model", storage="yes_steve_model")
             make_model(client_dirs["ViewerB"], name="old-data-model", storage="yes_steve_model")
 
@@ -654,17 +896,16 @@ def run(args, work):
         port = available_port()
         initial_roles = roles[:2] if args.maid_mod else roles
         server_process = boot_server(signals, port, initial_roles=initial_roles)
+        if legacy_hashes:
+            (signals / "legacy-config-hashes.json").write_text(json.dumps(legacy_hashes, sort_keys=True), encoding="ascii")
         watch = [("Server", server_process)]
         wait_for("loopback listener", (signals / "server-ready").is_file, watch, args.timeout)
         env = {**env, "DISPLAY": start_display(stack, args.xvfb, work, env)}
 
         def boot_client(role, suffix=""):
             directory = client_dirs[role]
-            handshake_options = []
-            if args.appearance_handshake:
-                handshake_options.append("-Dshowcase.test.handshake=true")
-                if args.appearance_handshake == "late-policy" and role == "ViewerA":
-                    handshake_options.append("-Dshowcase.test.delayHello=true")
+            handshake_options = (["-Dshowcase.test.delayHello=true"]
+                                 if args.appearance_handshake == "late-policy" and role == "ViewerA" else [])
             return start(stack, [*java_for(directory, signals, port), *handshake_options, "-Xms256m", "-Xmx1536m",
                                  f"-Dorg.lwjgl.librarypath={natives}",
                                  f"-Dshowcase.test.role={role}", f"-Dshowcase.test.model={imported_id}",

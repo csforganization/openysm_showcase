@@ -1,26 +1,16 @@
 package org.openysm.showcase.network.message;
 
-import org.openysm.showcase.publication.client.ShowcaseClient;
-import net.minecraft.client.Minecraft;
-import org.openysm.showcase.capability.PlayerCapability;
-import org.openysm.showcase.event.EntityJoinCallbackEvent;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import it.unimi.dsi.fastutil.ints.Int2FloatArrayMap;
 import it.unimi.dsi.fastutil.ints.Int2FloatMap;
 import it.unimi.dsi.fastutil.ints.Int2FloatMaps;
 import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
 import it.unimi.dsi.fastutil.objects.*;
-import net.fabricmc.api.EnvType;
-import net.fabricmc.api.Environment;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.effect.MobEffect;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.player.Player;
-import org.apache.commons.lang3.StringUtils;
 import org.joml.Math;
-import org.openysm.showcase.internal.api.network.PacketContext;
 
 public class S2CSyncPlayerStatePacket {
 
@@ -303,35 +293,7 @@ public class S2CSyncPlayerStatePacket {
         return message;
     }
 
-    public static void handle(S2CSyncPlayerStatePacket message, PacketContext ctx) {
-        if (ctx.isClientSide()) {
-            EntityJoinCallbackEvent.addCallback(message.entityId, entity -> handleCapability(entity, message));
-        }
-    }
-
-    @Environment(EnvType.CLIENT)
-    public static void handleCapability(Entity entity, S2CSyncPlayerStatePacket message) {
-        if (entity instanceof Player) {
-            PlayerCapability.get(entity).ifPresent(cap -> {
-                boolean managedAppearance = entity == Minecraft.getInstance().player
-                        ? ShowcaseClient.isLocalOverride() || ShowcaseClient.isLocalVanilla()
-                        : ShowcaseClient.appearance(entity.getUUID()) != null;
-                if (!managedAppearance && (message.flags & 2048) != 0) {
-                    if (!StringUtils.isEmpty(message.modelSwitchId)) {
-                        cap.requestModelSwitch(message.modelSwitchId);
-                    } else {
-                        cap.clearModelSwitch();
-                    }
-                }
-                if ((message.flags & 4096) != 0) {
-                    if (message.isFullSync()) {
-                        cap.updateMolangVars(message.molangHashId, (Int2FloatOpenHashMap) message.molangVarData);
-                    } else {
-                        cap.enqueueMolangDelta(message.molangHashId, message.molangVarData);
-                    }
-                }
-                cap.getPositionTracker().applySyncMessage(message);
-            });
-        }
+    int molangHashId() {
+        return molangHashId;
     }
 }

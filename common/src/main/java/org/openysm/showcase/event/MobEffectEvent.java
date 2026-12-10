@@ -1,4 +1,4 @@
-package org.openysm.showcase.client.event;
+package org.openysm.showcase.event;
 
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.capability.ModelInfoCapability;

@@ -1,20 +1,10 @@
 package org.openysm.showcase.config;
 
-import com.electronwill.nightconfig.core.CommentedConfig;
-import com.electronwill.nightconfig.toml.TomlParser;
-import com.electronwill.nightconfig.toml.TomlWriter;
-import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.publication.LookProtocol;
 import com.google.common.collect.Lists;
 import net.neoforged.neoforge.common.ModConfigSpec;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.List;
-
-import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static org.openysm.showcase.publication.LookProtocol.*;
 
 public class ServerConfig {
@@ -39,7 +29,6 @@ public class ServerConfig {
 
     private static final String UPLOAD_KEY = "MaxUploadMB";
     private static final String UPLOAD_COMMENT = "Maximum uploaded model package size in MB (1 MB = 1048576 bytes, 0 disables the file size limit)";
-    private static final int LEGACY_MIN_BYTES = 64 * 1024;
     private static ModConfigSpec showcaseSpec;
     private static ModConfigSpec.EnumValue<Mode> showcaseDefaultMode;
     private static ModConfigSpec.EnumValue<Mode> showcaseDefaultMaidMode;
@@ -125,44 +114,6 @@ public class ServerConfig {
         showcasePullsPerClient.set(limits.pullsPerClient());
         showcasePullsGlobal.set(limits.pullsGlobal());
         showcasePersistActions.set(limits.persistActions());
-    }
-
-    /** Run before config loading removes obsolete fields. The source may be a default template. */
-    public static void migrateUploadSize(Path source, Path destination) {
-        if (!Files.isRegularFile(source, NOFOLLOW_LINKS)) return;
-        try {
-            CommentedConfig config;
-            try (var input = Files.newBufferedReader(source)) {
-                config = new TomlParser().parse(input);
-            }
-            if (config.contains("showcase." + UPLOAD_KEY)
-                    || !config.contains("showcase.MaxPackedBytes") && !config.contains("showcase.MaxUnpackedBytes")) return;
-            int packed = oldBytes(config, "showcase.MaxPackedBytes", DEFAULT_LIMITS.maxUploadBytes(), 32 * BYTES_PER_MB);
-            int unpacked = oldBytes(config, "showcase.MaxUnpackedBytes", 32 * BYTES_PER_MB, 64 * BYTES_PER_MB);
-            config.set("showcase." + UPLOAD_KEY, (double) Math.min(packed, unpacked) / BYTES_PER_MB);
-            config.setComment("showcase." + UPLOAD_KEY, UPLOAD_COMMENT);
-            Path directory = destination.getParent();
-            Files.createDirectories(directory);
-            Path temp = Files.createTempFile(directory, "showcase-config-", ".tmp");
-            try {
-                try (var output = Files.newBufferedWriter(temp)) {
-                    new TomlWriter().write(config, output);
-                }
-                Files.move(temp, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } finally {
-                Files.deleteIfExists(temp);
-            }
-        } catch (IOException | RuntimeException failure) {
-            OpenYsmShowcase.LOGGER.warn("[Showcase] Could not migrate the previous upload size", failure);
-        }
-    }
-
-    private static int oldBytes(CommentedConfig config, String key, int fallback, int max) {
-        Object value = config.get(key);
-        if (value instanceof Number number && number.longValue() >= LEGACY_MIN_BYTES && number.longValue() <= max) {
-            return number.intValue();
-        }
-        return fallback;
     }
 
     private static void defineOptions(ModConfigSpec.Builder builder) {

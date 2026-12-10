@@ -2,7 +2,7 @@ package org.openysm.showcase.client.event;
 
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.capability.PlayerCapability;
-import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientImpl;
 import dev.architectury.event.events.client.ClientPlayerEvent;
 import net.minecraft.client.player.LocalPlayer;
 import org.openysm.showcase.internal.api.PlatformAPI;
@@ -18,7 +18,7 @@ public final class ClientPlayerCloneEvent {
     }
 
     private static void onClientPlayerRespawn(LocalPlayer oldPlayer, LocalPlayer newPlayer) {
-        if (!OpenYsmShowcase.isAvailable() || !NetworkHandler.isClientConnected()) {
+        if (!OpenYsmShowcase.isAvailable() || !YSMChannelClientImpl.isClientConnected()) {
             return;
         }
         CapabilityLifecycle.revive(oldPlayer);

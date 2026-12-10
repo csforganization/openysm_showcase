@@ -1,4 +1,4 @@
-package org.openysm.showcase.client;
+package org.openysm.showcase.model.export;
 
 import net.minecraft.network.chat.Component;
 import org.jetbrains.annotations.Nullable;

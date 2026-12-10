@@ -1,13 +1,8 @@
 package org.openysm.showcase.network.message;
 
-import org.openysm.showcase.model.ServerModelManager;
-import org.openysm.showcase.util.YSMThreadPool;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.network.Connection;
-import org.openysm.showcase.internal.api.network.PacketContext;
 
 import java.nio.ByteBuffer;
-import java.util.UUID;
 
 public class C2SModelSyncPayload {
 
@@ -27,11 +22,7 @@ public class C2SModelSyncPayload {
         return new C2SModelSyncPayload(data);
     }
 
-    public static void handle(C2SModelSyncPayload message, PacketContext ctx) {
-        if (ctx.isServerSide() && ctx.getSender() != null) {
-            UUID playerId = ctx.getSender().getUUID();
-            Connection connection = ctx.getConnection();
-            YSMThreadPool.submitSync(() -> ServerModelManager.nativeSendModelData(playerId, connection, message.data));
-        }
+    ByteBuffer data() {
+        return data;
     }
 }

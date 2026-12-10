@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "org.openysm.showcase.fabric.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "injectors": { "defaultRequire": 1 },
+  "mixins": [
+    "LivingEntityEffectMixin",
+    "PlayerListShowcaseMixin",
+    "ServerEntityShowcaseMixin"
+  ]
+}

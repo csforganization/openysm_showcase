@@ -9,7 +9,7 @@ public final class ConfigRegistration {
     private ConfigRegistration() {
     }
 
-    public static void register(String modId, ModConfig.Type type, ModConfigSpec spec) {
-        ConfigRegistrationImpl.register(modId, type, spec);
+    public static void register(String modId, ModConfig.Type type, ModConfigSpec spec, String fileName) {
+        ConfigRegistrationImpl.register(modId, type, spec, fileName);
     }
 }

@@ -15,7 +15,7 @@ import org.openysm.showcase.geckolib3.core.molang.value.IValue;
 import org.openysm.showcase.geckolib3.core.enums.AnimationState;
 import org.openysm.showcase.molang.runtime.Int2FloatOpenHashMapStruct;
 import org.openysm.showcase.molang.runtime.Struct;
-import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientImpl;
 import org.openysm.showcase.network.message.C2SPlayAnimationPacket;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
 import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
@@ -210,8 +210,8 @@ public abstract class CustomPlayerEntity extends LivingAnimatable<Player> implem
                 && isModelSwitching() && !isDisabledState() && (this.showcaseAction || this.isLocalPlayer && isFirstPerson)) {
             boolean sendLegacyClear = !this.showcaseAction;
             clearModelSwitch();
-            if (sendLegacyClear && !ShowcaseModels.playSelectedAction("") && NetworkHandler.isClientConnected()) {
-                NetworkHandler.sendToServer(C2SPlayAnimationPacket.createDefault());
+            if (sendLegacyClear && !ShowcaseModels.playSelectedAction("") && YSMChannelClientImpl.isClientConnected()) {
+                YSMChannelClientImpl.sendToServer(C2SPlayAnimationPacket.createDefault());
             }
         }
     }

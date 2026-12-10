@@ -3,7 +3,7 @@ package org.openysm.showcase.client.event;
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.capability.PlayerCapability;
 import org.openysm.showcase.client.input.AnimationRouletteKey;
-import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientImpl;
 import org.openysm.showcase.network.message.C2SPlayAnimationPacket;
 import org.openysm.showcase.publication.client.ShowcaseModels;
 import org.openysm.showcase.util.InputUtil;
@@ -39,8 +39,8 @@ public class AnimationLockEvent {
                 if (cap.isModelSwitching() && !cap.selectedHoldComplete()) {
                     if (ShowcaseModels.playSelectedAction("")) return;
                     cap.clearModelSwitch();
-                    if (NetworkHandler.isClientConnected()) {
-                        NetworkHandler.sendToServer(C2SPlayAnimationPacket.createDefault());
+                    if (YSMChannelClientImpl.isClientConnected()) {
+                        YSMChannelClientImpl.sendToServer(C2SPlayAnimationPacket.createDefault());
                     }
                 }
             });

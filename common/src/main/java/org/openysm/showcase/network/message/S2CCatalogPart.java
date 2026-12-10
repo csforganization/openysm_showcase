@@ -1,8 +1,6 @@
 package org.openysm.showcase.network.message;
 
-import org.openysm.showcase.client.ClientModelManager;
 import net.minecraft.network.FriendlyByteBuf;
-import org.openysm.showcase.internal.api.network.PacketContext;
 
 import java.util.UUID;
 
@@ -37,11 +35,5 @@ public record S2CCatalogPart(long catalog, int request, UUID hash, int total, in
         byte[] bytes = new byte[length];
         buf.readBytes(bytes);
         return new S2CCatalogPart(catalog, request, hash, total, offset, bytes);
-    }
-
-    public static void handle(S2CCatalogPart message, PacketContext ctx) {
-        if (ctx.isClientSide()) {
-            ctx.enqueueWork(() -> ClientModelManager.receiveDirectoryPart(ctx.getConnection(), message));
-        }
     }
 }

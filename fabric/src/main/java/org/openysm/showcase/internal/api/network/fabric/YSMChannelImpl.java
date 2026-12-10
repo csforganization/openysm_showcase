@@ -2,7 +2,6 @@ package org.openysm.showcase.internal.api.network.fabric;
 
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.mixin.ConnectionAccessor;
-import org.openysm.showcase.model.ServerModelManager;
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.network.message.C2SModelSyncPayload;
 import org.openysm.showcase.network.message.C2SVersionCheckPacket;
@@ -16,16 +15,13 @@ import io.netty.channel.Channel;
 import io.netty.handler.codec.DecoderException;
 import io.netty.util.Attribute;
 import io.netty.util.AttributeKey;
-import net.fabricmc.api.EnvType;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.PlayerLookup;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.network.Connection;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
-import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
@@ -34,7 +30,6 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import org.openysm.showcase.internal.api.network.PacketContext;
 import org.openysm.showcase.internal.api.network.PacketDirection;
-import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientImpl;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -65,39 +60,33 @@ public final class YSMChannelImpl {
     private YSMChannelImpl() {
     }
 
-    public static void init(Identifier id, String version) {
+    public static void registerPayload(Identifier id) {
         payloadType = new CustomPacketPayload.Type<>(id);
         var codec = YSMPayload.codec(payloadType);
         PayloadTypeRegistry.serverboundPlay().register(payloadType, codec);
         PayloadTypeRegistry.clientboundPlay().register(payloadType, codec);
-        ServerPlayNetworking.registerGlobalReceiver(payloadType, (payload, context) -> {
-            ServerPlayer player = context.player();
-            Connection connection = NetworkHandler.getPlayerConnection(player);
-            if (connection != null) {
-                dispatch(payload, new ServerPacketContext(player.level().getServer(), player, connection));
-            }
-        });
-        if (FabricLoader.getInstance().getEnvironmentType() == EnvType.CLIENT) {
-            YSMChannelClientImpl.init(payloadType);
-        }
     }
 
-    public static <T> void register(int discriminator, Class<T> type, BiConsumer<T, FriendlyByteBuf> encoder, Function<FriendlyByteBuf, T> decoder, BiConsumer<T, PacketContext> handler, PacketDirection direction) {
+    public static CustomPacketPayload.Type<YSMPayload> payloadType() {
+        return java.util.Objects.requireNonNull(payloadType, "Register the directory payload before its receivers");
+    }
+
+    public static <T> void register(int discriminator, Class<T> type, BiConsumer<T, FriendlyByteBuf> encoder, Function<FriendlyByteBuf, T> decoder, PacketDirection direction) {
         if (discriminator < 0 || discriminator >= FRAGMENT_DISCRIMINATOR) {
             throw new IllegalArgumentException("Discriminator must be an unsigned byte below the reserved fragment id: " + discriminator);
         }
         if (CODECS_BY_ID.containsKey(discriminator) || ID_BY_CLASS.containsKey(type)) {
             throw new IllegalArgumentException("Duplicate YSM packet registration: " + discriminator + " (" + type + ")");
         }
-        CODECS_BY_ID.put(discriminator, new Codec<>(type, encoder, decoder, handler, direction));
+        CODECS_BY_ID.put(discriminator, new Codec<>(type, encoder, decoder, direction));
         ID_BY_CLASS.put(type, discriminator);
     }
 
-    public static void dispatch(YSMPayload payload, PacketContext context) {
-        dispatch(payload.data(), context, false);
+    public static void dispatch(YSMPayload payload, PacketContext context, BiConsumer<Object, PacketContext> receiver) {
+        dispatch(payload.data(), context, receiver, false);
     }
 
-    private static void dispatch(byte[] bytes, PacketContext context, boolean reassembled) {
+    private static void dispatch(byte[] bytes, PacketContext context, BiConsumer<Object, PacketContext> receiver, boolean reassembled) {
         if (bytes.length == 0) {
             return;
         }
@@ -108,7 +97,7 @@ public final class YSMChannelImpl {
                 if (!reassembled && NetworkHandler.supportsModelSyncFragments(context.getConnection())) {
                     FragmentPacket fragment = FragmentPacket.decode(buf);
                     if (!buf.isReadable()) {
-                        handleFragment(fragment, context);
+                        handleFragment(fragment, context, receiver);
                     }
                 }
                 return;
@@ -127,7 +116,7 @@ public final class YSMChannelImpl {
             if (reassembled ? !modelSync : modelSync && bytes.length > FRAGMENT_DATA_SIZE) {
                 return;
             }
-            codec.dispatch(buf, context);
+            receiver.accept(codec.decoder().apply(buf), context);
         } catch (IndexOutOfBoundsException | IllegalArgumentException | DecoderException e) {
             OpenYsmShowcase.LOGGER.debug("Ignoring malformed YSM packet", e);
         } finally {
@@ -135,20 +124,9 @@ public final class YSMChannelImpl {
         }
     }
 
-    public static Connection getClientConnection() {
-        return FabricLoader.getInstance().getEnvironmentType() == EnvType.CLIENT ? YSMChannelClientImpl.getConnection() : null;
-    }
-
-    public static void sendToServer(Connection connection, Object packet) {
-        if (payloadType == null || FabricLoader.getInstance().getEnvironmentType() != EnvType.CLIENT
-                || (!(packet instanceof C2SVersionCheckPacket) && !NetworkHandler.isConnectionValid(connection))
-                || !YSMChannelClientImpl.canSend(connection, payloadType)) {
-            return;
-        }
+    public static List<YSMPayload> encodeServerbound(Object packet) {
         YSMPayload payload = encode(packet, PacketDirection.PLAY_TO_SERVER);
-        for (YSMPayload part : packet instanceof C2SModelSyncPayload ? fragment(payload) : List.of(payload)) {
-            connection.send(new ServerboundCustomPayloadPacket(part));
-        }
+        return packet instanceof C2SModelSyncPayload ? fragment(payload) : List.of(payload);
     }
 
     public static boolean canSendToClientPlayer(ServerPlayer player) {
@@ -169,11 +147,8 @@ public final class YSMChannelImpl {
         }
     }
 
-    public static void sendToAll(Object packet) {
-        MinecraftServer server = ServerModelManager.getCurrentServer();
-        if (server != null) {
-            sendToRecipients(packet, PlayerLookup.all(server), null);
-        }
+    public static void sendToAll(MinecraftServer server, Object packet) {
+        sendToRecipients(packet, PlayerLookup.all(server), null);
     }
 
     public static void sendToTrackingEntity(Object packet, Entity entity) {
@@ -213,13 +188,6 @@ public final class YSMChannelImpl {
             packets.add(new ClientboundCustomPayloadPacket(part));
         }
         return packets;
-    }
-
-    public static Packet<?> toServerboundPacket(Object packet) {
-        if (FabricLoader.getInstance().getEnvironmentType() != EnvType.CLIENT) {
-            throw new IllegalStateException("toServerboundPacket can only be invoked from the client environment");
-        }
-        return new ServerboundCustomPayloadPacket(encode(packet, PacketDirection.PLAY_TO_SERVER));
     }
 
     private static List<YSMPayload> encodeClientbound(Object packet) {
@@ -278,7 +246,7 @@ public final class YSMChannelImpl {
         return parts;
     }
 
-    private static void handleFragment(FragmentPacket packet, PacketContext context) {
+    private static void handleFragment(FragmentPacket packet, PacketContext context, BiConsumer<Object, PacketContext> receiver) {
         if (packet.fragmentCount() <= 0 || packet.fragmentCount() > MAX_FRAGMENT_COUNT
                 || packet.fragmentIndex() < 0 || packet.fragmentIndex() >= packet.fragmentCount()) {
             return;
@@ -320,7 +288,7 @@ public final class YSMChannelImpl {
             }
         }
         if (complete != null) {
-            dispatch(complete, context, true);
+            dispatch(complete, context, receiver, true);
         }
     }
 

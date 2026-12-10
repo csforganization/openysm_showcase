@@ -5,7 +5,7 @@ import org.openysm.showcase.capability.PlayerCapability;
 import org.openysm.showcase.client.ClientModelCatalog;
 import org.openysm.showcase.client.ClientOnlyMode;
 import org.openysm.showcase.client.ClientOnlySelection;
-import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientImpl;
 import org.openysm.showcase.network.message.C2SRequestSwitchModelPacket;
 import org.openysm.showcase.publication.client.ShowcaseClient;
 import org.openysm.showcase.client.entity.PlayerPreviewEntity;
@@ -366,8 +366,8 @@ public class ModernPlayerTextureScreen extends OptionScreen {
         PlayerCapability.get(player).ifPresent(cap -> {
             if (ShowcaseClient.texture(modelId, name)) return;
             cap.setCurrentTexture(name);
-            if (NetworkHandler.isClientConnected() && !ClientOnlyMode.isForced() && !ClientModelCatalog.isLocalKey(modelId)) {
-                NetworkHandler.sendToServer(new C2SRequestSwitchModelPacket(modelId, name));
+            if (YSMChannelClientImpl.isClientConnected() && !ClientOnlyMode.isForced() && !ClientModelCatalog.isLocalKey(modelId)) {
+                YSMChannelClientImpl.sendToServer(new C2SRequestSwitchModelPacket(modelId, name));
                 return;
             }
             cap.initModelWithTexture(modelId, name);

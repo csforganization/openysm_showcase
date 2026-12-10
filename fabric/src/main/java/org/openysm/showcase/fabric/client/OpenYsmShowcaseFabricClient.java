@@ -18,6 +18,15 @@ public final class OpenYsmShowcaseFabricClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         NativeLibLoader.init();
+        org.openysm.showcase.model.IntegratedHostPolicy.install(new org.openysm.showcase.model.IntegratedHostPolicy.Provider() {
+            @Override public boolean clientOnly() { return org.openysm.showcase.client.ClientOnlyMode.isActive(); }
+            @Override public boolean isLocalHost(java.util.UUID player) {
+                if (player == null) return false;
+                var minecraft = Minecraft.getInstance();
+                if (minecraft.getUser() != null && player.equals(minecraft.getUser().getProfileId())) return true;
+                return minecraft.player != null && player.equals(minecraft.player.getUUID());
+            }
+        });
         ShowcaseClient.register();
         MaidPanel.register();
         HudOverlay debugOverlay = AnimationDebugOverlay.createOverlay();

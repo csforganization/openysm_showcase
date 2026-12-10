@@ -21,7 +21,7 @@ import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.geckolib3.core.processor.IBone;
 import org.openysm.showcase.molang.runtime.Int2FloatOpenHashMapStruct;
 import org.openysm.showcase.molang.runtime.Struct;
-import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientImpl;
 import org.openysm.showcase.network.message.C2SCompleteFeedbackPacket;
 import org.openysm.showcase.network.message.FeedbackData;
 import org.openysm.showcase.capability.fabric.PlayerCapabilityImpl;
@@ -237,7 +237,7 @@ public final class PlayerCapability extends CustomPlayerEntity {
                         }
                         i++;
                     }
-                    NetworkHandler.sendToServer(new C2SCompleteFeedbackPacket(new FeedbackData(this.currentModelHashId, new Object2FloatArrayMap(strArr, fArr), null, this.entity.getId())));
+                    YSMChannelClientImpl.sendToServer(new C2SCompleteFeedbackPacket(new FeedbackData(this.currentModelHashId, new Object2FloatArrayMap(strArr, fArr), null, this.entity.getId())));
                 }
             }
         }

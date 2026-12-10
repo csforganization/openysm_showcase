@@ -1,18 +1,8 @@
 package org.openysm.showcase.network.message;
 
-import org.openysm.showcase.model.ServerModelManager;
-import org.openysm.showcase.capability.ModelInfoCapability;
-import org.openysm.showcase.resource.models.ModelProperties;
-import org.openysm.showcase.internal.compat.touhoulittlemaid.TouhouMaidCompat;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
-import org.openysm.showcase.util.data.OrderedStringMap;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.entity.Entity;
-import org.apache.commons.lang3.StringUtils;
-import org.openysm.showcase.internal.api.network.PacketContext;
 
-import java.util.Map;
 
 public class C2SPlayAnimationPacket {
 
@@ -50,46 +40,15 @@ public class C2SPlayAnimationPacket {
         return new C2SPlayAnimationPacket(buf.readVarInt(), buf.readUtf(), buf.readVarInt());
     }
 
-    public static void handle(C2SPlayAnimationPacket message, PacketContext ctx) {
-        if (ctx.isServerSide()) {
-            ctx.enqueueWork(() -> {
-                ServerPlayer sender = ctx.getSender();
-                if (sender == null) {
-                    return;
-                }
-                handleCapability(message, sender);
-            });
-        }
+    int animationIndex() {
+        return animationIndex;
     }
 
-    private static void handleCapability(C2SPlayAnimationPacket message, ServerPlayer sender) {
-        if (message.entityId != -1) {
-            Entity entity = sender.level().getEntity(message.entityId);
-            if (TouhouMaidCompat.isMaidEntity(entity)) {
-                TouhouMaidCompat.registerAnimationRoulette(entity, message.category, message.animationIndex);
-                return;
-            }
-            return;
-        }
+    String category() {
+        return category;
+    }
 
-        ModelInfoCapability.get(sender).ifPresent(modelInfoCap -> {
-            if (message.animationIndex == -1) {
-                modelInfoCap.stopAnimation(sender);
-            } else {
-                ServerModelManager.getModelDefinition(modelInfoCap.getModelId()).ifPresent(serverModelCap -> {
-                    OrderedStringMap<String, String> extraAnimations;
-                    ModelProperties modelProperties = serverModelCap.getLoadedModelData().getModelProperties();
-                    Map<String, OrderedStringMap<String, String>> extraAnimationClassify = modelProperties.getExtraAnimationClassify();
-                    if (StringUtils.isNotBlank(message.category) && extraAnimationClassify.containsKey(message.category)) {
-                        extraAnimations = extraAnimationClassify.get(message.category);
-                    } else {
-                        extraAnimations = modelProperties.getExtraAnimation();
-                    }
-                    if (extraAnimations.size() > message.animationIndex) {
-                        modelInfoCap.playAnimation(sender, extraAnimations.getKeyAt(message.animationIndex));
-                    }
-                });
-            }
-        });
+    int entityId() {
+        return entityId;
     }
 }

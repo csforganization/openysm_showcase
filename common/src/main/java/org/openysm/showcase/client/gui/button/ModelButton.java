@@ -20,7 +20,7 @@ import org.openysm.showcase.client.upload.UploadManager;
 import org.openysm.showcase.config.GeneralConfig;
 import org.openysm.showcase.geckolib3.core.builder.Animation;
 import org.openysm.showcase.model.BundledModels;
-import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientImpl;
 import org.openysm.showcase.network.message.C2SRequestSwitchModelPacket;
 import org.openysm.showcase.resource.models.Metadata;
 import org.openysm.showcase.util.FileTypeUtil;
@@ -177,12 +177,12 @@ public class ModelButton extends Button {
             String texture = this.modelIdHolder.getCurrentTextureName();
             if (ShowcaseClient.select(selectedId, texture)) return;
             PlayerCapability.get(localPlayer).ifPresent(cap -> {
-                if (NetworkHandler.isClientConnected() && !ClientOnlyMode.isForced() && !ClientModelCatalog.isLocalKey(selectedId)) {
+                if (YSMChannelClientImpl.isClientConnected() && !ClientOnlyMode.isForced() && !ClientModelCatalog.isLocalKey(selectedId)) {
                     if (cap.hasMolangVars(this.renderContext.getModelData().getHashId())) {
                         cap.initModelWithTexture(selectedId, texture);
-                        NetworkHandler.sendToServer(new C2SRequestSwitchModelPacket(cap.getModelId(), cap.getCurrentTextureName()));
+                        YSMChannelClientImpl.sendToServer(new C2SRequestSwitchModelPacket(cap.getModelId(), cap.getCurrentTextureName()));
                     } else {
-                        NetworkHandler.sendToServer(new C2SRequestSwitchModelPacket(selectedId, texture));
+                        YSMChannelClientImpl.sendToServer(new C2SRequestSwitchModelPacket(selectedId, texture));
                     }
                     return;
                 }

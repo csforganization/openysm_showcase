@@ -2,17 +2,18 @@ package org.openysm.showcase.internal.gui.molang;
 
 import org.openysm.showcase.publication.client.ShowcaseModels;
 import org.openysm.showcase.OpenYsmShowcase;
-import org.openysm.showcase.config.ServerConfig;
-import org.openysm.showcase.client.gui.custom.AbstractConfig;
-import org.openysm.showcase.client.gui.custom.configs.RadioConfig;
+import org.openysm.showcase.model.IntegratedHostPolicy;
 import org.openysm.showcase.geckolib3.core.AnimatableEntity;
 import org.openysm.showcase.geckolib3.resource.GeckoLibCache;
 import org.openysm.showcase.molang.parser.ParseException;
-import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientImpl;
 import org.openysm.showcase.network.message.C2SRequestExecuteMolangPacket;
+import org.openysm.showcase.resource.models.forms.AbstractConfig;
+import org.openysm.showcase.resource.models.forms.RadioConfig;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.math.NumberUtils;
 import org.openysm.showcase.internal.gui.Option;
+import net.minecraft.client.Minecraft;
 
 import java.util.function.Consumer;
 
@@ -72,8 +73,12 @@ public final class MolangOption {
             var value = ShowcaseModels.parseConfiguration(animatable, expr);
             if (ShowcaseModels.applyConfiguration(animatable, value, groupId, formIndex, form, input)) return;
             animatable.executeExpression(value, true, false, null);
-            if (!GeckoLibCache.isRoamingVariableAssignment(expr) && NetworkHandler.isClientConnected() && !ServerConfig.LOW_BANDWIDTH_USAGE.get()) {
-                NetworkHandler.sendToServer(new C2SRequestExecuteMolangPacket(expr, animatable.getEntity().getId()));
+            // The V1 receiver accepts this relay only from the integrated host's memory connection.
+            var listener = Minecraft.getInstance().getConnection();
+            if (listener != null && listener.getConnection().isMemoryConnection()
+                    && !GeckoLibCache.isRoamingVariableAssignment(expr) && YSMChannelClientImpl.isClientConnected()
+                    && IntegratedHostPolicy.legacyFormRelayAllowed()) {
+                YSMChannelClientImpl.sendToServer(new C2SRequestExecuteMolangPacket(expr, animatable.getEntity().getId()));
             }
         } catch (ParseException e) {
             OpenYsmShowcase.LOGGER.error(e);
