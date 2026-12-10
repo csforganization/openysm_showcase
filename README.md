@@ -60,4 +60,10 @@ bash scripts/build-native.sh all
 
 `assembleShowcaseDistributions` 需要 Python 3.11+（Windows 可用 `-PshowcasePython=python`）。发布输出在 `build/showcase-distributions/`：客户端、服务端版本用 `-PshowcaseClientVersion=` 和 `-PshowcaseServerVersion=` 分别设置。核心内容改变时必须使用新的 `-PshowcaseCoreVersion=`，审核[核心内容锁](<gradle/showcase-core-lock.json>)并重新验收共装；仅更改外包不需要更新核心。`build/libs/` 的 Loom 单体仅用于开发回归，不安装或发布。`build` 包含 Fabric GameTest、独立模组身份、运行包、加密缓存和 MoLang 测试。`nativeSmokeTest` 在本机调用 JNI 并与 Java 顶点输出比较。`showcasePressureTest` 覆盖格式、缓存、专服传输和两种渲染的极限用例。构建前执行 `clean` 会清除生成的原生库，需要重新运行原生构建。
 
+## 工作区约定
+
+- `build/` 是可重建的构建区；`build/showcase-distributions/` 中的是待验 JAR。已签发的版本归档到 `dist/releases/<版本>/`，避免被 Gradle `clean` 一起清除；不要在归档中覆盖同版本的制品。旧版本的原始发行物、校验记录与验收证据保留原位。
+- `run/` 存放本地和线上实例。测试结束后可清理确认无用的临时实例；需要保留的测试世界与日志归入 `run/archived-tests/`，正式服备份放 `run/lan-save-backups/`。不要按「测试服」或「旧版本」名称直接删除世界、模型或配置。
+- 离线 Gradle 依赖和测试证据存放在 `.upstream-probe/`。整理时区分依赖缓存、验收证据和可重建的编译缓存，不整体清空。
+
 [上游版本和许可证](<THIRD_PARTY_NOTICES.md>) · [1.2.0-dev.2 压测与审查](<docs/verification/stress-audit/README.md>) · [1.2.0-dev.1 性能数据](<docs/verification/deep-optimization/README.md>) · [1.1.0 验证](<docs/verification/optimization/README.md>) · [1.0.0 验证](<docs/verification/standalone/README.md>) · [联机测试复现](<scripts/showcase-multiplayer/README.md>)
