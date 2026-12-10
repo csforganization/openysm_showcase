@@ -95,9 +95,48 @@ tasks.named('processIncludeJars') {
     }
 }
 
+// Loom owns the Minecraft/Fabric dependency classpath and the aggregate development harness.
+// Child Java projects compile their own physical sources; none receives root output or the other side.
+def moduleCompileLibraries = tasks.register('stageModuleCompileLibraries', Sync) {
+    from(configurations.compileClasspath)
+    into(layout.buildDirectory.dir('module-compile-libraries'))
+}
+
+def moduleLibraryFiles = files(moduleCompileLibraries.map { fileTree(it.destinationDir) { include '*.jar' } })
+        .builtBy(moduleCompileLibraries)
+
+subprojects {
+    group = rootProject.group
+    pluginManager.withPlugin('java-library') {
+        java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+        tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+        dependencies { compileOnly moduleLibraryFiles }
+    }
+}
+
+evaluationDependsOn(':shared')
+evaluationDependsOn(':client')
+evaluationDependsOn(':server')
+
+def sideMain = [shared: project(':shared'), client: project(':client'), server: project(':server')]
+        .collectEntries { side, owner -> [side, owner.sourceSets.main] }
 sourceSets.main {
-    java.setSrcDirs(['common/src/main/java', 'fabric/src/main/java'])
-    resources.setSrcDirs(['common/src/main/resources', 'common/src/generated/resources', 'fabric/src/main/resources'])
+    def moduleOutput = files(sideMain.values().collect { it.output })
+    compileClasspath += moduleOutput
+    runtimeClasspath += moduleOutput
+}
+
+loom {
+    mods {
+        openysm_showcase {
+            sourceSet sourceSets.main
+            sideMain.values().each { sourceSet it }
+        }
+    }
+}
+
+tasks.named('jar', Jar) {
+    sideMain.values().each { from(it.output) }
 }
 
 java {
@@ -110,9 +149,9 @@ tasks.withType(JavaCompile).configureEach {
 
 // The renderer assets stay client-only. The server validates selections against metadata
 // derived from those same assets, without copying them or maintaining a second texture list.
-def builtinDefaultSource = layout.projectDirectory.dir('common/src/main/resources/assets/openysm_showcase/builtin/default')
-def builtinDefaultMetadata = layout.buildDirectory.file('generated/builtin-default/builtin-default.json')
-def generateBuiltinDefaultMetadata = tasks.register('generateBuiltinDefaultMetadata') {
+def builtinDefaultSource = layout.projectDirectory.dir('client/src/main/resources/assets/openysm_showcase/builtin/default')
+def builtinDefaultMetadata = project(':server').layout.buildDirectory.file('generated/builtin-default/builtin-default.json')
+def generateBuiltinDefaultMetadata = project(':server').tasks.register('generateBuiltinDefaultMetadata') {
     inputs.dir(builtinDefaultSource).withPathSensitivity(PathSensitivity.RELATIVE)
     outputs.file(builtinDefaultMetadata)
     doLast {
@@ -144,18 +183,27 @@ def generateBuiltinDefaultMetadata = tasks.register('generateBuiltinDefaultMetad
 }
 
 processResources {
-    dependsOn generateBuiltinDefaultMetadata
-    from(builtinDefaultMetadata) { into('META-INF/openysm-showcase') }
     inputs.property 'version', version
     filesMatching('fabric.mod.json') { expand(version: version) }
-    from(['LICENSE.txt', 'THIRD_PARTY_NOTICES.md']) { into('META-INF/licenses') }
-    from('native/LICENSE') { into('META-INF/licenses'); rename { 'openysm.cpp-MIT.txt' } }
-    from('native/LICENSE.sse2neon') { into('META-INF/licenses') }
-    from('licenses') { into('META-INF/licenses') }
-    from(layout.buildDirectory.dir('native-resources/natives/openysm_showcase')) { into('natives/openysm_showcase') }
-    from(layout.buildDirectory.dir('native-resources/licenses')) { into('META-INF/licenses') }
+}
+
+project(':server').tasks.named('processResources') {
+    dependsOn generateBuiltinDefaultMetadata
+    from(builtinDefaultMetadata) { into('META-INF/openysm-showcase') }
+}
+
+project(':shared').tasks.named('processResources') {
+    from(rootProject.files('LICENSE.txt', 'THIRD_PARTY_NOTICES.md')) { into('META-INF/licenses') }
+    from(rootProject.file('native/LICENSE')) { into('META-INF/licenses'); rename { 'openysm.cpp-MIT.txt' } }
+    from(rootProject.file('native/LICENSE.sse2neon')) { into('META-INF/licenses') }
+    from(rootProject.file('licenses')) { into('META-INF/licenses') }
+}
+
+project(':client').tasks.named('processResources') {
+    from(rootProject.layout.buildDirectory.dir('native-resources/natives/openysm_showcase')) { into('natives/openysm_showcase') }
+    from(rootProject.layout.buildDirectory.dir('native-resources/licenses')) { into('META-INF/licenses') }
     def androidAbis = ['arm64-v8a': 'android-arm64', 'x86_64': 'android-x64']
-    from({ zipTree(configurations.androidZstd.singleFile) }) {
+    from({ rootProject.zipTree(rootProject.configurations.androidZstd.singleFile) }) {
         include androidAbis.keySet().collect { "jni/${it}/libzstd-jni-${zstdVersion}.so" }
         eachFile { entry ->
             entry.path = "natives/openysm_showcase/${androidAbis[entry.relativePath.segments[1]]}/${entry.name}"
@@ -171,6 +219,12 @@ fabricApi {
         enableGameTests = true
         enableClientGameTests = false
     }
+}
+
+sourceSets.named('gametest') {
+    def moduleOutput = files(sideMain.values().collect { it.output })
+    compileClasspath += moduleOutput
+    runtimeClasspath += moduleOutput
 }
 
 sourceSets {
@@ -298,42 +352,50 @@ tasks.register('verifyStandaloneJar') {
 
 // The root Loom JAR is an internal regression fixture, not a distribution.
 def sideVersions = [
-    core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.7'),
-    client: providers.gradleProperty('showcaseClientVersion').orElse('1.2.0-dev.41+mc26.2'),
-    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.0-dev.42+mc26.2')
+    core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.8'),
+    client: providers.gradleProperty('showcaseClientVersion').orElse('1.2.0-dev.42+mc26.2'),
+    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.0-dev.43+mc26.2')
 ]
-tasks.register('assembleShowcaseDistributions', Exec) {
-    group = 'build'
-    description = 'Build one universal client and three x64 platform server Fabric JARs with one embedded runtime.'
-    dependsOn tasks.named('jar'), tasks.named('verifyNativeJar')
-    def source = tasks.named('jar', Jar).flatMap { it.archiveFile }
-    def packer = layout.projectDirectory.file('scripts/package-showcase-sides.py')
-    def coreLock = layout.projectDirectory.file('gradle/showcase-core-lock.json')
-    def allowNewCore = providers.gradleProperty('showcaseAllowNewCore').map { it.toBoolean() }.orElse(false)
-    def output = layout.buildDirectory.dir('showcase-distributions')
-    def launcher = javaToolchains.launcherFor(java.toolchain)
-    inputs.file(source)
-    inputs.file(packer)
-    inputs.file(coreLock)
-    inputs.property('allowNewCore', allowNewCore)
-    sideVersions.each { side, sideVersion -> inputs.property("${side}Version", sideVersion) }
-    inputs.property('showcaseServerTargets', showcaseServerTargets)
-    outputs.file(output.zip(sideVersions.client) { directory, v ->
-        directory.file("openysm-showcase-client-fabric-${v}.jar")
-    })
-    outputs.files(showcaseServerTargets.collect { target ->
-        output.zip(sideVersions.server) { directory, v -> directory.file("openysm-showcase-server-fabric-${v}-${target}.jar") }
-    })
-    doFirst {
-        def javaHome = launcher.get().metadata.installationPath
-        def jdepsName = System.getProperty('os.name').startsWith('Windows') ? 'jdeps.exe' : 'jdeps'
-        commandLine(providers.gradleProperty('showcasePython').getOrElse('python3'), '-B', packer.asFile,
-                '--input', source.get().asFile, '--output', output.get().asFile,
-                '--jdeps', javaHome.file("bin/${jdepsName}").asFile, '--core-lock', coreLock.asFile,
-                '--core-version', sideVersions.core.get(), '--client-version', sideVersions.client.get(),
-                '--server-version', sideVersions.server.get())
-        if (allowNewCore.get()) args '--allow-new-core'
+def distributionTasks = ['client', 'server'].collect { side ->
+    tasks.register("assembleShowcase${side.capitalize()}", Exec) {
+        group = 'build'
+        description = "Build installable Showcase ${side} JARs without compiling the opposite side."
+        def coreModule = project(':shared').tasks.named('jar', Jar).flatMap { it.archiveFile }
+        def sideModule = project(":${side}").tasks.named('jar', Jar).flatMap { it.archiveFile }
+        def dependencyJars = tasks.named('processIncludeJars').flatMap { it.outputDirectory }
+        def descriptor = layout.projectDirectory.file('src/main/resources/fabric.mod.json')
+        def packer = layout.projectDirectory.file('scripts/package-showcase-sides.py')
+        def coreLock = layout.projectDirectory.file('gradle/showcase-core-lock.json')
+        def allowNewCore = providers.gradleProperty('showcaseAllowNewCore').map { it.toBoolean() }.orElse(false)
+        def output = layout.buildDirectory.dir('showcase-distributions')
+        def launcher = javaToolchains.launcherFor(java.toolchain)
+        inputs.files(coreModule, sideModule, packer, coreLock, descriptor)
+        inputs.dir(dependencyJars)
+        inputs.property('allowNewCore', allowNewCore)
+        sideVersions.each { name, value -> inputs.property("${name}Version", value) }
+        def suffixes = side == 'server' ? showcaseServerTargets.collect { "-${it}" } : ['']
+        suffixes.each { suffix ->
+            outputs.file(output.zip(sideVersions[side]) { directory, v ->
+                directory.file("openysm-showcase-${side}-fabric-${v}${suffix}.jar")
+            })
+        }
+        doFirst {
+            def javaHome = launcher.get().metadata.installationPath
+            def jdepsName = System.getProperty('os.name').startsWith('Windows') ? 'jdeps.exe' : 'jdeps'
+            commandLine(providers.gradleProperty('showcasePython').getOrElse('python3'), '-B', packer.asFile,
+                    '--core-module', coreModule.get().asFile, "--${side}-module", sideModule.get().asFile,
+                    '--dependencies', dependencyJars.get().asFile, '--descriptor', descriptor.asFile,
+                    '--output', output.get().asFile, '--jdeps', javaHome.file("bin/${jdepsName}").asFile,
+                    '--core-lock', coreLock.asFile, '--core-version', sideVersions.core.get(),
+                    '--client-version', sideVersions.client.get(), '--server-version', sideVersions.server.get())
+            if (allowNewCore.get()) args '--allow-new-core'
+        }
     }
+}
+tasks.register('assembleShowcaseDistributions') {
+    group = 'build'
+    description = 'Assemble the universal client and all three x64 platform server JARs.'
+    dependsOn distributionTasks
 }
 
 def requiredNativeLibraries = [

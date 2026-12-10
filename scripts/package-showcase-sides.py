@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Partition Loom output into a universal client and platform-specific servers with one shared runtime."""
+"""Assemble independent Gradle modules into a universal client and x64 platform servers."""
 
 import argparse
-from collections import defaultdict, deque
+from collections import defaultdict
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -87,55 +87,6 @@ def references(jdeps, source):
             if target.startswith((PREFIX, "net.minecraft.client.", "com.mojang.blaze3d.", "org.lwjgl.")):
                 graph[match[1].removeprefix(PREFIX)].add(target.removeprefix(PREFIX))
     return graph
-
-
-def closure(classes, graph, roots, side):
-    selected = set()
-    parents = {root: None for root in roots}
-    pending = deque(sorted(parents))
-    while pending:
-        name = pending.popleft()
-        if name not in classes:
-            chain = [name]
-            while parents[chain[-1]] is not None:
-                chain.append(parents[chain[-1]])
-            raise ValueError(f"{side} reaches unavailable class: {' -> '.join(reversed(chain))}")
-        selected.add(name)
-        relatives = classes[name.split("$", 1)[0]]
-        for target in sorted(graph[name] | relatives):
-            if target not in parents and (side == "server" or not target.startswith(
-                    ("net.minecraft.client.", "com.mojang.blaze3d.", "org.lwjgl."))):
-                parents[target] = name
-                pending.append(target)
-    return selected
-
-
-def class_partition(source, archive, jdeps):
-    classes = defaultdict(set)
-    for item in archive.namelist():
-        if item.startswith(PREFIX.replace(".", "/")) and item.endswith(".class"):
-            name = class_name(item)
-            outer = name.split("$", 1)[0]
-            if outer not in DEVELOPMENT:
-                classes[outer].add(name)
-                classes[name].add(name)
-    graph = references(jdeps, source)
-    common = set(CORE_CLASSES) | set(mixin_classes(archive, "core"))
-    server_only = set(SERVER_CLASSES) | set(mixin_classes(archive, "server"))
-    server_only |= {name for name in classes if name.startswith("publication.server.")}
-    server = closure(classes, graph, common | server_only, "server")
-    client_required = set(CLIENT_CLASSES) | set(mixin_classes(archive, "client"))
-    client = closure(classes, graph, common | client_required | (set(classes) - server), "client")
-    overlap = client & server_only
-    if overlap:
-        raise ValueError(f"Client distribution reaches server-only roots: {', '.join(sorted(overlap))}")
-    server_client_classes = (server & client_required) | {
-        name for name in server if name.startswith(CLIENT_PREFIXES) or name.split("$", 1)[0] in CLIENT_ONLY_CLASSES
-    }
-    if server_client_classes:
-        raise ValueError(f"Server distribution reaches client-only classes: {', '.join(sorted(server_client_classes))}")
-    core = client & server
-    return {"core": core, "client": client - core, "server": server - core}
 
 
 def write_zip(stream, entries):
@@ -245,93 +196,91 @@ def core_content_digest(members):
     return digest.digest()
 
 
-def partition(source, destination, jdeps, versions, core_lock=None, allow_new_core=False):
+def module_sources(jdeps, side, archive, source, shared=()):
+    files = {}
+    for entry in archive.infolist():
+        if entry.is_dir() or entry.filename == 'META-INF/MANIFEST.MF':
+            continue
+        if entry.filename in files:
+            raise ValueError(f'Duplicate {side} archive member: {entry.filename}')
+        files[entry.filename] = archive.read(entry)
+    classes = {class_name(name) for name in files if name.endswith('.class')}
+    required = set({'core': CORE_CLASSES, 'client': CLIENT_CLASSES, 'server': SERVER_CLASSES}[side])
+    required.update(mixin_classes(archive, side))
+    if missing := required - classes:
+        raise ValueError(f'Missing {side} classes: {sorted(missing)}')
+    if duplicate := classes.intersection(shared):
+        raise ValueError(f'Duplicate shared classes in {side}: {sorted(duplicate)}')
+    if any(name.split('$', 1)[0] in DEVELOPMENT for name in classes):
+        raise ValueError(f'Development bootstrap leaked into {side}')
+    for owner, targets in references(jdeps, source).items():
+        for target in targets:
+            if side != 'client' and target.startswith(('net.minecraft.client.', 'com.mojang.blaze3d.', 'org.lwjgl.')):
+                raise ValueError(f'{side} links a client API: {owner} -> {target}')
+            if target not in classes and target not in shared and not target.startswith(
+                    ('net.minecraft.client.', 'com.mojang.blaze3d.', 'org.lwjgl.')):
+                raise ValueError(f'{side} references another module: {owner} -> {target}')
+    return files, classes
+
+
+def assemble(module_paths, descriptor, dependencies, destination, jdeps, versions, core_lock, allow_new_core):
     destination.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(source) as archive:
-        base = metadata(archive, "fabric.mod.json")
-        assert base["id"] == ID
-        by_class = class_partition(source, archive, jdeps)
-        owner = {name: side for side, names in by_class.items() for name in names}
-        partitions = {side: {} for side in SIDES}
-        all_mixins = {name: side for side, entries in MIXINS.items() for name in entries}
-        assert len(all_mixins) == sum(map(len, MIXINS.values()))
-        declared_jars = {entry["file"] for entry in base["jars"]}
-        if ZSTD_JAR not in declared_jars:
-            raise ValueError(f"Missing bundled Zstandard declaration: {ZSTD_JAR}")
-        all_natives = ZSTD_ANDROID | RENDERER_NATIVES
-        seen = set()
-        for entry in archive.infolist():
-            path = entry.filename
-            if entry.is_dir():
-                continue
-            if path in seen:
-                raise ValueError(f"Duplicate Loom archive member: {path}")
-            seen.add(path)
-            if path in ("fabric.mod.json", "META-INF/MANIFEST.MF"):
-                continue
-            if path == ZSTD_JAR:
-                partitions["core"][path], codec_natives = split_zstd(archive.read(entry))
-                continue
-            if path in all_natives or path == NDK_NOTICE:
-                if entry.file_size == 0:
-                    raise ValueError(f"Missing client native contents: {path}")
-                side = "client"
-            elif path.startswith("natives/") or NATIVE_LIBRARY.search(path):
-                raise ValueError(f"Unrecognized native resource: {path}")
-            elif path.endswith(".class"):
-                side = owner.get(class_name(path))
-                if side is None:
-                    assert class_name(path).split("$", 1)[0] in DEVELOPMENT, path
-                    continue
-            elif path in all_mixins:
-                side = all_mixins[path]
-            elif path == "META-INF/openysm-showcase/builtin-default.json":
-                side = "server"
-            elif path.startswith(f"assets/{ID}/builtin/default/"):
-                side = "client"
-            elif path.startswith(("META-INF/licenses/", "data/", f"assets/{ID}/builtin/")) or path in declared_jars:
-                side = "core"
-            elif path.startswith("assets/"):
-                side = "client"
-            elif path == base["icon"]:
-                for side in SIDES:
-                    partitions[side][path] = archive.read(entry)
-                continue
-            else:
-                raise ValueError(f"Resource has no distribution owner: {path}")
-            partitions[side][path] = archive.read(entry)
-    missing = ({ZSTD_JAR, NDK_NOTICE} | all_natives) - seen
-    if missing:
-        raise ValueError(f"Missing Loom native resources: {', '.join(sorted(missing))}")
+    base = json.loads(descriptor.read_text(encoding='utf-8'))
+    partitions, classes = {}, {}
+    for side, path in module_paths.items():
+        with zipfile.ZipFile(path) as archive:
+            partitions[side], classes[side] = module_sources(jdeps, side, archive, path, classes.get('core', ()))
+    if 'client' in classes and 'server' in classes and classes['client'] & classes['server']:
+        raise ValueError('Client and server modules contain duplicate classes')
+    codec_path = dependencies / Path(ZSTD_JAR).name
+    partitions['core'][ZSTD_JAR], codec_natives = split_zstd(codec_path.read_bytes())
+    declared_jars = {ZSTD_JAR}
+    for dependency in sorted(dependencies.glob('*.jar')):
+        if dependency != codec_path:
+            name = 'META-INF/jars/' + dependency.name
+            partitions['core'][name] = dependency.read_bytes()
+            declared_jars.add(name)
+    icon = partitions['core'][base['icon']]
+    if 'client' in partitions:
+        expected = ZSTD_ANDROID | RENDERER_NATIVES
+        actual = {name for name in partitions['client'] if NATIVE_LIBRARY.search(name)}
+        if actual != expected or NDK_NOTICE not in partitions['client']:
+            raise ValueError('Missing client native resources; run scripts/build-native.sh all')
+        if any(not partitions['client'][name] for name in expected | {NDK_NOTICE}):
+            raise ValueError('Empty client native resource')
+    for side in ('core', 'server'):
+        if side in partitions and any(NATIVE_LIBRARY.search(name) for name in partitions[side]):
+            raise ValueError(f'{side} module contains a native library')
+    core_files = partitions['core']
+    core_files['fabric.mod.json'] = mod_description(base, 'core', versions, declared_jars)
+    fingerprint = core_content_digest(core_files).hex()
+    approved = core_lock.get(versions['core'])
+    if (approved is None and not allow_new_core) or (approved is not None and approved != fingerprint):
+        raise ValueError(f"Core {versions['core']} lock: expected {approved}; generated {fingerprint}")
+    print(f"Core {versions['core']}: member SHA-256 {fingerprint}")
     core = BytesIO()
-    partitions["core"]["fabric.mod.json"] = mod_description(base, "core", versions, declared_jars)
-    if core_lock is not None:
-        fingerprint = core_content_digest(partitions["core"]).hex()
-        approved = core_lock.get(versions['core'])
-        if approved is None and not allow_new_core:
-            raise ValueError(f"Unregistered core version {versions['core']}; review candidate digest {fingerprint}")
-        if approved is not None and approved != fingerprint:
-            raise ValueError(f"Core {versions['core']} is locked to {approved}; current digest is {fingerprint}. "
-                             "Use a new core version for changed runtime contents.")
-        print(f"Core {versions['core']}: member SHA-256 {fingerprint}")
-    write_zip(core, partitions["core"])
+    write_zip(core, core_files)
     core_path = f"META-INF/jars/openysm-showcase-core-{versions['core']}.jar"
-    distributions = [("client", None, codec_natives)] + [
-        ("server", target, {path: codec_natives[path]})
-        for target, path in ZSTD_DESKTOP.items() if target.endswith("-x64")
-    ]
-    for side, target, natives in distributions:
-        files = partitions[side] | natives | {core_path: core.getvalue()}
-        files["fabric.mod.json"] = mod_description(base, side, versions, (core_path,), target)
-        suffix = f"-{target}" if target else ""
-        output = destination / f"openysm-showcase-{side}-fabric-{versions[side]}{suffix}.jar"
+    targets = [("client", None, codec_natives)] if 'client' in partitions else []
+    if 'server' in partitions:
+        targets += [('server', target, {path: codec_natives[path]})
+                    for target, path in ZSTD_DESKTOP.items() if target.endswith('-x64')]
+    for side, target, natives in targets:
+        files = partitions[side] | natives | {core_path: core.getvalue(), base['icon']: icon}
+        files['fabric.mod.json'] = mod_description(base, side, versions, (core_path,), target)
+        suffix = f'-{target}' if target else ''
+        output = destination / f'openysm-showcase-{side}-fabric-{versions[side]}{suffix}.jar'
         write_zip(output, files)
-        print(f"{output.name}: {len(by_class[side])} side classes, {len(by_class['core'])} shared classes")
+        print(f"{output.name}: {len(classes[side])} side classes, {len(classes['core'])} shared classes")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument('--core-module', type=Path, required=True)
+    parser.add_argument('--client-module', type=Path)
+    parser.add_argument('--server-module', type=Path)
+    parser.add_argument('--descriptor', type=Path, required=True)
+    parser.add_argument('--dependencies', type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--jdeps", required=True)
     parser.add_argument("--core-lock", type=Path, required=True)
@@ -342,5 +291,8 @@ if __name__ == "__main__":
     versions = {name: getattr(args, f"{name}_version") for name in SIDES}
     if not all(map(SEMVER.fullmatch, versions.values())):
         parser.error("All distribution and embedded-runtime versions must be explicit SemVer values")
-    partition(args.input, args.output, args.jdeps, versions, json.loads(args.core_lock.read_text(encoding="utf-8")),
-              args.allow_new_core)
+    modules = {name: path for name in SIDES if (path := getattr(args, f'{name}_module')) is not None}
+    if len(modules) < 2:
+        parser.error('Provide at least one distribution module')
+    assemble(modules, args.descriptor, args.dependencies, args.output, args.jdeps, versions,
+             json.loads(args.core_lock.read_text(encoding='utf-8')), args.allow_new_core)

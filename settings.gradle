@@ -13,3 +13,4 @@ plugins {
 }
 
 rootProject.name = "openysm-showcase"
+include('shared', 'client', 'server')

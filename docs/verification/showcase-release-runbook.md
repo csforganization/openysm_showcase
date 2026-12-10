@@ -6,7 +6,7 @@
 
 - [ ] 记录待发布源码提交、Minecraft / Fabric / JDK、客户端版本、服务端版本和内嵌核心版本。按[源码构建说明](<../../README.md#从源码构建>)用 JDK 25 构建；定版时分别设置 `-PshowcaseClientVersion=`、`-PshowcaseServerVersion=`，不要误用默认候选版本。发一份通用客户端和三份同版本的 x64 专服（`windows-x64`、`linux-x64`、`macos-x64`），不发 `build/libs/` 的开发单体。
 - [ ] 核心内容有变才另定 `-PshowcaseCoreVersion=`：先用 `-PshowcaseAllowNewCore=true` 构建开发候选，审查成员摘要并追加[核心内容锁](<../../gradle/showcase-core-lock.json>)；既有条目不改写。重新验收共装。最终构建和 CI 不开启该例外，四包核心须字节相同。
-- [ ] 对将要签发的字节记录 SHA-256 和测试矩阵：各目标分别记录构建、归档结构、JNI 加载、匹配客户端进入 PLAY 和实际公开传输；记录同 JVM LAN 共装（两包同核心）和 CFS 代表性模组物品同步。当前[候选验收](<showcase-maid-death-expiry.md>)只在 Linux x64 做最终 CFS 实测；Windows/macOS x64 仅构建与归档结构检查。未覆盖项不得写作通过；正式声明前补测，或由发布负责人明确限制声明。重建、重包或更改受验字节后重新核对证据。
+- [ ] 对将要签发的字节记录 SHA-256 和测试矩阵：各目标分别记录构建、归档结构、JNI 加载、匹配客户端进入 PLAY 和实际公开传输；记录同 JVM LAN 共装（两包同核心）和 CFS 代表性模组物品同步。当前[候选验收](<showcase-compile-time-modules.md>)只在 Linux x64 做最终 CFS 实测；Windows/macOS x64 仅构建与归档结构检查。未覆盖项不得写作通过；正式声明前补测，或由发布负责人明确限制声明。重建、重包或更改受验字节后重新核对证据。
 
 ## 2. 归档、签名与独立验签
 
