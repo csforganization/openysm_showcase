@@ -650,6 +650,8 @@ public final class ShowcaseTransferPressureSmoke {
             Files.writeString(secondIndex, "{");
             reopen();
             check(!files.saved.complete() && files.saved.get(second) == null, "recovery observes an incomplete owner index");
+            check(!files.saved.put(second, record) && Files.readString(secondIndex).equals("{"),
+                    "an incomplete index cannot silently overwrite an unreadable appearance");
             check(files.saved.remove(first), "first owner withdraws despite incomplete recovery");
             transfers.retireSaved(record);
             check(files.retained(savedBody) && Files.isRegularFile(savedBody), "unknown owner pins the existing shared body");

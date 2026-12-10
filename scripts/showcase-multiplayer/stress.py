@@ -113,23 +113,30 @@ def run_stress(rounds, publishers, work, signals, watch, restart, marker, wait_f
         start = time.monotonic()
         wait(f"all four models bind for both viewers in round {cycle + 1}", lambda: models_loaded(hashes))
         observer_bytes = {role: number(role, "down") - before_down[role] for role in VIEWERS}
-        expected_bytes = sum(unique.values()) if cycle < 2 else 0
+        # Alternating the two sets retires the preceding bodies after their last owner
+        # has a verified replacement. Returning to a retired set is a cold load.
+        expected_bytes = sum(unique.values())
         require(set(observer_bytes.values()) == {expected_bytes},
-                f"Unexpected {'cold' if cycle < 2 else 'warm'} observer bytes: {observer_bytes}, expected {expected_bytes}")
+                f"Unexpected cold observer bytes: {observer_bytes}, expected {expected_bytes}")
         total_download += sum(observer_bytes.values())
         server(f"io-stats view-{cycle}")
         download_stats = read(signals / "server-io-stats")
         reads = int(download_stats["physicalWindows"]) - int(upload_stats["physicalWindows"])
         read_bytes = int(download_stats["readBytes"]) - int(upload_stats["readBytes"])
-        if expected_bytes:
-            viewer_windows = len(VIEWERS) * sum(math.ceil(size / 196608) for size in unique.values())
-            require(0 < reads <= viewer_windows and expected_bytes <= read_bytes <= expected_bytes * len(VIEWERS),
-                    f"Unexpected physical read counters: {reads} windows / {read_bytes} bytes")
-        else:
-            require(reads == read_bytes == 0, "Warm viewers reopened a server body")
+        viewer_windows = len(VIEWERS) * sum(math.ceil(size / 196608) for size in unique.values())
+        require(0 < reads <= viewer_windows and expected_bytes <= read_bytes <= expected_bytes * len(VIEWERS),
+                f"Unexpected physical read counters: {reads} windows / {read_bytes} bytes")
         note(f"Cycle {cycle + 1}: {expected_count} distinct {'shared' if shared else 'independent'} body files, "
              f"both viewers rendered in {time.monotonic() - start:.2f}s, {sum(observer_bytes.values())} downloaded bytes, "
              f"{reads} physical windows and {read_bytes} read bytes.")
+        server(f"stress-away warm-{cycle}")
+        wait("observers stop tracking the unchanged models", lambda: all(
+            state(v).get("dimension") == "minecraft:the_nether" for v in VIEWERS))
+        warm_down = {role: number(role, "down") for role in VIEWERS}
+        server(f"stress-near warm-{cycle}")
+        wait("both observers render unchanged models after returning", lambda: models_loaded(hashes) and all(
+            state(v).get("dimension") == "minecraft:overworld" for v in VIEWERS))
+        require(all(number(role, "down") == warm_down[role] for role in VIEWERS), "Warm return downloaded a model body")
         if cycle == 1:
             restart("ViewerA")
             server("stress-near reconnect")

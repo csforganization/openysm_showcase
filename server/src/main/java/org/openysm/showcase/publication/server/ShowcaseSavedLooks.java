@@ -288,6 +288,7 @@ final class ShowcaseSavedLooks {
         var previous = index.get(target);
         if (previous != null && entry.equals(previous.entry())) return true;
         if (!entry.valid(maid) || entries.size() + maids.size() >= MAX_RECORDS && previous == null) return false;
+        if (previous == null && !complete && !Files.notExists(recordPath(target, maid), NOFOLLOW_LINKS)) return false;
         long lastOnline = maid ? 0 : System.currentTimeMillis();
         if (!writeRecord(target, entry, maid, lastOnline)) return false;
         index.put(target, new Snapshot(nextRevision(), entry, lastOnline, null));
