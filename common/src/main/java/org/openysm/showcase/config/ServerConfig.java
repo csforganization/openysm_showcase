@@ -40,6 +40,7 @@ public class ServerConfig {
     private static ModConfigSpec.IntValue showcasePullsPerClient;
     private static ModConfigSpec.IntValue showcasePullsGlobal;
     private static ModConfigSpec.IntValue showcasePublicLookExpiryDays;
+    private static ModConfigSpec.IntValue showcaseMaidDeathLookExpiryDays;
 
     public static ModConfigSpec buildSpec() {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
@@ -65,6 +66,8 @@ public class ServerConfig {
                 .defineInRange("PullsGlobal", DEFAULT_LIMITS.pullsGlobal(), 1, MAX_PULLS_GLOBAL);
         showcasePublicLookExpiryDays = builder.comment("Revoke a saved public player appearance after this many days without login; 0 keeps it permanently")
                 .defineInRange("PublicLookExpiryDays", DEFAULT_PUBLIC_LOOK_EXPIRY_DAYS, 0, MAX_PUBLIC_LOOK_EXPIRY_DAYS);
+        showcaseMaidDeathLookExpiryDays = builder.comment("Keep a dead maid's saved public appearance for this many real-world days; 0 keeps it permanently")
+                .defineInRange("MaidDeathLookExpiryDays", DEFAULT_MAID_DEATH_LOOK_EXPIRY_DAYS, 0, MAX_MAID_DEATH_LOOK_EXPIRY_DAYS);
         builder.pop();
         showcaseSpec = builder.build();
         return showcaseSpec;
@@ -83,6 +86,11 @@ public class ServerConfig {
                 : showcasePublicLookExpiryDays.get();
     }
 
+    public static int getMaidDeathLookExpiryDays() {
+        return showcaseSpec == null || !showcaseSpec.isLoaded() ? DEFAULT_MAID_DEATH_LOOK_EXPIRY_DAYS
+                : showcaseMaidDeathLookExpiryDays.get();
+    }
+
     public static Mode getShowcaseDefaultMode() {
         return showcaseSpec == null || !showcaseSpec.isLoaded() ? Mode.LOCAL : showcaseDefaultMode.get();
     }
@@ -92,9 +100,10 @@ public class ServerConfig {
     }
 
     public static void saveShowcaseSettings(LookProtocol.Limits limits, Mode defaultMode, Mode defaultMaidMode,
-                                            int publicLookExpiryDays) {
+                                            int publicLookExpiryDays, int maidDeathLookExpiryDays) {
         if (!limits.valid() || defaultMode == null || defaultMaidMode == null
                 || !LookProtocol.validPublicLookExpiry(publicLookExpiryDays)
+                || !LookProtocol.validMaidDeathLookExpiry(maidDeathLookExpiryDays)
                 || showcaseSpec == null || !showcaseSpec.isLoaded()) {
             throw new IllegalStateException("Invalid Showcase settings or server config unavailable");
         }
@@ -102,14 +111,15 @@ public class ServerConfig {
         Mode previousMode = getShowcaseDefaultMode();
         Mode previousMaidMode = getShowcaseDefaultMaidMode();
         int previousExpiry = getPublicLookExpiryDays();
+        int previousMaidExpiry = getMaidDeathLookExpiryDays();
         double previousMb = showcaseUploadMb.get();
         try {
             setShowcaseSettings(limits, (double) limits.maxUploadBytes() / BYTES_PER_MB, defaultMode,
-                    defaultMaidMode, publicLookExpiryDays);
+                    defaultMaidMode, publicLookExpiryDays, maidDeathLookExpiryDays);
             showcaseSpec.save();
         } catch (RuntimeException failure) {
             try {
-                setShowcaseSettings(previous, previousMb, previousMode, previousMaidMode, previousExpiry);
+                setShowcaseSettings(previous, previousMb, previousMode, previousMaidMode, previousExpiry, previousMaidExpiry);
             } catch (RuntimeException rollbackFailure) {
                 failure.addSuppressed(rollbackFailure);
             }
@@ -118,7 +128,7 @@ public class ServerConfig {
     }
 
     private static void setShowcaseSettings(LookProtocol.Limits limits, double uploadMb, Mode defaultMode,
-                                             Mode defaultMaidMode, int publicLookExpiryDays) {
+                                             Mode defaultMaidMode, int publicLookExpiryDays, int maidDeathLookExpiryDays) {
         showcaseDefaultMode.set(defaultMode);
         showcaseDefaultMaidMode.set(defaultMaidMode);
         showcaseUploads.set(limits.uploads());
@@ -129,6 +139,7 @@ public class ServerConfig {
         showcasePullsGlobal.set(limits.pullsGlobal());
         showcasePersistActions.set(limits.persistActions());
         showcasePublicLookExpiryDays.set(publicLookExpiryDays);
+        showcaseMaidDeathLookExpiryDays.set(maidDeathLookExpiryDays);
     }
 
     private static void defineOptions(ModConfigSpec.Builder builder) {

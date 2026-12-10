@@ -49,19 +49,19 @@ public final class OpenYsmGameTest {
         EmbeddedChannel negotiatedChannel = new EmbeddedChannel(negotiated);
         EmbeddedChannel unnegotiatedChannel = new EmbeddedChannel(unnegotiated);
         try {
-            if (!NetworkHandler.CHANNEL_ID.toString().equals("openysm_showcase:directory_v1")) helper.fail("Wrong directory channel identity");
-            if (!NetworkHandler.VERSION.equals("1")) helper.fail("Wrong directory protocol version");
-            if (!NetworkHandler.negotiateChannel(negotiated, "1")) helper.fail("Protocol negotiation failed");
+            if (!NetworkHandler.CHANNEL_ID.toString().equals("openysm_showcase:directory_v2")) helper.fail("Wrong directory channel identity");
+            if (!NetworkHandler.VERSION.equals("2")) helper.fail("Wrong directory protocol version");
+            if (!NetworkHandler.negotiateChannel(negotiated, "2")) helper.fail("Protocol negotiation failed");
             if (!NetworkHandler.supportsModelSyncFragments(negotiated)) helper.fail("Required fragment support was not recorded");
             if (NetworkHandler.supportsModelSyncFragments(unnegotiated)) helper.fail("New connection inherited negotiation");
-            for (String invalid : new String[]{"", "2.6.0", "2", "not-the-protocol"}) {
+            for (String invalid : new String[]{"", "2.6.0", "1", "not-the-protocol"}) {
                 if (NetworkHandler.negotiateChannel(unnegotiated, invalid)) helper.fail("Accepted version: " + invalid);
             }
             if (NetworkHandler.supportsModelSyncFragments(unnegotiated)) helper.fail("A rejected version enabled directory sync");
-            if (NetworkHandler.negotiateChannel(negotiated, "1")) helper.fail("Duplicate handshake accepted");
+            if (NetworkHandler.negotiateChannel(negotiated, "2")) helper.fail("Duplicate handshake accepted");
             var large = new S2CModelSyncPayload(ByteBuffer.allocate(31_500));
             if (NetworkHandler.toClientboundPackets(large).size() != 2) helper.fail("Large directory packet was not split");
-            if (!NetworkHandler.negotiateChannel(unnegotiated, "1")) helper.fail("Rejection poisoned later negotiation");
+            if (!NetworkHandler.negotiateChannel(unnegotiated, "2")) helper.fail("Rejection poisoned later negotiation");
             helper.succeed();
         } finally {
             negotiatedChannel.finishAndReleaseAll();

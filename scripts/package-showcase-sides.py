@@ -28,7 +28,8 @@ MIXINS = {
     "core": ("openysm_showcase.core.mixins.json",),
     "client": ("openysm_showcase.client.mixins.json", "openysm_showcase_fabric.client.mixins.json",
                "openysm_showcase_maid.mixins.json"),
-    "server": ("openysm_showcase.server.mixins.json", "openysm_showcase_fabric.server.mixins.json"),
+    "server": ("openysm_showcase.server.mixins.json", "openysm_showcase_fabric.server.mixins.json",
+               "openysm_showcase_maid.server.mixins.json"),
 }
 ZSTD_JAR = "META-INF/jars/zstd-jni-1.6.0-1.jar"
 ZSTD_DESKTOP = {

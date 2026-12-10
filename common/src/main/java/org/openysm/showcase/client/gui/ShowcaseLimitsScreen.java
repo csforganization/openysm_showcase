@@ -15,6 +15,7 @@ import org.openysm.showcase.publication.client.ShowcaseClient;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 import static org.openysm.showcase.client.gui.ShowcaseModeScreen.modeKey;
@@ -40,7 +41,9 @@ final class ShowcaseLimitsScreen extends Screen {
     private boolean uploads;
     private boolean persistActions;
     private String expiryDaysText;
+    private String maidExpiryDaysText;
     private EditBox expiryField;
+    private EditBox maidExpiryField;
     private CycleButton<Boolean> uploadToggle;
     private CycleButton<Boolean> persistActionsToggle;
     private Button saveButton;
@@ -64,6 +67,7 @@ final class ShowcaseLimitsScreen extends Screen {
         uploads = limits.uploads();
         persistActions = limits.persistActions();
         expiryDaysText = Integer.toString(snapshot.publicLookExpiryDays());
+        maidExpiryDaysText = Integer.toString(snapshot.maidDeathLookExpiryDays());
         values[0] = BigDecimal.valueOf(limits.maxUploadBytes()).divide(MB).stripTrailingZeros().toPlainString();
         values[1] = Integer.toString(limits.uploadsGlobal());
         values[2] = Integer.toString(limits.uploadWindow());
@@ -77,8 +81,10 @@ final class ShowcaseLimitsScreen extends Screen {
         left = (width - panelWidth) / 2;
         int firstRow = 22;
         int bottom = height - 26;
-        int rowHeight = Math.clamp((bottom - firstRow - 12 - 5 - font.lineHeight) / 7, 10, 16);
-        int rowStep = rowHeight + 2;
+        int rowGap = height < 180 ? 1 : 2;
+        int feedbackHeight = 5 + 2 * font.lineHeight + 1;
+        int rowHeight = Math.clamp((bottom - firstRow - 7 * rowGap - feedbackHeight) / 8, 8, 16);
+        int rowStep = rowHeight + rowGap;
         defaultModeToggle = addRenderableWidget(CycleButton.builder((Mode mode) -> text(modeKey(mode)), defaultMode)
                 .withValues(Mode.values()).withTooltip(value -> Tooltip.create(text("limits.default_mode_hint")))
                 .create(left, firstRow, panelWidth, rowHeight, text("limits.default_mode"), (button, value) -> {
@@ -122,23 +128,29 @@ final class ShowcaseLimitsScreen extends Screen {
             });
             fields[i] = addRenderableWidget(field);
         }
-        int expiryWidth = Math.min(panelWidth / 2, 58);
-        expiryField = new EditBox(font, left + panelWidth - expiryWidth, firstRow + 6 * rowStep, expiryWidth, rowHeight,
-                text("limits.public_look_expiry"));
-        expiryField.setMaxLength(24);
-        expiryField.setValue(expiryDaysText);
-        expiryField.setTooltip(Tooltip.create(text("limits.public_look_expiry_hint", MAX_PUBLIC_LOOK_EXPIRY_DAYS)));
-        expiryField.setResponder(value -> {
-            expiryDaysText = value;
-            changed();
-        });
-        addRenderableWidget(expiryField);
+        expiryField = addExpiryField(firstRow + 6 * rowStep, rowHeight, "limits.public_look_expiry",
+                expiryDaysText, MAX_PUBLIC_LOOK_EXPIRY_DAYS, value -> expiryDaysText = value);
+        maidExpiryField = addExpiryField(firstRow + 7 * rowStep, rowHeight, "limits.maid_death_look_expiry",
+                maidExpiryDaysText, MAX_MAID_DEATH_LOOK_EXPIRY_DAYS, value -> maidExpiryDaysText = value);
         int buttonWidth = (panelWidth - 4) / 2;
         saveButton = addRenderableWidget(Button.builder(Component.translatable("gui.openysm_showcase.config.save"), b -> save())
                 .bounds(left, bottom, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(CommonComponents.GUI_BACK, b -> onClose())
                 .bounds(left + buttonWidth + 4, bottom, buttonWidth, 20).build());
         updateControls();
+    }
+
+    private EditBox addExpiryField(int y, int rowHeight, String key, String value, int maximum, Consumer<String> setter) {
+        int expiryWidth = Math.min(panelWidth / 2, 58);
+        EditBox field = new EditBox(font, left + panelWidth - expiryWidth, y, expiryWidth, rowHeight, text(key));
+        field.setMaxLength(24);
+        field.setValue(value);
+        field.setTooltip(Tooltip.create(text(key + "_hint", maximum)));
+        field.setResponder(next -> {
+            setter.accept(next);
+            changed();
+        });
+        return addRenderableWidget(field);
     }
 
     private int labelX(int index) {
@@ -170,6 +182,7 @@ final class ShowcaseLimitsScreen extends Screen {
                     persistActionsToggle.setValue(persistActions);
                     for (int i = 0; i < fields.length; i++) fields[i].setValue(values[i]);
                     expiryField.setValue(expiryDaysText);
+                    maidExpiryField.setValue(maidExpiryDaysText);
                 }
                 message = reply.status();
             } else if (System.nanoTime() - deadline >= 0) {
@@ -190,19 +203,21 @@ final class ShowcaseLimitsScreen extends Screen {
         persistActionsToggle.active = editable;
         for (EditBox field : fields) field.setEditable(editable);
         expiryField.setEditable(editable);
-        saveButton.active = editable && canSave(readLimits(), readExpiryDays());
+        maidExpiryField.setEditable(editable);
+        saveButton.active = editable && canSave(readLimits(), readExpiryDays(expiryDaysText), readExpiryDays(maidExpiryDaysText));
     }
 
-    private boolean canSave(Limits requested, int expiryDays) {
-        return requested != null && validPublicLookExpiry(expiryDays)
+    private boolean canSave(Limits requested, int expiryDays, int maidExpiryDays) {
+        return requested != null && validPublicLookExpiry(expiryDays) && validMaidDeathLookExpiry(maidExpiryDays)
                 && (saved.defaultMode() != defaultMode || saved.defaultMaidMode() != defaultMaidMode
-                || saved.publicLookExpiryDays() != expiryDays || !saved.limits().equals(requested));
+                || saved.publicLookExpiryDays() != expiryDays || saved.maidDeathLookExpiryDays() != maidExpiryDays
+                || !saved.limits().equals(requested));
     }
 
-    private int readExpiryDays() {
-        if (!WHOLE_NUMBER.matcher(expiryDaysText).matches()) return -1;
+    private static int readExpiryDays(String value) {
+        if (!WHOLE_NUMBER.matcher(value).matches()) return -1;
         try {
-            return Integer.parseInt(expiryDaysText);
+            return Integer.parseInt(value);
         } catch (NumberFormatException ignored) {
             return -1;
         }
@@ -226,9 +241,10 @@ final class ShowcaseLimitsScreen extends Screen {
     private void save() {
         if (!parent.permitted() || deadline != 0) return;
         Limits requested = readLimits();
-        int expiryDays = readExpiryDays();
-        if (!canSave(requested, expiryDays)) return;
-        activeRequestId = ShowcaseClient.changeLimits(saved, requested, defaultMode, defaultMaidMode, expiryDays);
+        int expiryDays = readExpiryDays(expiryDaysText);
+        int maidExpiryDays = readExpiryDays(maidExpiryDaysText);
+        if (!canSave(requested, expiryDays, maidExpiryDays)) return;
+        activeRequestId = ShowcaseClient.changeLimits(saved, requested, defaultMode, defaultMaidMode, expiryDays, maidExpiryDays);
         deadline = activeRequestId == 0 ? 0 : System.nanoTime() + ShowcaseAdminScreen.RESPONSE_TIMEOUT;
         message = activeRequestId == 0 ? "unavailable" : "waiting";
         updateControls();
@@ -239,12 +255,16 @@ final class ShowcaseLimitsScreen extends Screen {
         graphics.centeredText(font, title, width / 2, 9, 0xFFFFFFFF);
         for (int i = 0; i < fields.length; i++) drawLabel(graphics, fields[i], labelX(i));
         drawLabel(graphics, expiryField, left);
+        drawLabel(graphics, maidExpiryField, left);
         Component feedback;
         if (!message.isEmpty()) feedback = status(message);
-        else if (!validPublicLookExpiry(readExpiryDays())) feedback = text("limits.public_look_expiry_invalid", MAX_PUBLIC_LOOK_EXPIRY_DAYS);
-        else if (readLimits() == null) feedback = status("invalid_limits");
+        else if (!validPublicLookExpiry(readExpiryDays(expiryDaysText))) {
+            feedback = text("limits.public_look_expiry_invalid", MAX_PUBLIC_LOOK_EXPIRY_DAYS);
+        } else if (!validMaidDeathLookExpiry(readExpiryDays(maidExpiryDaysText))) {
+            feedback = text("limits.maid_death_look_expiry_invalid", MAX_MAID_DEATH_LOOK_EXPIRY_DAYS);
+        } else if (readLimits() == null) feedback = status("invalid_limits");
         else feedback = text("limits.hint");
-        int y = expiryField.getBottom() + 5;
+        int y = maidExpiryField.getBottom() + 5;
         for (var line : font.split(feedback, panelWidth)) {
             if (y + font.lineHeight > saveButton.getY()) break;
             graphics.text(font, line, left, y, 0xFFE5E5E5);

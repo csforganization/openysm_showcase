@@ -134,7 +134,7 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
     elif mode == "release-smoke":
         files = [file for file in files if file.name in ("ReleaseProbeClient.java", "Signals.java")]
     elif mode in ("smoke", "handshake"):
-        names = {"ShowcaseGameTest.java", "FixtureClient.java", "Signals.java", "GameTestServerMixin.java"}
+        names = {"ShowcaseGameTest.java", "CfsResurrectionFixture.java", "FixtureClient.java", "Signals.java", "GameTestServerMixin.java"}
         if mode == "handshake":
             names.update(("HandshakeFixtureClient.java", "WireTap.java", "ConnectionMixin.java"))
         files = [file for file in files if file.name in names]
@@ -374,6 +374,8 @@ def main():
                       help="Verify real per-maid appearance with the Tsumugi 1.0.24+mc26.2 JAR.")
     parser.add_argument("--maid-model", type=Path, metavar="YSM", help="With --maid-mod, replay sitting and standing using a supplied .ysm in an isolated client.")
     parser.add_argument("--maid-item-smoke", action="store_true", help="With --maid-mod or --cfs-mods, verify the dedicated server received a creative-inventory mod item.")
+    parser.add_argument("--maid-resurrection", action="store_true",
+                        help="With --cfs-mods --maid-item-smoke, verify native death-film altar revival with and without look expiry.")
     parser.add_argument("--cfs-mods", type=Path, metavar="DIR",
                         help="Stage the CFS source mods read-only for split --maid-item-smoke, --release-smoke, or --experience --bundled-models --model-motion.")
     parser.add_argument("--maid-config-api", type=Path, metavar="PATH",
@@ -410,6 +412,8 @@ def main():
                                        args.coinstall, args.actions, args.experience, args.local_model, args.staged_upload,
                                        args.stress_rounds, args.default_mode, args.restart_policy, args.migrate_policy)):
             parser.error("CFS --maid-item-smoke cannot be combined with another scenario")
+    if args.maid_resurrection and not (args.cfs_mods and args.maid_item_smoke):
+        parser.error("--maid-resurrection requires --cfs-mods --maid-item-smoke")
     if args.maid_config_api and not args.maid_mod:
         parser.error("--maid-config-api requires --maid-mod")
     if args.maid_item_smoke and (not (args.maid_mod or args.cfs_mods) or args.maid_model or args.release_smoke):
@@ -482,7 +486,7 @@ def export_evidence(work, destination):
         raise RuntimeError("Evidence directory must be outside the isolated instance")
     destination.mkdir(parents=True, exist_ok=False)
     for source in (work / "scenario.txt", work / "cfs-modpack/cfs-modpack.json", *sorted(work.glob("gametest*.xml")),
-                   work / "signals/server-io-stats", work / "signals/inspection-custom.png",
+                   work / "signals/server-io-stats", work / "signals/maid-resurrection", work / "signals/inspection-custom.png",
                    work / "signals/inspection-renderer-version.png", work / "signals/inspection-transfer-limits.png",
                    work / "signals-restarted/inspection-offline.png",
                    *sorted(work.glob("signals*/maid-*.png")),
@@ -819,7 +823,17 @@ def run(args, work):
             sound = (assets / "objects" / digest[:2] / digest).read_bytes()
             if hashlib.sha1(sound).hexdigest() != digest:
                 raise RuntimeError(f"Invalid cached audio asset {asset}")
-        if args.maid_item_smoke:
+        if args.maid_resurrection:
+            make_model(serv_dir, name="cfs-resurrection", size=32,
+                       storage="openysm_showcase_server", source_dir="public-models")
+            maid_subjects = [uuid.uuid4(), uuid.uuid4()]
+            records = serv_dir / "world/openysm_showcase_server/saved-looks"
+            records.mkdir(parents=True)
+            for subject in maid_subjects:
+                (records / f"maid-{subject}.json").write_text(json.dumps({
+                    "model": "cfs-resurrection", "texture": "surface", "maidMode": "PUBLIC",
+                }), encoding="utf-8")
+        elif args.maid_item_smoke:
             pass  # No model source or packed body is needed for a vanilla inventory packet.
         elif args.action_source:
             source = args.action_source.resolve(strict=True)
@@ -1099,6 +1113,14 @@ def run(args, work):
                 return reboot(joining=tuple(role for role, _ in watch[1:]))
 
             run_maid(args, work, signals, watch, reboot_maid_peers, restart, join_late_viewer, marker, wait_for)
+            if args.maid_resurrection:
+                marker(signals, "server-action", "maid-resurrection " + " ".join(map(str, maid_subjects)))
+                report = signals / "maid-resurrection"
+                wait_for("native death-film altar resurrection assertions", report.is_file, watch, args.timeout)
+                proof = report.read_text(encoding="utf-8")
+                with (work / "scenario.txt").open("a", encoding="utf-8") as scenario_report:
+                    scenario_report.write(proof)
+                print(proof, end="", flush=True)
         elif args.local_model or args.staged_upload:
             run_local_model(args, work, signals, watch, marker, wait_for)
         elif restart_policy or args.default_mode:

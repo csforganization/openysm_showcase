@@ -1,0 +1,211 @@
+package org.openysm.showcase.publication.test;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.TamableAnimal;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.CraftingInput;
+import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import org.openysm.showcase.config.ServerConfig;
+import org.openysm.showcase.publication.LookProtocol.MaidAppearance;
+import org.openysm.showcase.publication.LookProtocol.Mode;
+import org.openysm.showcase.publication.server.ShowcaseServer;
+
+/** Ordinary dedicated CFS: native death, owner looting, and the registered altar recipe's entity output. */
+final class CfsResurrectionFixture {
+    private static final Identifier MAID = Identifier.parse("touhou_little_maid:maid");
+    private static final Identifier FILM = Identifier.parse("touhou_little_maid:film");
+    private static final Identifier TOMB = Identifier.parse("touhou_little_maid:tombstone");
+    private static final ResourceKey<Recipe<?>> RECIPE = ResourceKey.create(Registries.RECIPE,
+            Identifier.parse("touhou_little_maid:reborn_maid"));
+    private static final String MODEL = "cfs-resurrection";
+    private static final String TEXTURE = "surface";
+
+    private CfsResurrectionFixture() {}
+
+    static void run(MinecraftServer server, UUID eligible, UUID expired) {
+        try {
+            var mod = FabricLoader.getInstance().getModContainer("touhou_little_maid").orElseThrow();
+            require(mod.getMetadata().getVersion().getFriendlyString().equals("1.0.24+mc26.2"),
+                    "This fixture expects pinned Tsumugi 1.0.24+mc26.2");
+            int days = ServerConfig.getMaidDeathLookExpiryDays();
+            require(days > 0, "This fixture requires a positive maid death expiry");
+            ServerPlayer owner = server.getPlayerList().getPlayer("Publisher");
+            ServerLevel level = server.overworld();
+            require(owner != null && owner.level() == level, "Missing staged maid owner");
+            var state = ((Map<?, ?>) field(ShowcaseServer.class, "SERVERS").get(null)).get(server);
+            require(state != null, "Missing live Showcase server state");
+            Object maids = field(state.getClass(), "maids").get(state);
+            Object files = field(state.getClass(), "files").get(state);
+            Object saved = field(files.getClass(), "saved").get(files);
+            Method snapshot = method(saved.getClass(), "maidSnapshot", UUID.class);
+            Path records = server.getWorldPath(LevelResource.ROOT).resolve("openysm_showcase_server/saved-looks");
+            var recipe = server.getRecipeManager().byKey(RECIPE).orElseThrow().value();
+            require(recipe.getClass().getName().equals("com.github.tartaricacid.touhoulittlemaid.crafting.AltarRecipe"),
+                    "The registered reborn recipe is not Tsumugi's AltarRecipe");
+            String fresh = revive(level, owner, new BlockPos(7, 81, 10), eligible, false, days,
+                    recipe, maids, saved, snapshot, records);
+            String aged = revive(level, owner, new BlockPos(13, 81, 10), expired, true, days,
+                    recipe, maids, saved, snapshot, records);
+            Signals.write("maid-resurrection", "Tsumugi 1.0.24+mc26.2: native death -> looted tombstone film -> "
+                    + "registered AltarRecipe.spawnOutputEntity (expiry " + days + " real-world day(s)).\n" + fresh + aged);
+        } catch (ReflectiveOperationException | IOException failure) {
+            throw new IllegalStateException("Could not verify the CFS resurrection fixture", failure);
+        }
+    }
+
+    private static String revive(ServerLevel level, ServerPlayer owner, BlockPos pos, UUID old, boolean expired,
+                                 int days, Recipe<?> recipe, Object maids, Object saved, Method snapshot, Path records)
+            throws ReflectiveOperationException, IOException {
+        var type = BuiltInRegistries.ENTITY_TYPE.getValue(MAID);
+        require(type != null && MAID.equals(BuiltInRegistries.ENTITY_TYPE.getKey(type)), "Missing native maid type");
+        var maid = (TamableAnimal) type.create(level, EntitySpawnReason.TRIGGERED);
+        require(maid != null, "Could not create native maid");
+        maid.setUUID(old);
+        maid.setPos(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5);
+        maid.tame(owner);
+        maid.setNoAi(true);
+        maid.setPersistenceRequired();
+        require(level.addFreshEntity(maid) && maid.isOwnedBy(owner), "Could not spawn original owned maid");
+
+        Object original = snapshot.invoke(saved, old);
+        Path oldPath = record(records, old);
+        require(original != null && !read(oldPath).has("maidDeath"), "Expected a live confirmed DIRECTORY seed");
+        Field deathField = field(original.getClass(), "maidDeath");
+        require(deathField.get(original) == null, "The seed was already marked dead");
+        Method appearance = method(maids.getClass(), "appearance", TamableAnimal.class, original.getClass());
+        requireDirectory((MaidAppearance) appearance.invoke(maids, maid, original), maid);
+        long beforeDeath = System.currentTimeMillis();
+        maid.kill(level);
+        require(!maid.isAlive(), "Vanilla lethal damage did not kill the native maid");
+
+        var tombs = level.getEntitiesOfClass(Entity.class, new AABB(pos).inflate(1),
+                entity -> TOMB.equals(BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType())));
+        require(tombs.size() == 1, "Expected one tombstone from native death; found " + tombs.size());
+        Entity tomb = tombs.getFirst();
+        require(tomb.interact(owner, InteractionHand.MAIN_HAND, Vec3.ZERO).consumesAction() && tomb.isRemoved(),
+                "Owner could not loot the native tombstone");
+        ItemStack film = takeFilm(owner);
+        JsonObject marker = read(oldPath).getAsJsonObject("maidDeath");
+        require(marker != null && marker.get("subject").getAsString().equals(old.toString())
+                && marker.get("owner").getAsString().equals(owner.getUUID().toString()),
+                "Death did not persist proof for the original maid and owner");
+        long recorded = marker.get("millis").getAsLong();
+        require(recorded >= beforeDeath && recorded <= System.currentTimeMillis(), "Death did not record wall-clock time");
+        UUID token = UUID.fromString(marker.get("token").getAsString());
+        var custom = film.get(DataComponents.CUSTOM_DATA);
+        require(custom != null && custom.copyTag().getStringOr("openysm_showcase:maid_death", "").equals(old + "/" + token),
+                "Looted native film does not carry the persisted Showcase proof");
+        if (expired) {
+            // Age only the already-produced live marker, preserving native film, token and owner. No clock changes.
+            Object dead = deathField.get(snapshot.invoke(saved, old));
+            require(dead != null, "Missing live death marker to age");
+            var constructor = dead.getClass().getDeclaredConstructor(UUID.class, UUID.class, UUID.class, long.class);
+            constructor.setAccessible(true);
+            deathField.set(snapshot.invoke(saved, old), constructor.newInstance(old, owner.getUUID(), token,
+                    System.currentTimeMillis() - TimeUnit.DAYS.toMillis(days) - 1_000));
+        }
+
+        List<ItemStack> inputs = List.of(film, new ItemStack(Items.LAPIS_LAZULI), new ItemStack(Items.GOLD_INGOT),
+                new ItemStack(Items.REDSTONE), new ItemStack(Items.IRON_INGOT), new ItemStack(Items.COAL));
+        require(matches(recipe, CraftingInput.of(3, 2, inputs), level), "Real ingredients did not match reborn_maid");
+        BlockPos output = pos.offset(0, 0, 2);
+        recipe.getClass().getMethod("spawnOutputEntity", ServerLevel.class, BlockPos.class, List.class)
+                .invoke(recipe, level, output, inputs);
+        var spawned = level.getEntitiesOfClass(TamableAnimal.class, new AABB(output).inflate(0.5),
+                animal -> animal.getType() == type && animal.isAlive());
+        require(spawned.size() == 1, "Altar did not add exactly one live native maid; found " + spawned.size());
+        TamableAnimal revived = spawned.getFirst();
+        UUID target = revived.getUUID();
+        require(!target.equals(old) && revived.isOwnedBy(owner) && level.getEntity(target) == revived,
+                "Altar did not add a new same-owner maid UUID");
+        require(snapshot.invoke(saved, old) == null && Files.notExists(oldPath), "Old Showcase record was not retired");
+        Object transferred = snapshot.invoke(saved, target);
+        Path targetPath = record(records, target);
+        MaidAppearance current = (MaidAppearance) appearance.invoke(maids, revived, transferred);
+        if (expired) {
+            require(transferred == null && Files.notExists(targetPath) && current.model().isEmpty()
+                    && current.texture().isEmpty() && current.mode() == ServerConfig.getShowcaseDefaultMaidMode(),
+                    "Expired maid resurrected with a Showcase appearance");
+        } else {
+            require(transferred != null && deathField.get(transferred) == null && Files.isRegularFile(targetPath),
+                    "Eligible look was not rebound to the new UUID with a live record");
+            JsonObject persisted = read(targetPath);
+            require(persisted.get("model").getAsString().equals(MODEL)
+                    && persisted.get("texture").getAsString().equals(TEXTURE), "Rebound record changed appearance");
+            requireDirectory(current, revived);
+        }
+        return (expired ? "EXPIRED" : "ELIGIBLE") + ": " + old + " -> " + target + "; old record retired; "
+                + (expired ? "no transferred appearance (native maid alive)" : "PUBLIC DIRECTORY " + MODEL + "/" + TEXTURE)
+                + ".\n";
+    }
+
+    @SuppressWarnings("unchecked") // The registered recipe was confirmed to be Tsumugi's CraftingInput altar recipe.
+    private static boolean matches(Recipe<?> recipe, CraftingInput input, ServerLevel level) {
+        return ((Recipe<CraftingInput>) recipe).matches(input, level);
+    }
+
+    private static ItemStack takeFilm(ServerPlayer owner) {
+        var inventory = owner.getInventory();
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+            var item = inventory.getItem(slot);
+            if (FILM.equals(BuiltInRegistries.ITEM.getKey(item.getItem()))) return inventory.removeItem(slot, 1);
+        }
+        throw new IllegalStateException("Native tombstone loot did not contain a maid film");
+    }
+
+    private static void requireDirectory(MaidAppearance look, TamableAnimal maid) {
+        require(look.maid().equals(maid.getUUID()) && look.entityId() == maid.getId() && look.mode() == Mode.PUBLIC
+                && look.model().equals(MODEL) && look.texture().equals(TEXTURE), "Unexpected directory appearance: " + look);
+    }
+
+    private static Path record(Path directory, UUID maid) {
+        return directory.resolve("maid-" + maid + ".json");
+    }
+
+    private static JsonObject read(Path path) throws IOException {
+        return JsonParser.parseString(Files.readString(path)).getAsJsonObject();
+    }
+
+    private static Field field(Class<?> type, String name) throws ReflectiveOperationException {
+        Field field = type.getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
+    }
+
+    private static Method method(Class<?> type, String name, Class<?>... args) throws ReflectiveOperationException {
+        Method method = type.getDeclaredMethod(name, args);
+        method.setAccessible(true);
+        return method;
+    }
+
+    private static void require(boolean condition, String failure) {
+        if (!condition) throw new IllegalStateException(failure);
+    }
+}

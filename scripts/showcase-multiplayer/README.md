@@ -27,6 +27,8 @@ python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$CFS" --mod "$CLIENT"
 python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$CFS" --mod "$CLIENT" --server-mod "$SERVER" --native --experience --bundled-models --model-motion
 ```
 
+Add `--maid-resurrection` to `--maid-item-smoke` to check native death, the owner looting the film, and the registered altar recipe's output with both fresh and aged death timestamps. The fixture calls the registered recipe directly; it does not replay block placement or player altar interactions.
+
 The latter two use a test-only action fixture in an ordinary dedicated server because XaeroLib needs the normal lifecycle. Production must not include fixture JARs. To create the exact per-side inputs without starting Minecraft, call [cfs_modpack.py](<cfs_modpack.py>) with `"$CFS" NEW_STAGING_DIRECTORY --mod "$CLIENT" --server-mod "$SERVER"`.
 
 ```sh

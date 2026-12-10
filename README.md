@@ -15,7 +15,9 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 
 OP 可在 **Y → 服务器管理 → 服务器设置 → 公开外观过期天数** 配置 `PublicLookExpiryDays`。默认 14 天，填 `0` 永久保留。在线不计入离线时长；升级前没有在线时间的记录从首次启用新版起获得完整宽限期。过期后撤回玩家公开外观，下次进入公开模式显示服务器默认模型；仅在无人使用时清理上传正文，不影响女仆外观、服务器目录模型或玩家本机原文件。
 
-客户端和服务端各自管理发布版本。当前公开模式要求双方使用 `appearance_v16`，模型正文仍使用 LOOK v5。发布版本相同不是协议检查的替代品；共装 LAN 的两包还必须接受同一个内嵌核心版本。缺少匹配频道时无法公开，仍可用本地外观；频道已匹配但尚未回复时，客户端会低频重试。详见[协议与安装矩阵](<docs/verification/showcase-split-compatibility.md>)。如果日志提示 Zstandard 加载故障，查看第一条 Showcase 异常的 `Caused by`，区分缺失本地库和接口版本冲突。
+OP 可在同一页面设置「女仆死亡后外观保留天数」：默认 1 天，`0` 永不过期。从实际死亡起按现实时间计时，停服期间也计时；期限内用死亡女仆的胶片复活会保留公开外观，超期后只撤回 Showcase 外观，不影响复活本身。区块卸载和收纳不计时；旧存档没有死亡记录的外观不追溯。
+
+客户端和服务端各自管理发布版本。当前公开模式要求双方使用 `appearance_v17`，模型正文仍使用 LOOK v5。发布版本相同不是协议检查的替代品；共装 LAN 的两包还必须接受同一个内嵌核心版本。缺少匹配频道时无法公开，仍可用本地外观；频道已匹配但尚未回复时，客户端会低频重试。详见[协议与安装矩阵](<docs/verification/showcase-split-compatibility.md>)。如果日志提示 Zstandard 加载故障，查看第一条 Showcase 异常的 `Caused by`，区分缺失本地库和接口版本冲突。
 
 ## 车万女仆
 
@@ -41,7 +43,7 @@ OP 从 **Y → 服务器管理** 查看这个世界已保存公开模型的玩�
 
 - 客户端 `config/openysm_showcase_client/`：`models/custom/` 和 `models/built/` 是本机模型来源；`exports/` 保存导出模型。`preferences/` 保存本地选择、按服务器区分的外观偏好和私人动作状态，`keys/` 保存客户端密钥。`cache/local-picker/` 是本机选模缓存，`cache/bodies/` 保存下载的目录模型，`cache/showcase-client/` 保存收到的公开运行包。
 - 服务端 `config/openysm_showcase_server/`：`public-models/` 是服主明确提供给玩家的目录；`keys/` 和 `cache/` 是服务端独有。`<world>/openysm_showcase_server/` 保存该世界的服务端身份、公开记录和动作状态。
-- 旧的「授权模型」功能已移除。客户端 `models/authorized/` 和服务端 `authorized-models/` 不再创建或扫描；旧文件原样保留，不会自动公开。服务端模型目录同步使用 `directory_v2`，需要两端都支持该频道；它与公开外观的 `appearance_v16` 是不同的频道。
+- 旧的「授权模型」功能已移除。客户端 `models/authorized/` 和服务端 `authorized-models/` 不再创建或扫描；旧文件原样保留，不会自动公开。服务端模型目录同步使用 `directory_v2`，需要两端都支持该频道；它与公开外观的 `appearance_v17` 是不同的频道。
 - 旧单体的 `config/openysm_showcase/`、原 TOML、旧世界目录与缓存均保留原位，不自动导入、公开或删除。若仍需要旧模型，只手动复制已确认用途的源文件；私有模型不要放进服务端的公开目录。不要删除模型来源、偏好、密钥或世界数据。
 
 ## 渲染与构建

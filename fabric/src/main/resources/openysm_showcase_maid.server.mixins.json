@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "org.openysm.showcase.fabric.mixin.maid.server",
+  "compatibilityLevel": "JAVA_25",
+  "plugin": "org.openysm.showcase.fabric.mixin.maid.MaidIntegrationMixinPlugin",
+  "mixins": ["MaidFilmMixin", "MaidAltarMixin"],
+  "injectors": {"defaultRequire": 1}
+}

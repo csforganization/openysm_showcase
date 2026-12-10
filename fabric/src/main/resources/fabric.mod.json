@@ -28,6 +28,7 @@
     "openysm_showcase.server.mixins.json",
     {"config": "openysm_showcase.client.mixins.json", "environment": "client"},
     "openysm_showcase_fabric.server.mixins.json",
+    "openysm_showcase_maid.server.mixins.json",
     {"config": "openysm_showcase_fabric.client.mixins.json", "environment": "client"},
     {"config": "openysm_showcase_maid.mixins.json", "environment": "client"}
   ],

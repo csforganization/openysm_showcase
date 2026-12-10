@@ -234,15 +234,16 @@ public final class ShowcaseClient {
     }
 
     public static long changeLimits(ManagerPage expected, Limits limits, Mode defaultMode, Mode defaultMaidMode,
-                                    int expiryDays) {
+                                    int publicLookExpiryDays, int maidDeathLookExpiryDays) {
         Session session = current;
         if (session == null || session.policy == null || !session.policy.operator() || expected == null
                 || limits == null || !limits.valid() || defaultMode == null || defaultMaidMode == null
-                || !validPublicLookExpiry(expiryDays)) return 0;
+                || !validPublicLookExpiry(publicLookExpiryDays) || !validMaidDeathLookExpiry(maidDeathLookExpiryDays)) return 0;
         long requestId = session.beginManagerRequest();
         return session.sendManagerRequest(requestId, new ChangeLimits(requestId, expected.page(), expected.limits(), limits,
                 expected.defaultMode(), defaultMode, expected.defaultMaidMode(), defaultMaidMode,
-                expected.publicLookExpiryDays(), expiryDays));
+                expected.publicLookExpiryDays(), publicLookExpiryDays,
+                expected.maidDeathLookExpiryDays(), maidDeathLookExpiryDays));
     }
 
     public static long revoke(int page, UUID owner, long revision) {

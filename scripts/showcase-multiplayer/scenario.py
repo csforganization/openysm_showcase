@@ -1865,7 +1865,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
     fields = ("uploadsGlobal", "uploadWindow", "pullsPerClient", "pullsGlobal")
     config_fields = ("UploadsGlobal", "UploadWindow", "PullsPerClient", "PullsGlobal")
     defaults, migrated, edited = (4, 4, 2, 16), (3, 2, 1, 5), (6, 5, 3, 24)
-    expiry_days = 14
+    expiry_days, maid_expiry_days = 14, 1
 
     def policy_matches(peers, packed, allow, knobs):
         expected = dict(zip(fields, map(str, knobs)))
@@ -1887,7 +1887,8 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
     def check_config(mb, allow, knobs):
         expected = dict(zip(config_fields, knobs), AllowUploads=allow, MaxUploadMB=mb,
                         DefaultAppearanceMode="LOCAL", DefaultMaidAppearanceMode="VANILLA",
-                        PersistAnimationState=False, PublicLookExpiryDays=expiry_days)
+                        PersistAnimationState=False, PublicLookExpiryDays=expiry_days,
+                        MaidDeathLookExpiryDays=maid_expiry_days)
         actual = tomllib.loads(config.read_text()).get("showcase")
         require(actual == expected, f"Expected persisted transfer settings {expected}, got {actual}")
 
@@ -1911,6 +1912,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
                     get(staff, "limitsViewport") == "240x160"
                     and get(staff, "limitsInputs") == ",".join(map(str, (mb, *knobs)))
                     and get(staff, "limitsExpiryDays") == str(expiry_days)
+                     and get(staff, "limitsMaidExpiryDays") == str(maid_expiry_days)
                     and get(staff, "limitsUploads") == str(allow).lower()
                     and get(staff, "limitsSaveActive") == "false")
 
@@ -1924,6 +1926,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
         await_state(f"{stage}: OP save acknowledged", lambda:
                     int(get(staff, "pages")) == before + 1 and get(staff, "managerStatus") == "updated"
                     and get(staff, "limitsExpiryDays") == str(expiry_days)
+                     and get(staff, "limitsMaidExpiryDays") == str(maid_expiry_days)
                     and get(staff, "limitsSaveActive") == "false")
         check_policy(stage, mb, allow, knobs)
 
@@ -2023,6 +2026,9 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
     action("limits-expiry 36501", staff)
     action("limits-try-invalid expiry", staff)
     action(f"limits-expiry {expiry_days}", staff)
+    action("limits-maid-expiry 36501", staff)
+    action("limits-try-invalid maid-expiry", staff)
+    action(f"limits-maid-expiry {maid_expiry_days}", staff)
     # A reply to this later request fences any earlier replies on the same connection.
     raw_cap_probe(staff, "stale-baseline", LOW_UPLOAD_BYTES, "limits_changed", 128 * mib)
     require(int(get(staff, "pages")) == wire_pages + 1 and config.read_bytes() == unchanged_config
@@ -2034,6 +2040,10 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
     note("At 240x160 the OP edited each control. Invalid drafts disabled Save and left the policy and config unchanged. The server denied an ordinary wire change and rejected a stale OP baseline.")
 
     save_limits("fractional-cap", 0.125, True, edited)
+    maid_expiry_days = 0
+    action(f"limits-maid-expiry {maid_expiry_days}", staff)
+    save_limits("maid-expiry-disabled", 0.125, True, edited)
+    note("At 240x160 maid expiry defaulted to 1, rejected out-of-range input, and saved 0 independently of the player's 14 days.")
     expiry_days = 0
     action(f"limits-expiry {expiry_days}", staff)
     save_limits("expiry-disabled", 0.125, True, edited)
@@ -2276,7 +2286,7 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
         actual = tomllib.loads(config.read_text())["showcase"]
         require(actual == dict(DefaultAppearanceMode=mode, DefaultMaidAppearanceMode="VANILLA",
                                AllowUploads=True, MaxUploadMB=cap, PersistAnimationState=False, PublicLookExpiryDays=14,
-                               UploadsGlobal=4, UploadWindow=4, PullsPerClient=2, PullsGlobal=16),
+                               MaidDeathLookExpiryDays=1, UploadsGlobal=4, UploadWindow=4, PullsPerClient=2, PullsGlobal=16),
                 f"Unexpected TOML settings: {actual}")
 
     def mode_is(role, mode, kind="VANILLA"):
@@ -2326,8 +2336,8 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
              and get(role, "managerDefaultMode") == mode and get(role, "limitsDefaultMode") == mode
              and get(role, "limitsInputs") == f"{cap},4,4,2,16" and get(role, "limitsSaveActive") == "false")
 
-    wait("generation 16 peers start in Local", lambda: all(
-        get(role, "protocolGeneration") == "16" and get(role, "policyDefaultMaidMode") == "VANILLA"
+    wait("generation 17 peers start in Local", lambda: all(
+        get(role, "protocolGeneration") == "17" and get(role, "policyDefaultMaidMode") == "VANILLA"
         and mode_is(role, "LOCAL") for role in roles))
     settings("LOCAL", 8)
     wait("the retained local source is indexed", lambda: get(PUBLISHER, "localSource") == "true")
@@ -2632,9 +2642,9 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     def stays_original(role, index):
         return get(role, f"draw{index}") == original[role][index] and not get(role, f"model{index}")
 
-    wait("generation 16 negotiates initial Vanilla maids and Local players", lambda: all(
+    wait("generation 17 negotiates initial Vanilla maids and Local players", lambda: all(
         get(role, "policy") == "true" and get(role, "operator") == "false"
-        and get(role, "protocolGeneration") == "16" and get(role, "defaultMaidMode") == "VANILLA"
+        and get(role, "protocolGeneration") == "17" and get(role, "defaultMaidMode") == "VANILLA"
         and get(role, "defaultMode") == "LOCAL" and get(role, "persistActions") == "false" for role in (owner, observer)))
     config = work / "server/config/openysm_showcase_server-server.toml"
     initial_config = tomllib.loads(config.read_text())["showcase"]
@@ -3109,8 +3119,8 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     server("maid-save")
     signals, watch = reboot()
     maid_default("VANILLA")
-    wait("fresh generation 16 maid clients are ordinary again", lambda: all(
-         get(role, "policy") == "true" and get(role, "protocolGeneration") == "16" and get(role, "operator") == "false"
+    wait("fresh generation 17 maid clients are ordinary again", lambda: all(
+         get(role, "policy") == "true" and get(role, "protocolGeneration") == "17" and get(role, "operator") == "false"
          for role in peers))
     server("maid-stage")
     wait("both restarted clients reach the saved platform", lambda: all(get(role, "onStage") == "true" for role in peers))

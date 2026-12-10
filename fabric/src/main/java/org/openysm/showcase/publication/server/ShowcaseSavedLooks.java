@@ -40,11 +40,13 @@ final class ShowcaseSavedLooks {
         private final Entry entry;
         private long lastOnlineMillis;
         private boolean activityDirty;
+        private MaidDeath maidDeath;
 
-        private Snapshot(long revision, Entry entry, long lastOnlineMillis) {
+        private Snapshot(long revision, Entry entry, long lastOnlineMillis, MaidDeath maidDeath) {
             this.revision = revision;
             this.entry = entry;
             this.lastOnlineMillis = lastOnlineMillis;
+            this.maidDeath = maidDeath;
         }
 
         long revision() { return revision; }
@@ -57,7 +59,13 @@ final class ShowcaseSavedLooks {
         }
     }
 
-    private record Stored(Entry entry, long lastOnlineMillis) {}
+    record MaidDeath(UUID subject, UUID owner, UUID token, long millis) {
+        boolean expired(long now, int days) {
+            return days > 0 && millis <= now - TimeUnit.DAYS.toMillis(days);
+        }
+    }
+
+    private record Stored(Entry entry, long lastOnlineMillis, MaidDeath maidDeath) {}
 
     record Entry(String model, String texture, UUID blob, LookPackage.Descriptor body, String name,
                  LookProtocol.Mode maidMode) {
@@ -110,7 +118,9 @@ final class ShowcaseSavedLooks {
                 }
                 Stored stored = read(file, maid);
                 if (stored != null) (maid ? maids : entries).put(target,
-                        new Snapshot(nextRevision(), stored.entry(), stored.lastOnlineMillis()));
+                        new Snapshot(nextRevision(), stored.entry(), stored.lastOnlineMillis(),
+                                maid && stored.maidDeath() != null && target.equals(stored.maidDeath().subject())
+                                        ? stored.maidDeath() : null));
                 else complete = false;
             }
         }
@@ -147,6 +157,53 @@ final class ShowcaseSavedLooks {
     Snapshot maidSnapshot(UUID maid) { return maids.get(maid); }
     Map<UUID, Snapshot> maidSnapshots() { return Map.copyOf(maids); }
 
+    MaidDeath recordMaidDeath(UUID subject, UUID owner, long now) {
+        Snapshot saved = maids.get(subject);
+        if (saved == null || saved.entry().model().isEmpty()
+                || saved.entry().effectiveMaidMode() != LookProtocol.Mode.PUBLIC) return null;
+        if (saved.maidDeath != null) return saved.maidDeath;
+        MaidDeath death = new MaidDeath(subject, owner, UUID.randomUUID(), now);
+        if (!writeRecord(subject, saved.entry(), true, 0, death)) return null;
+        saved.maidDeath = death;
+        return death;
+    }
+
+    MaidDeath maidDeath(UUID subject) {
+        Snapshot saved = maids.get(subject);
+        return saved == null ? null : saved.maidDeath;
+    }
+
+    List<UUID> expiredMaids(long now, int days) {
+        if (days == 0) return List.of();
+        return maids.entrySet().stream().filter(item -> item.getValue().maidDeath != null
+                && item.getValue().maidDeath.expired(now, days)).map(Map.Entry::getKey).toList();
+    }
+
+    boolean reviveMaid(MaidDeath death, UUID target) {
+        UUID subject = death.subject();
+        Snapshot saved = maids.get(subject);
+        if (saved == null || saved.maidDeath != death) return false;
+        if (subject.equals(target)) {
+            if (!writeRecord(subject, saved.entry(), true, 0)) return false;
+            saved.maidDeath = null;
+            return true;
+        }
+        if (maids.containsKey(target)) return false;
+        Path destination = recordPath(target, true);
+        if (!Files.notExists(destination, NOFOLLOW_LINKS)) return false;
+        try {
+            // The death marker names its original subject. Renaming atomically consumes it: a reload
+            // under the new UUID treats the appearance record as live without writing a second record.
+            Files.move(recordPath(subject, true), destination, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException failure) {
+            OpenYsmShowcase.LOGGER.warn("[Showcase] Could not rebind a revived maid appearance", failure);
+            return false;
+        }
+        maids.remove(subject);
+        maids.put(target, new Snapshot(nextRevision(), saved.entry(), 0, null));
+        return true;
+    }
+
     /** A saved descriptor is only a lookup hint; the body must still be verified before reuse. */
     Entry findBody(LookPackage.Descriptor wanted) {
         for (Snapshot saved : entries.values()) {
@@ -171,6 +228,7 @@ final class ShowcaseSavedLooks {
             JsonObject record = GSON.fromJson(new String(bytes, StandardCharsets.UTF_8), JsonObject.class);
             if (record == null) return null;
             Entry entry = GSON.fromJson(record, Entry.class);
+            if (entry == null || !entry.valid(maid)) return null;
             var mode = record.get("maidMode");
             if (mode != null && !mode.isJsonNull() && entry.maidMode() == null) return null;
             long lastOnline = 0;
@@ -184,7 +242,17 @@ final class ShowcaseSavedLooks {
                     }
                 }
             }
-            return entry.valid(maid) ? new Stored(entry, lastOnline) : null;
+            MaidDeath maidDeath = null;
+            if (maid && record.get("maidDeath") instanceof JsonObject marker) {
+                try {
+                    MaidDeath parsed = GSON.fromJson(marker, MaidDeath.class);
+                    if (parsed != null && parsed.subject() != null && parsed.token() != null && parsed.millis() > 0
+                            && !entry.model().isEmpty() && entry.effectiveMaidMode() == LookProtocol.Mode.PUBLIC) maidDeath = parsed;
+                } catch (JsonParseException ignored) {
+                    // Invalid optional metadata is not evidence that a maid died.
+                }
+            }
+            return new Stored(entry, lastOnline, maidDeath);
         } catch (IOException | JsonParseException failure) {
             OpenYsmShowcase.LOGGER.warn("[Showcase] Could not read a saved appearance", failure);
             return null;
@@ -209,8 +277,9 @@ final class ShowcaseSavedLooks {
         if (old.model().isEmpty() || maid && old.effectiveMaidMode() != LookProtocol.Mode.PUBLIC) return false;
         if (old.texture().equals(texture)) return true;
         Entry updated = new Entry(old.model(), texture, old.blob(), old.body(), old.name(), old.maidMode());
-        if (!updated.valid(maid) || !writeRecord(subject, updated, maid, expected.lastOnlineMillis())) return false;
-        index.put(subject, new Snapshot(expected.revision(), updated, expected.lastOnlineMillis()));
+        if (!updated.valid(maid)
+                || !writeRecord(subject, updated, maid, expected.lastOnlineMillis(), expected.maidDeath)) return false;
+        index.put(subject, new Snapshot(expected.revision(), updated, expected.lastOnlineMillis(), expected.maidDeath));
         return true;
     }
 
@@ -221,15 +290,20 @@ final class ShowcaseSavedLooks {
         if (!entry.valid(maid) || entries.size() + maids.size() >= MAX_RECORDS && previous == null) return false;
         long lastOnline = maid ? 0 : System.currentTimeMillis();
         if (!writeRecord(target, entry, maid, lastOnline)) return false;
-        index.put(target, new Snapshot(nextRevision(), entry, lastOnline));
+        index.put(target, new Snapshot(nextRevision(), entry, lastOnline, null));
         return true;
     }
 
     private boolean writeRecord(UUID target, Entry entry, boolean maid, long lastOnlineMillis) {
+        return writeRecord(target, entry, maid, lastOnlineMillis, null);
+    }
+
+    private boolean writeRecord(UUID target, Entry entry, boolean maid, long lastOnlineMillis, MaidDeath maidDeath) {
         Path temp = null;
         try {
             var record = GSON.toJsonTree(entry).getAsJsonObject();
             if (!maid && lastOnlineMillis > 0) record.addProperty("lastOnlineMillis", lastOnlineMillis);
+            if (maidDeath != null) record.add("maidDeath", GSON.toJsonTree(maidDeath));
             byte[] bytes = GSON.toJson(record).getBytes(StandardCharsets.UTF_8);
             if (bytes.length > MAX_RECORD_BYTES) return false;
             temp = Files.createTempFile(directory, "record-", ".tmp");

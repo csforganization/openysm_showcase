@@ -204,6 +204,8 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
                     Signals.write("maid-creative-slot", id + "=" + stack.getCount());
                 }
             }
+            case "maid-resurrection" -> CfsResurrectionFixture.run(server,
+                    java.util.UUID.fromString(input[1]), java.util.UUID.fromString(input[2]));
             case "maid-spawn" -> {
                 var level = server.overworld();
                 var owner = server.getPlayerList().getPlayer("Publisher");

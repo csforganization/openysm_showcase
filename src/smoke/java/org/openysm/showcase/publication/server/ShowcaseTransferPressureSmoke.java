@@ -15,6 +15,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
@@ -75,6 +76,7 @@ public final class ShowcaseTransferPressureSmoke {
                     fixture.partialSavedIndex();
                     fixture.sharedAfterRestart();
                     fixture.inactivePlayerLooks();
+                    fixture.deadMaidLooks();
                     fixture.maidTextures();
                 }
             }
@@ -756,6 +758,55 @@ public final class ShowcaseTransferPressureSmoke {
             await(() -> files.reservedBytes() == 0);
             check(Files.notExists(savedBody), "unreferenced body retires through existing transfer cleanup");
             System.out.println("Showcase offline expiry passed: rollout grace, exact boundary, restart, permanent and maid sharing");
+        }
+
+        void deadMaidLooks() throws Exception {
+            UUID owner = new UUID(4, 1), dead = new UUID(4, 2), alive = new UUID(4, 3), revived = new UUID(4, 4);
+            var model = pack(10_202, 32, 32);
+            Path staging = files.reservePackage(model.bytes().length);
+            Files.write(staging, model.bytes());
+            Path body = files.preservePackage(staging);
+            var entry = new ShowcaseSavedLooks.Entry("fixture", "skin0", files.preservedId(body), model.descriptor());
+            check(files.saved.put(owner, entry) && files.saved.putMaid(dead, entry) && files.saved.putMaid(alive, entry),
+                    "player and both maids share a saved body");
+            long deathTime = 1_800_000_000_000L, due = deathTime + TimeUnit.DAYS.toMillis(1);
+            var death = files.saved.recordMaidDeath(dead, owner, deathTime);
+            check(death != null && files.saved.recordMaidDeath(dead, owner, deathTime + 500) == death,
+                    "repeated death observations cannot reset the clock or proof");
+            check(files.saved.expiredMaids(due - 1, 1).isEmpty()
+                            && files.saved.expiredMaids(due, 1).equals(List.of(dead))
+                            && files.saved.expiredMaids(due, 0).isEmpty(),
+                    "only the dead maid expires at exactly 24 hours; zero is permanent");
+            transfers.close();
+            check(files.close().get(5, TimeUnit.SECONDS), "persist death fixture before restart");
+            reopen();
+            var loaded = files.saved.maidDeath(dead);
+            check(death.equals(loaded) && files.saved.maidDeath(alive) == null, "death proof and clock survived restart");
+            check(!files.saved.reviveMaid(loaded, alive) && files.saved.reviveMaid(loaded, revived)
+                            && !files.saved.reviveMaid(loaded, dead), "revival cannot overwrite or replay");
+            check(entry.equals(files.saved.maidSnapshot(revived).entry()) && files.saved.maidDeath(revived) == null,
+                    "revival keeps the original look but clears the death clock");
+            transfers.close();
+            check(files.close().get(5, TimeUnit.SECONDS), "persist rebound appearance before restart");
+            reopen();
+            check(files.saved.maidSnapshot(dead) == null && entry.equals(files.saved.maidSnapshot(revived).entry())
+                            && files.saved.maidDeath(revived) == null, "rebound record remains live and single after restart");
+            check(files.saved.recordMaidDeath(revived, owner, due) != null && files.saved.removeMaid(revived),
+                    "subsequent death can be retired independently");
+            transfers.retireSaved(entry);
+            check(Files.isRegularFile(body) && files.saved.references(entry.blob()), "expiry leaves shared player and maid model usable");
+            check(files.saved.removeMaid(alive) && files.saved.remove(owner), "clean up the remaining fixture references");
+            transfers.retireSaved(entry);
+            await(() -> files.reservedBytes() == 0);
+            check(Files.notExists(body), "normal reference cleanup retires the final body");
+            Path invalid = files.saved.directory.resolve("maid-" + dead + ".json");
+            Files.writeString(invalid, "{\"maidDeath\":{\"subject\":\"" + dead + "\",\"token\":\"" + death.token()
+                    + "\",\"millis\":" + deathTime + "}}");
+            var scanned = new ShowcaseSavedLooks(files.saved.directory.getParent());
+            check(!scanned.complete() && scanned.maidSnapshot(dead) == null,
+                    "a death marker cannot make a malformed appearance index entry valid or crash reload");
+            Files.delete(invalid);
+            System.out.println("Showcase dead maid retention passed: boundary, permanent, restart, one-shot revival, shared body and malformed record.");
         }
 
         void maidTextures() throws Exception {

@@ -33,6 +33,7 @@ import org.openysm.showcase.publication.LookProtocol.Pull;
 import org.openysm.showcase.publication.LookProtocol.Reply;
 import org.openysm.showcase.publication.LookProtocol.UploadResult;
 import org.openysm.showcase.publication.server.ShowcaseSavedLooks.Entry;
+import org.openysm.showcase.publication.server.ShowcaseSavedLooks.MaidDeath;
 import org.openysm.showcase.publication.server.ShowcaseSavedLooks.Snapshot;
 import org.openysm.showcase.publication.server.ShowcaseServer.Peer;
 import org.openysm.showcase.publication.server.ShowcaseTransfers.Content;
@@ -58,6 +59,7 @@ final class ShowcaseMaidServer {
     private final Map<Peer, Editor> editors = new HashMap<>();
     // Only public saved looks can acquire playback. One binding per saved maid, including across reloads.
     private final Map<UUID, MaidPlayback> playback = new HashMap<>();
+    private long nextDeathSweep;
 
     ShowcaseMaidServer(ShowcaseFiles files, ShowcaseTransfers transfers, ShowcaseMotionStore motion, Function<UUID, Peer> peers) {
         this.files = files;
@@ -534,7 +536,36 @@ final class ShowcaseMaidServer {
         }
     }
 
+    void scheduleDeathSweep() { nextDeathSweep = 0; }
+
+    void sweepDeaths(MinecraftServer server, long monotonicNow, int days) {
+        if (nextDeathSweep != 0 && monotonicNow - nextDeathSweep < 0) return;
+        nextDeathSweep = monotonicNow + TimeUnit.MINUTES.toNanos(1);
+        for (UUID id : files.saved.expiredMaids(System.currentTimeMillis(), days)) restore(server, id);
+    }
+
+    @Nullable MaidDeath recordDeath(TamableAnimal maid) {
+        var owner = maid.getOwnerReference();
+        return files.saved.recordMaidDeath(maid.getUUID(), owner == null ? null : owner.getUUID(), System.currentTimeMillis());
+    }
+
+    void revive(MinecraftServer server, TamableAnimal maid, UUID subject, UUID token, int days) {
+        if (!liveMaid(maid) || maid.getOwnerReference() == null) return;
+        MaidDeath death = files.saved.maidDeath(subject);
+        if (death == null || !death.token().equals(token) || !maid.getOwnerReference().getUUID().equals(death.owner())) return;
+        if (death.expired(System.currentTimeMillis(), days)) {
+            restore(server, subject);
+            return;
+        }
+        Snapshot previous = files.saved.maidSnapshot(subject);
+        UUID target = maid.getUUID();
+        if (!files.saved.reviveMaid(death, target)) return;
+        committed(subject, previous, null);
+        broadcast(maid, appearance(maid, files.saved.maidSnapshot(target)), null, false);
+    }
+
     void died(TamableAnimal maid) {
+        recordDeath(maid);
         UUID id = maid.getUUID();
         MaidPlayback state = playback.get(id);
         if (state == null || !state.matches(maid)) return;

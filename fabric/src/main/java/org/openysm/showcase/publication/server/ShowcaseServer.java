@@ -50,6 +50,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.openysm.showcase.publication.LookProtocol.MAX_ACTION_TICKS;
 import static org.openysm.showcase.publication.LookProtocol.PAGE_ROWS;
+import static org.openysm.showcase.publication.LookProtocol.validMaidDeathLookExpiry;
 import static org.openysm.showcase.publication.LookProtocol.validPublicLookExpiry;
 
 /** The server thread owns all connection, publication, tracking and policy state. */
@@ -73,6 +74,7 @@ public final class ShowcaseServer {
     private Mode defaultMode = ServerConfig.getShowcaseDefaultMode();
     private Mode defaultMaidMode = ServerConfig.getShowcaseDefaultMaidMode();
     private int publicLookExpiryDays = ServerConfig.getPublicLookExpiryDays();
+    private int maidDeathLookExpiryDays = ServerConfig.getMaidDeathLookExpiryDays();
     private Defaults defaults = currentDefaults();
     private int untilPolicyPoll = POLICY_POLL_TICKS;
     private int untilMotionCheckpoint = MOTION_CHECKPOINT_TICKS;
@@ -141,6 +143,20 @@ public final class ShowcaseServer {
             ShowcaseServer state = SERVERS.get(server);
             if (state != null) state.tick();
         });
+    }
+
+    /** Called only for the film emitted by Tsumugi's actual death/tombstone path. */
+    public static UUID maidDeathFilmToken(TamableAnimal maid) {
+        if (!(maid.level() instanceof ServerLevel level) || !MaidIntegration.isMaid(maid)) return null;
+        ShowcaseServer state = SERVERS.get(level.getServer());
+        var death = state == null ? null : state.maids.recordDeath(maid);
+        return death == null ? null : death.token();
+    }
+
+    public static void maidRevivedFromFilm(TamableAnimal maid, UUID subject, UUID token) {
+        if (!(maid.level() instanceof ServerLevel level) || !MaidIntegration.isMaid(maid)) return;
+        ShowcaseServer state = SERVERS.get(level.getServer());
+        if (state != null) state.maids.revive(state.server, maid, subject, token, ServerConfig.getMaidDeathLookExpiryDays());
     }
 
     /** Allows an operator to retire a saved look even after the maid has been permanently removed. */
@@ -745,6 +761,7 @@ public final class ShowcaseServer {
         refreshInspections();
         long now = System.nanoTime();
         maids.tick(now);
+        maids.sweepDeaths(server, now, maidDeathLookExpiryDays);
         if (--untilMotionCheckpoint == 0) {
             untilMotionCheckpoint = MOTION_CHECKPOINT_TICKS;
             checkpointMotion();
@@ -836,9 +853,10 @@ public final class ShowcaseServer {
         Mode initial = ServerConfig.getShowcaseDefaultMode();
         Mode initialMaid = ServerConfig.getShowcaseDefaultMaidMode();
         int expiry = ServerConfig.getPublicLookExpiryDays();
+        int maidExpiry = ServerConfig.getMaidDeathLookExpiryDays();
         if (!limits.equals(current) || defaultMode != initial || defaultMaidMode != initialMaid
-                || publicLookExpiryDays != expiry) {
-            applySettings(current, initial, initialMaid, expiry);
+                || publicLookExpiryDays != expiry || maidDeathLookExpiryDays != maidExpiry) {
+            applySettings(current, initial, initialMaid, expiry, maidExpiry);
         }
     }
 
@@ -847,7 +865,7 @@ public final class ShowcaseServer {
         if (!operator(peer)) {
             sendPolicy(peer);
             send(peer, new ManagerPage(requestId, 0, false, limits, defaultMode, defaultMaidMode,
-                    publicLookExpiryDays, "denied", List.of()));
+                    publicLookExpiryDays, maidDeathLookExpiryDays, "denied", List.of()));
             return;
         }
         refreshSettings();
@@ -862,25 +880,28 @@ public final class ShowcaseServer {
     private String changeSettings(Peer actor, ChangeLimits change) {
         Limits requested = change.limits();
         int requestedExpiry = change.publicLookExpiryDays();
-        if (!requested.valid() || !validPublicLookExpiry(requestedExpiry)) {
-            OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} requested invalid limits or public-look expiry {}", actor.id, requestedExpiry);
+        int requestedMaidExpiry = change.maidDeathLookExpiryDays();
+        if (!requested.valid() || !validPublicLookExpiry(requestedExpiry) || !validMaidDeathLookExpiry(requestedMaidExpiry)) {
+            OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} requested invalid settings (player expiry {}, maid death expiry {})",
+                    actor.id, requestedExpiry, requestedMaidExpiry);
             return "invalid_limits";
         }
         if (!limits.equals(change.expected()) || defaultMode != change.expectedMode()
-                || defaultMaidMode != change.expectedMaidMode() || publicLookExpiryDays != change.expectedPublicLookExpiryDays()) return "limits_changed";
+                || defaultMaidMode != change.expectedMaidMode() || publicLookExpiryDays != change.expectedPublicLookExpiryDays()
+                || maidDeathLookExpiryDays != change.expectedMaidDeathLookExpiryDays()) return "limits_changed";
         try {
-            ServerConfig.saveShowcaseSettings(requested, change.defaultMode(), change.defaultMaidMode(), requestedExpiry);
+            ServerConfig.saveShowcaseSettings(requested, change.defaultMode(), change.defaultMaidMode(), requestedExpiry, requestedMaidExpiry);
         } catch (RuntimeException e) {
             OpenYsmShowcase.LOGGER.warn("[Showcase] Operator {} could not save Showcase settings", actor.id, e);
             return "save_failed";
         }
-        OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} changed player default to {}, maid default to {}, expiry to {} days, and limits to {}",
-                actor.id, change.defaultMode(), change.defaultMaidMode(), requestedExpiry, requested);
-        applySettings(requested, change.defaultMode(), change.defaultMaidMode(), requestedExpiry);
+        OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} changed player default to {}, maid default to {}, player expiry to {} days, maid death expiry to {} days, and limits to {}",
+                actor.id, change.defaultMode(), change.defaultMaidMode(), requestedExpiry, requestedMaidExpiry, requested);
+        applySettings(requested, change.defaultMode(), change.defaultMaidMode(), requestedExpiry, requestedMaidExpiry);
         return "updated";
     }
 
-    private void applySettings(Limits next, Mode initial, Mode initialMaid, int expiryDays) {
+    private void applySettings(Limits next, Mode initial, Mode initialMaid, int expiryDays, int maidExpiryDays) {
         boolean limitsChanged = !limits.equals(next);
         limits = next;
         if (!next.persistActions() && motion.enabled()) {
@@ -891,6 +912,10 @@ public final class ShowcaseServer {
         motion.setEnabled(next.persistActions());
         defaultMode = initial;
         defaultMaidMode = initialMaid;
+        if (maidDeathLookExpiryDays != maidExpiryDays) {
+            maidDeathLookExpiryDays = maidExpiryDays;
+            maids.scheduleDeathSweep();
+        }
         if (publicLookExpiryDays != expiryDays) {
             publicLookExpiryDays = expiryDays;
             expiredRestoreBlocked.removeIf(owner -> {
@@ -931,7 +956,7 @@ public final class ShowcaseServer {
         int from = page * PAGE_ROWS;
         int to = Math.min(rows.size(), from + PAGE_ROWS);
         send(actor, new ManagerPage(requestId, page, to < rows.size(), limits, defaultMode, defaultMaidMode,
-                publicLookExpiryDays, status, rows.subList(from, to)));
+                publicLookExpiryDays, maidDeathLookExpiryDays, status, rows.subList(from, to)));
     }
 
     private Row savedRow(UUID owner, ShowcaseSavedLooks.Snapshot snapshot) {
