@@ -72,7 +72,8 @@ def main():
         env = {key: value for key, value in os.environ.items()
                if key not in ("JDK_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH")}
         subprocess.run([java, "--enable-native-access=ALL-UNNAMED", "-Xcheck:jni",
-                        f"-Djava.library.path={work / 'no-native-libraries'}", "-cp", os.pathsep.join(map(str, (bindings, archive))),
+                        f"-Djava.io.tmpdir={work}", f"-Djava.library.path={work / 'no-native-libraries'}",
+                        "-cp", os.pathsep.join(map(str, (bindings, archive))),
                         "Probe.java", str(archive), RESOURCES[target]], cwd=work, env=env, check=True)
 
 

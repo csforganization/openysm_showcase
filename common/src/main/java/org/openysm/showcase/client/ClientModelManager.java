@@ -157,7 +157,6 @@ public class ClientModelManager {
         public final long hash1;
         public final long hash2;
         public final String modelId;
-        public final boolean isAuth;
         public final int isCustomSkinModel;
         public final int version;
 
@@ -167,12 +166,11 @@ public class ClientModelManager {
         public boolean downloadComplete;
         public final int generation;
 
-        public ServerModelContext(long hash1, long hash2, String modelId, boolean isAuth, int isCustomSkinModel, int version, int generation) {
+        public ServerModelContext(long hash1, long hash2, String modelId, int isCustomSkinModel, int version, int generation) {
             this.uuid = new UUID(hash1, hash2);
             this.hash1 = hash1;
             this.hash2 = hash2;
             this.modelId = modelId;
-            this.isAuth = isAuth;
             this.isCustomSkinModel = isCustomSkinModel;
             this.version = version;
             this.generation = generation;
@@ -194,7 +192,7 @@ public class ClientModelManager {
                 ClientModelInfo parsedBundle = YSMClientMapper.buildParsedBundle(rawModel, "default");
 
 
-                onModelDataReceived(parsedBundle, "default", true, false);
+                onModelDataReceived(parsedBundle, "default", true);
                 OpenYsmShowcase.LOGGER.info("[YSM] Successfully pushed Default Model to render queue.");
             } catch (Exception e) {
                 OpenYsmShowcase.LOGGER.error("[YSM] Failed to dispatch Default Model", e);
@@ -304,8 +302,7 @@ public class ClientModelManager {
         for (String id : refreshedIds) {
             var previous = lazyModelSources.get(id);
             var entry = snapshot.models().get(id);
-            if (entry != null && previous != null && previous.cacheFile().equals(entry.body())
-                    && previous.isAuth() == entry.model().isAuth()) continue;
+            if (entry != null && previous != null && previous.cacheFile().equals(entry.body())) continue;
             var discarded = map.remove(id);
             if (previous != null && ShowcaseClient.retainsLocalPublicationSource(id, previous.modelInfo().getModelHash())) {
                 retainPublicationSource(id, previous, discarded);
@@ -320,7 +317,7 @@ public class ClientModelManager {
                 localOnlyModelIds.remove(id);
             } else {
                 var source = new LazyModelSource(entry.body(), snapshot.key(), entry.model().getLoadedModelData(),
-                        entry.model().isAuth(), false);
+                        false);
                 lazyModelSources.put(id, source);
                 localOnlyModelIds.add(id);
                 map.put(id, new LazyModelAssembly(id, source));
@@ -343,7 +340,7 @@ public class ClientModelManager {
             try {
                 CachePayload payload = YsmCrypt.readInPlace(Files.readAllBytes(source.cacheFile()), source.key());
                 var parsed = parseCachedModel(payload, id);
-                var runtime = ModelAssemblyFactory.buildAssembly(parsed, false, source.isAuth());
+                var runtime = ModelAssemblyFactory.buildAssembly(parsed, false);
                 Minecraft.getInstance().execute(() -> {
                     if (retainedPublication == retained) retained.assembly = runtime;
                     else releaseModelAssembly(runtime);
@@ -566,9 +563,6 @@ public class ClientModelManager {
         List<ModelHash> modelsToRequest = new ArrayList<>();
 
         Set<String> validServerModelIds = new HashSet<>();
-        List<String> previousModelIds = new ArrayList<>();
-        List<String> updatedModelIds = new ArrayList<>();
-        List<Boolean> isAuthList = new ArrayList<>();
 
         for (int i = 0; i < unkSize; i++) {
             long hash1 = buf.readVarLong();
@@ -577,12 +571,11 @@ public class ClientModelManager {
             if (!deferredDirectory) cachedModelHashes.add(mHash);
 
             String modelId = buf.readString();
-            boolean isAuth = buf.readVarInt() == 1;// isAuth
+            buf.readVarInt(); // Reserved former authorization marker; keep the directory field order.
             int isCustomSkinModel = buf.readVarInt();// is misc/2_steve misc/1_alex
-//            System.out.println("Received model hash: " + mHash + ", id: " + modelId + ", unk1: " + isAuth + ", unk2: " + isCustomSkinModel);
             int version = buf.readVarInt(); // 对于文件夹未加密的模型，为65535
 
-            ServerModelContext ctx = new ServerModelContext(hash1, hash2, modelId, isAuth, isCustomSkinModel, version, generation);
+            ServerModelContext ctx = new ServerModelContext(hash1, hash2, modelId, isCustomSkinModel, version, generation);
             if (!ClientModelCatalog.isDirectoryKey(modelId) || BundledModels.reserved(modelId)) continue;
             if (deferredDirectory) {
                 if (!"default".equals(modelId)) deferredModels.put(modelId, ctx);
@@ -596,14 +589,7 @@ public class ClientModelManager {
                 continue;
             }
 
-            boolean alreadyInMemory = modelAssemblyMap != null && modelAssemblyMap.containsKey(modelId);
-
-            if (alreadyInMemory) {
-                previousModelIds.add(modelId);
-                updatedModelIds.add(modelId);
-                isAuthList.add(isAuth);
-                continue;
-            }
+            if (modelAssemblyMap != null && modelAssemblyMap.containsKey(modelId)) continue;
 
             File cachedFile = localCacheMap.get(ctx.uuid);
             boolean isFileValid = YSMClientCache.verifyFileContent(cachedFile, hash1, hash2);
@@ -692,19 +678,9 @@ public class ClientModelManager {
             }
         }
 
-        if (!modelsToRemove.isEmpty() || !previousModelIds.isEmpty()) {
-            boolean[] authArr = new boolean[isAuthList.size()];
-            for (int j = 0; j < isAuthList.size(); j++) {
-                authArr[j] = isAuthList.get(j);
-            }
-
-            onModelContextsUpdated(
-                    modelsToRemove.isEmpty() ? null : modelsToRemove.toArray(new String[0]),
-                    previousModelIds.isEmpty() ? null : previousModelIds.toArray(new String[0]),
-                    updatedModelIds.isEmpty() ? null : updatedModelIds.toArray(new String[0]),
-                    authArr
-            );
-            OpenYsmShowcase.LOGGER.info("[YSM] Cleaned up {} outdated models and updated {} existing models during sync.", modelsToRemove.size(), previousModelIds.size());
+        if (!modelsToRemove.isEmpty()) {
+            removeOutdatedModels(modelsToRemove);
+            OpenYsmShowcase.LOGGER.info("[YSM] Cleaned up {} outdated models during sync.", modelsToRemove.size());
         }
 
         syncStep = 3;
@@ -804,16 +780,6 @@ public class ClientModelManager {
     }
 
 
-    private static void parseAndLoadModel(CachePayload cachePayload, String modelId, boolean isAuth, int generation) {
-        try {
-            if (generation != modelLoadGeneration.get()) return;
-            var parsedBundle = parseCachedModel(cachePayload, modelId);
-            if (generation == modelLoadGeneration.get()) onModelDataReceived(parsedBundle, modelId, false, isAuth);
-        } catch (Exception e) {
-            OpenYsmShowcase.LOGGER.error("[YSM] Failed to parse and load model: " + modelId, e);
-        }
-    }
-
     static ClientModelInfo parseCachedModel(CachePayload cachePayload, String modelId) throws Exception {
         try (YSMBinaryDeserializer deserializer = new YSMBinaryDeserializer(cachePayload.data(), cachePayload.formatVersion())) {
             RawYsmModel rawModel = deserializer.deserializeKeepOpen();
@@ -840,7 +806,7 @@ public class ClientModelManager {
         var map = new Object2ReferenceOpenHashMap<>(modelAssemblyMap);
         ArrayList<ModelAssembly> discarded = new ArrayList<>();
         for (var entry : entries.values()) {
-            var previous = map.put(entry.modelId, new LazyModelAssembly(entry.modelId, placeholder, entry.isAuth, true));
+            var previous = map.put(entry.modelId, new LazyModelAssembly(entry.modelId, placeholder, true));
             if (previous != null) discarded.add(previous);
         }
         directoryCatalog = new DeferredDirectoryCatalog(serverConnection, token, cache, serverKey, clientKey, entries);
@@ -910,10 +876,10 @@ public class ClientModelManager {
             ServerModelInfo modelInfo = ModelInfoMapper.buildModelInfo(rawModel);
             if (context.generation != modelLoadGeneration.get()) return;
 
-            LazyModelSource source = new LazyModelSource(cacheFile, cacheKey, modelInfo, context.isAuth, true);
+            LazyModelSource source = new LazyModelSource(cacheFile, cacheKey, modelInfo, true);
             lazyModelSources.put(context.modelId, source);
             pendingModelQueue.add(new PendingModel(new LazyModelAssembly(context.modelId, source), context.modelId, source));
-            processModelData(null, context.modelId, false, context.isAuth);
+            processModelData(null, context.modelId, false);
         } catch (Exception e) {
             OpenYsmShowcase.LOGGER.error("[YSM] Failed to prepare lazy model: " + context.modelId, e);
         }
@@ -1223,72 +1189,32 @@ public class ClientModelManager {
         modelPackMap = newPackMap;
     }
 
-    private static void onModelContextsUpdated(String[] removedModelIds, String[] previousModelIds, String[] updatedModelIds, boolean[] isAuthArr) {
+    private static void removeOutdatedModels(List<String> removedModelIds) {
         Minecraft.getInstance().execute(() -> {
             Object2ReferenceOpenHashMap<String, ModelAssembly> map = new Object2ReferenceOpenHashMap<>(modelAssemblyMap);
-            if (removedModelIds != null) {
-                ArrayList<ModelAssembly> removed = new ArrayList<>(removedModelIds.length);
-                for (String str : removedModelIds) {
-                    ModelAssembly assembly = map.remove(str);
-                    lazyModelSources.remove(str);
-                    localOnlyModelIds.remove(str);
-                    loadingLazyModels.remove(str);
-                    synchronized (loadedLocalModelAccessLock) {
-                        loadedLocalModelAccess.remove(str);
-                    }
-                    if (assembly != null) {
-                        removed.add(assembly);
-                    }
+            ArrayList<ModelAssembly> removed = new ArrayList<>(removedModelIds.size());
+            for (String id : removedModelIds) {
+                ModelAssembly assembly = map.remove(id);
+                lazyModelSources.remove(id);
+                localOnlyModelIds.remove(id);
+                loadingLazyModels.remove(id);
+                synchronized (loadedLocalModelAccessLock) {
+                    loadedLocalModelAccess.remove(id);
                 }
-                Minecraft.getInstance().execute(() -> {
-                    for (ModelAssembly assembly : removed) {
-                        releaseModelAssembly(assembly);
-                    }
-                });
+                if (assembly != null) removed.add(assembly);
             }
-            if (previousModelIds != null) {
-                ModelAssembly[] modelAssemblies = new ModelAssembly[previousModelIds.length];
-                for (int i = 0; i < previousModelIds.length; i++) {
-                    modelAssemblies[i] = map.remove(previousModelIds[i]);
-                }
-                for (int i = 0; i < modelAssemblies.length; i++) {
-                    ModelAssembly modelAssembly = modelAssemblies[i];
-                    if (modelAssembly != null) {
-                        LazyModelSource source = lazyModelSources.remove(previousModelIds[i]);
-                        if (source != null) {
-                            lazyModelSources.put(updatedModelIds[i], source);
-                            synchronized (loadedLocalModelAccessLock) {
-                                loadedLocalModelAccess.remove(previousModelIds[i]);
-                                if (!(modelAssembly instanceof LazyModelAssembly)) {
-                                    loadedLocalModelAccess.put(updatedModelIds[i], Boolean.TRUE);
-                                }
-                            }
-                            if (modelAssembly instanceof LazyModelAssembly) {
-                                modelAssembly = new LazyModelAssembly(updatedModelIds[i], source);
-                            }
-                        }
-                        modelAssembly.getTextureRegistry().setAuthModel(isAuthArr[i]);
-                        map.put(updatedModelIds[i], modelAssembly);
-                    }
-                }
-            }
+            Minecraft.getInstance().execute(() -> removed.forEach(ClientModelManager::releaseModelAssembly));
             modelAssemblyMap = map;
-            if ((removedModelIds != null && removedModelIds.length > 0) || (previousModelIds != null && previousModelIds.length > 0)) {
-                forEachGuiWidget(guiWidget -> {
-                    guiWidget.onModelsLoaded(map);
-                });
-            }
+            forEachGuiWidget(guiWidget -> guiWidget.onModelsLoaded(map));
         });
     }
 
-    private static void onModelDataReceived(@Nullable ClientModelInfo parsedBundle, String modelId, boolean isPrimary, boolean isAuth) throws Exception {
+    private static void onModelDataReceived(@Nullable ClientModelInfo parsedBundle, String modelId, boolean isPrimary) throws Exception {
         if (isPrimary) {
-            pendingModelCallback = () -> {
-                processModelData(parsedBundle, modelId, true, false);
-            };
+            pendingModelCallback = () -> processModelData(parsedBundle, modelId, true);
         } else {
             runPendingModelCallback();
-            processModelData(parsedBundle, modelId, false, isAuth);
+            processModelData(parsedBundle, modelId, false);
         }
     }
 
@@ -1305,15 +1231,15 @@ public class ClientModelManager {
         }
     }
 
-    public static void processModelData(@Nullable ClientModelInfo parsedBundle, String modelId, boolean isPrimary, boolean isAuth) {
-        processModelData(parsedBundle, modelId, isPrimary, isAuth, null);
+    public static void processModelData(@Nullable ClientModelInfo parsedBundle, String modelId, boolean isPrimary) {
+        processModelData(parsedBundle, modelId, isPrimary, null);
     }
 
     private static void processModelData(@Nullable ClientModelInfo parsedBundle, String modelId, boolean isPrimary,
-                                         boolean isAuth, @Nullable LazyModelSource source) {
+                                         @Nullable LazyModelSource source) {
         if (parsedBundle != null) {
             try {
-                ModelAssembly runtimeModel = ModelAssemblyFactory.buildAssembly(parsedBundle, isPrimary, isAuth);
+                ModelAssembly runtimeModel = ModelAssemblyFactory.buildAssembly(parsedBundle, isPrimary);
                 pendingModelQueue.add(new PendingModel(runtimeModel, modelId, source));
                 if (isPrimary) {
                     localModelContext = runtimeModel;
@@ -1538,7 +1464,7 @@ public class ClientModelManager {
         }
     }
 
-    private record LazyModelSource(Path cacheFile, byte[] key, ServerModelInfo modelInfo, boolean isAuth, boolean alwaysLazy) {
+    private record LazyModelSource(Path cacheFile, byte[] key, ServerModelInfo modelInfo, boolean alwaysLazy) {
         private LazyModelSource {
             key = key.clone();
         }
@@ -1633,7 +1559,7 @@ public class ClientModelManager {
                     var parsed = parseCachedModel(cachePayload, modelId);
                     if (generation == modelLoadGeneration.get() && lazyModelSources.get(modelId) == source) {
                         runPendingModelCallback();
-                        processModelData(parsed, modelId, false, source.isAuth(), source);
+                        processModelData(parsed, modelId, false, source);
                     }
                 }
             } catch (Exception e) {
@@ -1662,12 +1588,12 @@ public class ClientModelManager {
         private final boolean explicitOnly;
 
         private LazyModelAssembly(String modelId, LazyModelSource source) {
-            this(modelId, source.modelInfo(), source.isAuth(), false);
+            this(modelId, source.modelInfo(), false);
         }
 
-        private LazyModelAssembly(String modelId, ServerModelInfo modelInfo, boolean isAuth, boolean explicitOnly) {
+        private LazyModelAssembly(String modelId, ServerModelInfo modelInfo, boolean explicitOnly) {
             super(null, Map.of(), Map.of(), createLazyResourceBundle(modelInfo), modelInfo,
-                    new ModelDisplayAssets(modelInfo.getModelProperties().getDefaultTexture(), isAuth, Map.of(), Map.of()), List.of());
+                    new ModelDisplayAssets(modelInfo.getModelProperties().getDefaultTexture(), Map.of(), Map.of()), List.of());
             this.modelId = modelId;
             this.modelInfo = modelInfo;
             this.explicitOnly = explicitOnly;

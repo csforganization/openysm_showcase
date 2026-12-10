@@ -426,14 +426,15 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
                     }
                 }
                 var catalog = ServerModelManager.getServerModelInfo();
-                var auth = ServerModelManager.getAuthModels();
-                if (!catalog.containsKey("directory-fixture") || !catalog.containsKey("server-auth-fixture")
+                if (!catalog.containsKey("directory-fixture") || catalog.containsKey("server-auth-fixture")
                         || !catalog.containsKey("//openysm-builtin/misc/1_alex")
-                        || !auth.contains("server-auth-fixture") || auth.contains("directory-fixture")
                         || catalog.containsKey("server-private-fixture") || catalog.containsKey("server-built-fixture")
                         || catalog.containsKey("server-reload-fixture") != input[1].equals("added")) {
-                    throw new IllegalStateException("Unexpected server catalog during " + input[1] + ": "
-                            + catalog.keySet() + " (auth: " + auth + ")");
+                    throw new IllegalStateException("Unexpected server catalog during " + input[1] + ": " + catalog.keySet());
+                }
+                var root = server.getCommands().getDispatcher().getRoot().getChild("openysm_showcase");
+                if (root == null || root.getChild("auth") != null) {
+                    throw new IllegalStateException("Removed authorization command is still registered");
                 }
             }
             case "directory" -> command(server, "openysm_showcase model set Publisher showcase-directory surface true");

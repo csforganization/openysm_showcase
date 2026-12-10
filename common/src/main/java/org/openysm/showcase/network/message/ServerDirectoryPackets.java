@@ -7,7 +7,6 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
 import org.apache.commons.lang3.StringUtils;
-import org.openysm.showcase.capability.AuthModelsCapability;
 import org.openysm.showcase.capability.ModelInfoCapability;
 import org.openysm.showcase.capability.StarModelsCapability;
 import org.openysm.showcase.capability.VehicleModelCapability;
@@ -64,15 +63,13 @@ public final class ServerDirectoryPackets {
 
     private static void switchModel(C2SRequestSwitchModelPacket message, ServerPlayer sender) {
         ModelInfoCapability.get(sender).ifPresent(cap -> {
-            AuthModelsCapability.get(sender).ifPresent(cap2 -> {
-                String str = message.modelId();
-                if (!ServerModelManager.getServerModelInfo().containsKey(str) || ((ServerModelManager.getAuthModels().contains(str) && !cap2.containsModel(message.modelId())) || !ServerModelManager.getServerModelInfo().get(str).getModelInfo().getTextures().contains(message.textureId()))) {
-                    cap.resetToDefault();
-                } else {
-                    cap.setModelAndTexture(message.modelId(), message.textureId());
-                }
-                cap.stopAnimation(sender);
-            });
+            var model = ServerModelManager.getServerModelInfo().get(message.modelId());
+            if (model == null || !model.getModelInfo().getTextures().contains(message.textureId())) {
+                cap.resetToDefault();
+            } else {
+                cap.setModelAndTexture(message.modelId(), message.textureId());
+            }
+            cap.stopAnimation(sender);
         });
     }
 
@@ -209,13 +206,10 @@ public final class ServerDirectoryPackets {
                 cap.stopAnimation(sender);
                 if (wasMandatory) ShowcaseServer.legacyOverrideChanged(sender);
             });
-            AuthModelsCapability.get(sender).ifPresent(cap -> {
-                NetworkHandler.sendToClientPlayer(new S2CSyncAuthModelsPacket(cap.getAuthModels()), sender);
-            });
             StarModelsCapability.get(sender).ifPresent(cap -> {
                 NetworkHandler.sendToClientPlayer(new S2CSyncStarModelsPacket(cap.getStarModels()), sender);
             });
-            ServerModelManager.requestPlayerAuth(sender, null);
+            ServerModelManager.requestPlayerSync(sender);
         }
     }
 

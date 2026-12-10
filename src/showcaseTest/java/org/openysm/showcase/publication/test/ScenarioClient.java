@@ -236,6 +236,8 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("selfTexture=").append(selfCapability != null && selfCapability.isModelReady()
                         ? selfCapability.getCurrentTextureName() : "").append('\n')
                 .append("settingsSource=").append(ClientModelManager.hasLocalShowcaseSource(SETTINGS_MODEL)).append('\n')
+                .append("retiredClientModel=").append(ClientModelManager.hasLocalShowcaseSource(
+                        ClientModelCatalog.localKey("retired-client-fixture"))).append('\n')
                 .append("settingsCards=").append(settingsCards).append('\n')
                 .append("settingsTexture=").append(selfCapability != null && selfCapability.isModelReady()
                         && SETTINGS_MODEL.equals(selfCapability.getModelId()) ? selfCapability.getCurrentTextureName() : "").append('\n')

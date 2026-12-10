@@ -52,10 +52,6 @@ public class ModelButton extends Button {
 
     private static final Identifier ICON_TEXTURE = Identifier.fromNamespaceAndPath(OpenYsmShowcase.MOD_ID, "texture/icon.png");
 
-    public final boolean isStarred;
-
-    private final int backgroundColor;
-
     public final ModelAssembly renderContext;
 
     public final PlayerPreviewEntity modelIdHolder;
@@ -93,11 +89,11 @@ public class ModelButton extends Button {
 
     private long lastHoverTime;
 
-    public ModelButton(int x, int y, boolean isAuthLocked, PlayerPreviewEntity playerPreviewEntity, ModelAssembly textureRegistry) {
-        this(x, y, isAuthLocked, playerPreviewEntity, textureRegistry, playerPreviewEntity.getModelId());
+    public ModelButton(int x, int y, PlayerPreviewEntity playerPreviewEntity, ModelAssembly textureRegistry) {
+        this(x, y, playerPreviewEntity, textureRegistry, playerPreviewEntity.getModelId());
     }
 
-    public ModelButton(int x, int y, boolean isAuthLocked, PlayerPreviewEntity playerPreviewEntity, ModelAssembly textureRegistry, String targetModelId) {
+    public ModelButton(int x, int y, PlayerPreviewEntity playerPreviewEntity, ModelAssembly textureRegistry, String targetModelId) {
         super(x, y, 52, 90, createDisplayName(targetModelId, textureRegistry), button -> {
         }, DEFAULT_NARRATION);
         this.targetModelId = targetModelId;
@@ -106,8 +102,6 @@ public class ModelButton extends Button {
         this.tooltipLines = null;
         this.detailedTooltipLines = null;
         this.lastHoverTime = -1L;
-        this.isStarred = isAuthLocked;
-        this.backgroundColor = isAuthLocked ? 2130706432 : -12369342;
         this.renderContext = textureRegistry;
         this.modelIdHolder = playerPreviewEntity;
         this.disablePreviewRotation = textureRegistry.getModelData().getModelProperties().isDisablePreviewRotation();
@@ -165,14 +159,13 @@ public class ModelButton extends Button {
     @Override
     public void onPress(InputWithModifiers input) {
         LocalPlayer localPlayer;
-        if (this.isStarred) return;
         if (ClientModelManager.requestDirectoryModel(this.targetModelId)) {
             // The server resolves the default texture and validates the exact directory reference.
             if (ShowcaseClient.mode() == Mode.PUBLIC) ShowcaseClient.select(this.targetModelId, "");
             return;
         }
         if (ClientModelManager.isModelPending(this.targetModelId)) return;
-        if (!this.isStarred && (localPlayer = Minecraft.getInstance().player) != null) {
+        if ((localPlayer = Minecraft.getInstance().player) != null) {
             String selectedId = this.targetModelId;
             String texture = this.modelIdHolder.getCurrentTextureName();
             if (ShowcaseClient.select(selectedId, texture)) return;
@@ -195,7 +188,7 @@ public class ModelButton extends Button {
     @Override
     protected void extractContents(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
         AnimationTracker c0117x8455a741Mo1262xaffeef43 = this.modelIdHolder.getAnimationStateMachine();
-        if (!this.isStarred && (isHovered() || isFocused())) {
+        if (isHovered() || isFocused()) {
             ClientModelManager.requestDirectoryModel(this.targetModelId);
         }
         if (isHovered()) {
@@ -215,7 +208,7 @@ public class ModelButton extends Button {
         Font font = minecraft.font;
         int x = getX();
         int y = getY();
-        guiGraphics.fill(x, y, x + this.width, y + this.height, this.backgroundColor);
+        guiGraphics.fill(x, y, x + this.width, y + this.height, -12369342);
         if (this.backgroundTexture != null) {
             this.backgroundTexture.getResourceLocation().ifPresent(texture -> guiGraphics.blit(RenderPipelines.GUI_TEXTURED,
                     texture, x, y, 0.0f, 0.0f, this.width, this.height, this.width, this.height));
@@ -226,8 +219,8 @@ public class ModelButton extends Button {
             ModelPreviewRenderer.submitLivingEntityPreview(guiGraphics, x, y, x + this.width, y + this.height - 20,
                     30, partialTick, this.modelIdHolder, this.disablePreviewRotation, true);
         }
-        if (this.foregroundTexture != null || this.isStarred) guiGraphics.nextStratum();
         if (this.foregroundTexture != null) {
+            guiGraphics.nextStratum();
             this.foregroundTexture.getResourceLocation().ifPresent(texture -> guiGraphics.blit(RenderPipelines.GUI_TEXTURED,
                     texture, x, y, 0.0f, 0.0f, this.width, this.height, this.width, this.height));
         }
@@ -238,13 +231,12 @@ public class ModelButton extends Button {
         } else {
             guiGraphics.centeredText(font, getMessage(), x + this.width / 2, y + this.height - 15, 0xFFF3EEE0);
         }
-        if (!this.isStarred && isHoveredOrFocused()) {
+        if (isHoveredOrFocused()) {
             guiGraphics.horizontalLine(x, x + this.width - 1, y, -790560);
             guiGraphics.horizontalLine(x, x + this.width - 1, y + this.height - 1, -790560);
             guiGraphics.verticalLine(x, y + 1, y + this.height - 2, -790560);
             guiGraphics.verticalLine(x + this.width - 1, y + 1, y + this.height - 2, -790560);
         }
-        if (this.isStarred) guiGraphics.fill(x, y, x + this.width, y + this.height, -1625152990);
         if (minecraft.player != null) {
             StarModelsCapability.get(minecraft.player).ifPresent(cap -> {
                 if (ClientModelManager.isFavorite(this.targetModelId, cap::containsModel)) {
@@ -301,10 +293,5 @@ public class ModelButton extends Button {
             lines.add(Component.translatable(source).withStyle(ChatFormatting.GRAY));
         }
         return lines;
-    }
-
-    @Override
-    public boolean mouseClicked(net.minecraft.client.input.MouseButtonEvent event, boolean doubleClick) {
-        return !this.isStarred && super.mouseClicked(event, doubleClick);
     }
 }

@@ -1,16 +1,13 @@
 package org.openysm.showcase.event;
 
 import org.openysm.showcase.OpenYsmShowcase;
-import org.openysm.showcase.capability.AuthModelsCapability;
 import org.openysm.showcase.capability.ModelInfoCapability;
 import org.openysm.showcase.capability.ProjectileModelCapability;
 import org.openysm.showcase.capability.StarModelsCapability;
 import org.openysm.showcase.capability.VehicleModelCapability;
 import org.openysm.showcase.config.ServerConfig;
-import org.openysm.showcase.model.ServerModelManager;
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.network.message.S2CSetModelAndTexturePacket;
-import org.openysm.showcase.network.message.S2CSyncAuthModelsPacket;
 import org.openysm.showcase.network.message.S2CSyncProjectileModelPacket;
 import org.openysm.showcase.network.message.S2CSyncStarModelsPacket;
 import org.openysm.showcase.network.message.S2CSyncVehicleModelPacket;
@@ -48,19 +45,13 @@ public final class CapabilityEvent {
         }
         CapabilityLifecycle.revive(oldPlayer);
         Optional<ModelInfoCapability> oldModelInfoCap = getModelInfoCap(oldPlayer);
-        Optional<AuthModelsCapability> oldAuthModelsCap = getAuthModelsCap(oldPlayer);
         Optional<StarModelsCapability> oldStarModelsCap = getStarModelsCap(oldPlayer);
         CapabilityLifecycle.invalidate(oldPlayer);
         Optional<ModelInfoCapability> modelInfoCap = getModelInfoCap(newPlayer);
-        Optional<AuthModelsCapability> authModelsCap = getAuthModelsCap(newPlayer);
         Optional<StarModelsCapability> starModelsCap = getStarModelsCap(newPlayer);
         modelInfoCap.ifPresent(newModelInfo -> {
             Objects.requireNonNull(newModelInfo);
             oldModelInfoCap.ifPresent(newModelInfo::copyFrom);
-        });
-        authModelsCap.ifPresent(newAuthModels -> {
-            Objects.requireNonNull(newAuthModels);
-            oldAuthModelsCap.ifPresent(newAuthModels::copyFrom);
         });
         starModelsCap.ifPresent(newStarModels -> {
             Objects.requireNonNull(newStarModels);
@@ -83,12 +74,6 @@ public final class CapabilityEvent {
                 Consumer<? super S2CSetModelAndTexturePacket> consumer = message -> NetworkHandler.sendToClientPlayer(message, player);
                 Objects.requireNonNull(modelInfoCap);
                 optional.ifPresentOrElse(consumer, modelInfoCap::markDirty);
-            });
-            getAuthModelsCap(player).ifPresent(authModelsCap -> {
-                for (String modelId : ServerModelManager.getAuthModels()) {
-                    authModelsCap.addModel(modelId);
-                }
-                NetworkHandler.sendToClientPlayer(new S2CSyncAuthModelsPacket(authModelsCap.getAuthModels()), player);
             });
             getStarModelsCap(player).ifPresent(starModelsCap -> NetworkHandler.sendToClientPlayer(new S2CSyncStarModelsPacket(starModelsCap.getStarModels()), player));
         }
@@ -177,10 +162,6 @@ public final class CapabilityEvent {
 
     public static Optional<ModelInfoCapability> getModelInfoCap(Player player) {
         return ModelInfoCapability.get(player);
-    }
-
-    public static Optional<AuthModelsCapability> getAuthModelsCap(Player player) {
-        return AuthModelsCapability.get(player);
     }
 
     public static Optional<StarModelsCapability> getStarModelsCap(Player player) {

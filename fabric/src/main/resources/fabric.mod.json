@@ -47,7 +47,6 @@
   "custom": {
     "cardinal-components": [
       "openysm_showcase:star_models",
-      "openysm_showcase:auth_models",
       "openysm_showcase:model_info",
       "openysm_showcase:projectile_model",
       "openysm_showcase:vehicle_model"

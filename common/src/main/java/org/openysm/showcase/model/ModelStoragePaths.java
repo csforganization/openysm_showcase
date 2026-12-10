@@ -14,7 +14,6 @@ public final class ModelStoragePaths {
     public static final Path CLIENT_MODELS = CLIENT_ROOT.resolve("models");
     public static final Path CLIENT_BUILT = CLIENT_MODELS.resolve("built");
     public static final Path CLIENT_CUSTOM = CLIENT_MODELS.resolve("custom");
-    public static final Path CLIENT_AUTHORIZED = CLIENT_MODELS.resolve("authorized");
     public static final Path CLIENT_BUNDLED_BLACKLIST = CLIENT_ROOT.resolve("blacklist.txt");
     public static final Path CLIENT_EXPORTS = CLIENT_ROOT.resolve("exports");
     public static final Path CLIENT_PREFERENCES = CLIENT_ROOT.resolve("preferences");
@@ -31,7 +30,6 @@ public final class ModelStoragePaths {
 
     public static final Path SERVER_ROOT = CONFIG.resolve("openysm_showcase_server");
     public static final Path SERVER_PUBLIC_MODELS = SERVER_ROOT.resolve("public-models");
-    public static final Path SERVER_AUTHORIZED_MODELS = SERVER_ROOT.resolve("authorized-models");
     public static final Path SERVER_BUNDLED_BLACKLIST = SERVER_ROOT.resolve("blacklist.txt");
     public static final Path SERVER_KEYS = SERVER_ROOT.resolve("keys");
     public static final Path SERVER_INDEX = SERVER_KEYS.resolve("server_index");
@@ -42,13 +40,13 @@ public final class ModelStoragePaths {
 
     /** Create only empty client-owned directories. Legacy paths are deliberately never read or migrated. */
     public static void bootstrapClient() throws IOException {
-        createOwnedDirectories(CLIENT_ROOT, new Path[]{CLIENT_BUILT, CLIENT_CUSTOM, CLIENT_AUTHORIZED, CLIENT_EXPORTS,
+        createOwnedDirectories(CLIENT_ROOT, new Path[]{CLIENT_BUILT, CLIENT_CUSTOM, CLIENT_EXPORTS,
                 CLIENT_PREFERENCES, CLIENT_KEYS, LOCAL_PICKER, CLIENT_BODIES, SHOWCASE_CLIENT});
     }
 
     /** Create only empty server-owned directories. Legacy paths are deliberately never read or migrated. */
     public static void bootstrapServer() throws IOException {
-        createOwnedDirectories(SERVER_ROOT, new Path[]{SERVER_PUBLIC_MODELS, SERVER_AUTHORIZED_MODELS, SERVER_KEYS, SERVER_CACHE});
+        createOwnedDirectories(SERVER_ROOT, new Path[]{SERVER_PUBLIC_MODELS, SERVER_KEYS, SERVER_CACHE});
     }
 
     private static void createOwnedDirectories(Path root, Path[] directories) throws IOException {

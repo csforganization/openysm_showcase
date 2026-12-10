@@ -1,7 +1,6 @@
 package org.openysm.showcase.model;
 
 import org.openysm.showcase.OpenYsmShowcase;
-import org.openysm.showcase.capability.AuthModelsCapability;
 import org.openysm.showcase.capability.ModelInfoCapability;
 import org.openysm.showcase.model.export.ExportResult;
 import org.openysm.showcase.config.ServerConfig;
@@ -10,11 +9,9 @@ import org.openysm.showcase.model.format.ServerAnimationInfo;
 import org.openysm.showcase.model.format.ServerModelData;
 import org.openysm.showcase.model.format.ServerModelInfo;
 import org.openysm.showcase.model.format.ServerPackInfo;
-import org.openysm.showcase.model.format.UUIDComponentData;
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.network.message.C2SCatalogRequest;
 import org.openysm.showcase.network.message.S2CModelSyncPayload;
-import org.openysm.showcase.network.message.S2CSyncAuthModelsPacket;
 import org.openysm.showcase.resource.YSMBinaryDeserializer;
 import org.openysm.showcase.resource.YSMBinarySerializer;
 import org.openysm.showcase.resource.YSMFolderDeserializer;
@@ -25,7 +22,6 @@ import org.openysm.showcase.publication.server.ShowcaseServer;
 import org.openysm.showcase.util.YSMNativeHelper;
 import org.openysm.showcase.util.YSMThreadPool;
 import com.google.common.collect.Maps;
-import com.google.common.collect.Sets;
 import com.google.common.util.concurrent.RateLimiter;
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
@@ -36,7 +32,6 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelOutboundBuffer;
-import it.unimi.dsi.fastutil.floats.FloatReferencePair;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
@@ -83,7 +78,6 @@ public final class ServerModelManager {
      * 自定义模型所放置的文件夹
      */
     public static final Path SERVER_MODELS = ModelStoragePaths.SERVER_PUBLIC_MODELS;
-    public static final Path AUTH = ModelStoragePaths.SERVER_AUTHORIZED_MODELS;
     public static final Path EXPORT = ModelStoragePaths.SERVER_ROOT.resolve("exports");
 
     /**
@@ -100,11 +94,6 @@ public final class ServerModelManager {
     private static volatile Map<String, ServerModelData> CACHE_NAME_INFO = Maps.newHashMap();
 
     private static IntOpenHashSet modelHashSet = new IntOpenHashSet();
-
-    /**
-     * 放置授权模型名称
-     */
-    private static Set<String> AUTH_MODELS = Sets.newHashSet();
 
     private static final Map<UUID, PlayerSyncState> syncStates = new ConcurrentHashMap<>();
     private static volatile MinecraftServer currentServer;
@@ -349,7 +338,6 @@ public final class ServerModelManager {
         if (serverKey == null) return false;
         try {
             rejectLinkedModelTree(SERVER_MODELS);
-            rejectLinkedModelTree(AUTH);
         } catch (IOException unsafeTree) {
             OpenYsmShowcase.LOGGER.error("[YSM] Refusing to scan linked server model sources", unsafeTree);
             return false;
@@ -361,8 +349,7 @@ public final class ServerModelManager {
             packs.clear();
             pool.submit(() -> {
                 scanBundledModels(scan, false, ServerModelManager::isBundledPickerHidden);
-                scanSource(SERVER_MODELS, scan, false);
-                scanSource(AUTH, scan, true);
+                scanSource(SERVER_MODELS, scan);
             }).get();
 
             loadedSourceState = null;
@@ -382,7 +369,6 @@ public final class ServerModelManager {
             // The renderer always binds the bare "default" ID to the preinstalled model.
             // Never advertise a user-authored directory model under that same identity.
             if (scan.models.remove(BuiltinDefaultAppearance.ID) != null) {
-                scan.authIds.remove(BuiltinDefaultAppearance.ID);
                 OpenYsmShowcase.LOGGER.warn("Ignoring directory model with reserved ID {}; rename the source to publish it",
                         BuiltinDefaultAppearance.ID);
             }
@@ -390,8 +376,7 @@ public final class ServerModelManager {
             scan.models.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> orderedModels.put(entry.getKey(), entry.getValue()));
 
             OpenYsmShowcase.LOGGER.info("[YSM] Loaded {} models in {}ms", orderedModels.size(), System.currentTimeMillis() - begin);
-            ModelLoadResult result = new ModelLoadResult(true, null, orderedModels, scan.authIds.toArray(new String[0]));
-            AUTH_MODELS = new HashSet<>(scan.authIds);
+            ModelLoadResult result = new ModelLoadResult(true, null, orderedModels);
 
             onModelLoadComplete(result, callback);
             return true;
@@ -433,7 +418,7 @@ public final class ServerModelManager {
         }
     }
 
-    public static void nativeSyncModels(UUID[] uuids, String[] playerNames, String[] modelIds, Object callback) {
+    private static void syncModels(UUID[] uuids) {
         initRateLimit();
         Map<UUID, Connection> requested = new LinkedHashMap<>();
         for (UUID uuid : uuids) {
@@ -481,7 +466,6 @@ public final class ServerModelManager {
                         sendModelData(uuid, state, ByteBuffer.wrap(result.data()), new PendingTransfer());
                     }
                 }
-//                if (callback != null) onAuthDataReceived(null, callback);
             } catch (Exception e) {
                 OpenYsmShowcase.LOGGER.error("[YSM] Sync initiation failed", e);
             }
@@ -531,7 +515,7 @@ public final class ServerModelManager {
                 outBuf.writeVarLong(hashes[1]);
                 advertisedHashes.add(new UUID(hashes[0], hashes[1]));
                 outBuf.writeString(model.getModelId());
-                outBuf.writeVarInt(model.isAuth() ? 1 : 0);
+                outBuf.writeVarInt(0); // Reserved directory entry field.
                 outBuf.writeVarInt(model.isCustomSkinModel() ? 1 : 0);
                 outBuf.writeVarInt(32); // format
             }
@@ -778,10 +762,6 @@ public final class ServerModelManager {
         return CACHE_NAME_INFO;
     }
 
-    public static Set<String> getAuthModels() {
-        return AUTH_MODELS;
-    }
-
     public static void onServerStarted(MinecraftServer server) {
         currentServer = server;
     }
@@ -801,7 +781,6 @@ public final class ServerModelManager {
         if (!initialized || loadedSourceState == null) return false;
         try {
             rejectLinkedModelTree(SERVER_MODELS);
-            rejectLinkedModelTree(AUTH);
             return loadedSourceState.equals(computeModelSourceState());
         } catch (IOException e) {
             return false;
@@ -811,7 +790,6 @@ public final class ServerModelManager {
     private static String computeModelSourceState() throws IOException {
         MessageDigest digest = newSha256();
         addSourceTreeState(SERVER_MODELS, "server-models", digest);
-        addSourceTreeState(AUTH, "auth", digest);
         return HexFormat.of().formatHex(digest.digest());
     }
 
@@ -830,25 +808,15 @@ public final class ServerModelManager {
         }
     }
 
-    public static void requestPlayerAuth(ServerPlayer serverPlayer, @Nullable Consumer<UUIDComponentData> consumer) {
-        MinecraftServer currentServer = serverPlayer.level().getServer();
-        currentServer.execute(() -> {
-            if (!NetworkHandler.isPlayerConnected(serverPlayer)) {
-                return;
+    public static void requestPlayerSync(ServerPlayer serverPlayer) {
+        serverPlayer.level().getServer().execute(() -> {
+            if (NetworkHandler.isPlayerConnected(serverPlayer)) {
+                syncModels(new UUID[]{serverPlayer.getUUID()});
             }
-            List<ServerPlayer> players = currentServer.getPlayerList().getPlayers();
-            ArrayList<FloatReferencePair<ServerPlayer>> arrayList = new ArrayList<>();
-            for (ServerPlayer serverPlayer2 : players) {
-                if (serverPlayer2.level().dimensionType() == serverPlayer.level().dimensionType()) {
-                    arrayList.add(FloatReferencePair.of(serverPlayer2.distanceTo(serverPlayer), serverPlayer2));
-                }
-            }
-            arrayList.sort((a, b) -> Float.compare(a.firstFloat(), b.firstFloat()));
-            nativeSyncModels(new UUID[]{serverPlayer.getUUID()}, new String[]{serverPlayer.getGameProfile().name()}, collectPlayerModelIds(arrayList.stream().map(it.unimi.dsi.fastutil.Pair::second).toList()), consumer);
         });
     }
 
-    public static boolean loadModels(@Nullable Consumer<ModelLoadResult> consumer, @Nullable Consumer<UUIDComponentData> consumer2) {
+    public static boolean loadModels(@Nullable Consumer<ModelLoadResult> consumer) {
         Consumer<ModelLoadResult> action = modelLoadResult -> {
             if (consumer != null) {
                 consumer.accept(modelLoadResult);
@@ -862,14 +830,11 @@ public final class ServerModelManager {
                 for (ServerPlayer value : players) {
                     validatePlayerModel(value);
                 }
-                nativeSyncModels(players.stream().filter(NetworkHandler::isPlayerConnected).map((player) -> player.getUUID()).toArray(i -> new UUID[i]), players.stream().filter(NetworkHandler::isPlayerConnected).map(serverPlayer -> serverPlayer.getGameProfile().name()).toArray(i2 -> new String[i2]), collectPlayerModelIds(players), consumer2);
+                syncModels(players.stream().filter(NetworkHandler::isPlayerConnected)
+                        .map(ServerPlayer::getUUID).toArray(UUID[]::new));
             });
         };
         return scanServedModels(action, false);
-    }
-
-    private static String[] collectPlayerModelIds(Collection<ServerPlayer> collection) {
-        return collection.stream().filter(NetworkHandler::isPlayerConnected).map(serverPlayer -> ModelInfoCapability.get(serverPlayer).map(ModelInfoCapability::getModelId)).filter(Optional::isPresent).map(Optional::get).distinct().toArray(String[]::new);
     }
 
     private static void onModelLoadComplete(ModelLoadResult modelLoadResult, @Nullable Object obj) {
@@ -886,7 +851,6 @@ public final class ServerModelManager {
             currentServer.execute(() -> {
                 if (modelLoadResult.isSuccess()) {
                     CACHE_NAME_INFO = modelLoadResult.getModelDefinitions();
-                    AUTH_MODELS = modelLoadResult.getAuthModelIds();
                     ShowcaseServer.catalogChanged(currentServer);
                 }
                 initialized = modelLoadResult.isSuccess();
@@ -898,7 +862,6 @@ public final class ServerModelManager {
         }
         if (modelLoadResult.isSuccess()) {
             CACHE_NAME_INFO = modelLoadResult.getModelDefinitions();
-            AUTH_MODELS = modelLoadResult.getAuthModelIds();
         }
         initialized = modelLoadResult.isSuccess();
         if (consumer != null) {
@@ -1021,30 +984,19 @@ public final class ServerModelManager {
                 : Pair.of(defaultModelId, selected);
     }
 
-    private static void onAuthDataReceived(UUIDComponentData uuidComponentData, @Nullable Object obj) {
-        Consumer consumer = (Consumer) obj;
-        if (consumer != null) {
-            consumer.accept(uuidComponentData);
-        }
-    }
-
     public static void validatePlayerModel(ServerPlayer serverPlayer) {
         if (!CACHE_NAME_INFO.isEmpty()) {
             ModelInfoCapability.get(serverPlayer).ifPresent(modelInfoCap -> {
-                AuthModelsCapability.get(serverPlayer).ifPresent(authModelsCap -> {
-                    if (authModelsCap.getAuthModels().removeIf(str -> !CACHE_NAME_INFO.containsKey(str))) {
-                        NetworkHandler.sendToClientPlayer(new S2CSyncAuthModelsPacket(authModelsCap.getAuthModels()), serverPlayer);
-                    }
-                    String modelId = resolveLegacyDirectoryId(modelInfoCap.getModelId());
-                    if (!getServerModelInfo().containsKey(modelId) || ((AUTH_MODELS.contains(modelId) && !authModelsCap.containsModel(modelId)) || !CACHE_NAME_INFO.get(modelId).getModelInfo().getTextures().contains(modelInfoCap.getSelectTexture()))) {
-                        modelInfoCap.resetToDefault();
-                        ShowcaseServer.legacyOverrideChanged(serverPlayer);
-                    } else if (!modelId.equals(modelInfoCap.getModelId())) {
-                        modelInfoCap.setModelAndTexture(modelId, modelInfoCap.getSelectTexture());
-                        ShowcaseServer.legacyOverrideChanged(serverPlayer);
-                    }
-                    modelInfoCap.retainAnimationKeys(modelHashSet);
-                });
+                String modelId = resolveLegacyDirectoryId(modelInfoCap.getModelId());
+                ServerModelData model = CACHE_NAME_INFO.get(modelId);
+                if (model == null || !model.getModelInfo().getTextures().contains(modelInfoCap.getSelectTexture())) {
+                    modelInfoCap.resetToDefault();
+                    ShowcaseServer.legacyOverrideChanged(serverPlayer);
+                } else if (!modelId.equals(modelInfoCap.getModelId())) {
+                    modelInfoCap.setModelAndTexture(modelId, modelInfoCap.getSelectTexture());
+                    ShowcaseServer.legacyOverrideChanged(serverPlayer);
+                }
+                modelInfoCap.retainAnimationKeys(modelHashSet);
             });
         }
     }

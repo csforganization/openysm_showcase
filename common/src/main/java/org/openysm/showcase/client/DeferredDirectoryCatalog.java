@@ -207,7 +207,7 @@ final class DeferredDirectoryCatalog {
         if (t.cancelled) return null;
         var payload = YsmCrypt.readInPlace(clientBytes, clientKey);
         ClientModelInfo parsed = ClientModelManager.parseCachedModel(payload, t.entry.modelId);
-        return t.cancelled ? null : ModelAssemblyFactory.buildAssembly(parsed, false, t.entry.isAuth);
+        return t.cancelled ? null : ModelAssemblyFactory.buildAssembly(parsed, false);
     }
 
     private static byte[] readBounded(Path file) throws IOException {

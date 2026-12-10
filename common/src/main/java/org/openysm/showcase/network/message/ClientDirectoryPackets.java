@@ -6,7 +6,6 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import org.apache.commons.lang3.StringUtils;
 import org.openysm.showcase.OpenYsmShowcase;
-import org.openysm.showcase.capability.AuthModelsCapability;
 import org.openysm.showcase.capability.PlayerCapability;
 import org.openysm.showcase.capability.ProjectileCapability;
 import org.openysm.showcase.capability.StarModelsCapability;
@@ -33,7 +32,6 @@ public final class ClientDirectoryPackets {
             case S2CModelSyncPayload message -> onModelSync(message, context);
             case S2CExecuteMolangPacket message -> onExecuteMolang(message, context);
             case S2CSetModelAndTexturePacket message -> onSetModelAndTexture(message, context);
-            case S2CSyncAuthModelsPacket message -> onSyncAuthModels(message, context);
             case S2CSyncStarModelsPacket message -> onSyncStarModels(message, context);
             case S2CSyncProjectileModelPacket message -> onSyncProjectileModel(message, context);
             case S2CSyncAnimationExpressionPacket message -> onSyncAnimationExpression(message, context);
@@ -97,22 +95,6 @@ public final class ClientDirectoryPackets {
             }
             applyPlayerState(entity, other.entityModelSync());
         });
-    }
-
-    private static void onSyncAuthModels(S2CSyncAuthModelsPacket message, PacketContext ctx) {
-        if (ctx.isClientSide()) {
-            ctx.enqueueWork(() -> applyAuthModels(message));
-        }
-    }
-
-
-    private static void applyAuthModels(S2CSyncAuthModelsPacket message) {
-        Minecraft minecraft = Minecraft.getInstance();
-        if (minecraft.player != null) {
-            AuthModelsCapability.get(minecraft.player).ifPresent(cap -> {
-                cap.setAuthModels(message.authModels());
-            });
-        }
     }
 
     private static void onSyncStarModels(S2CSyncStarModelsPacket message, PacketContext ctx) {

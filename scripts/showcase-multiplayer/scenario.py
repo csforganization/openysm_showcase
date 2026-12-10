@@ -213,7 +213,14 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
     server("catalog-scope removed")
     wait("online clients drop the removed model", lambda: all(
         get(role, "liveCatalogFixture") == "false" for role in (PUBLISHER, *VIEWERS)))
-    note("The existing reload command added and removed a server-models entry on all connected clients without a restart. The server kept bundled and authorized entries and excluded its custom and built fixtures.")
+    require((server_root / "authorized-models/server-auth-fixture/main.json").is_file(),
+            "The ignored server model source was altered or removed")
+    require((work / PUBLISHER / "config/openysm_showcase_client/models/authorized/retired-client-fixture/main.json").is_file(),
+            "The ignored client model source was altered or removed")
+    require(all(not (work / role / "config/openysm_showcase_client/models/authorized").exists() for role in VIEWERS),
+            "A fresh client still creates the retired directory")
+    require(get(PUBLISHER, "retiredClientModel") == "false", "The old client directory still contributes a model")
+    note("The public catalog reload still updates all clients. The retired authorization command and its models are absent, and both old sources remain on disk.")
     server("stage")
     if args.bundled_models:
         server("experience-near bundled")

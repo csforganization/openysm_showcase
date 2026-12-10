@@ -132,7 +132,7 @@ public final class LookPackageCompatibilitySmoke {
     }
 
     private static void checkObserver(RawYsmModel decoded) throws Exception {
-        ModelAssemblyFactory.buildAssembly(YSMClientMapper.buildParsedBundle(baseModel(), "fixture"), true, false);
+        ModelAssemblyFactory.buildAssembly(YSMClientMapper.buildParsedBundle(baseModel(), "fixture"), true);
         var assembly = ShowcaseModels.assemble(decoded);
         var animations = assembly.getAnimationBundle().getMainAnimations();
         check(animations.get("walk").animationLength == 20 && animations.get("walk").sourceKey.equals("main")
@@ -204,7 +204,7 @@ public final class LookPackageCompatibilitySmoke {
         arrow.animationFiles.put("late", animation("projectile.late", 2));
         model.projectiles.add(arrow);
 
-        var source = ModelAssemblyFactory.buildAssembly(YSMClientMapper.buildParsedBundle(model, "format-test"), false, false);
+        var source = ModelAssemblyFactory.buildAssembly(YSMClientMapper.buildParsedBundle(model, "format-test"), false);
         check(source.getAnimationBundle().getArmAnimations().containsKey("fp.arm.left"), "dotted first-person alias before caching");
         RawYsmModel cached;
         try (var cache = YSMBinarySerializer.serialize(model, 32, false);

@@ -29,7 +29,7 @@ public class ModelAssemblyFactory {
 
     private static ModelAssembly primaryAssembly;
 
-    public static ModelAssembly buildAssembly(ClientModelInfo clientModelInfo, boolean isPrimary, boolean isAuth) {
+    public static ModelAssembly buildAssembly(ClientModelInfo clientModelInfo, boolean isPrimary) {
         ArrayList<AbstractTexture> textureList = new ArrayList();
         ModelResourceBundle resourceBundle = buildResourceBundle(clientModelInfo);
         ModelAssembly assembly = new ModelAssembly(
@@ -37,7 +37,7 @@ public class ModelAssemblyFactory {
                 buildProjectileModels(clientModelInfo, resourceBundle, isPrimary, textureList),
                 buildVehicleModels(clientModelInfo, resourceBundle, isPrimary, textureList),
                 resourceBundle, clientModelInfo.getInfo(),
-                buildTextureRegistry(clientModelInfo, isAuth, textureList), textureList
+                buildTextureRegistry(clientModelInfo, textureList), textureList
         );
         if (isPrimary) {
             primaryAssembly = assembly;
@@ -161,10 +161,10 @@ public class ModelAssemblyFactory {
         return new ModelResourceBundle(clientModelInfo.getExtraResources().getAudioTracks(), buildMolangFunctions(clientModelInfo), extractMolangEvents(clientModelInfo), clientModelInfo.getExtraResources().getTranslations());
     }
 
-    private static ModelDisplayAssets buildTextureRegistry(ClientModelInfo clientModelInfo, boolean isAuth, List<AbstractTexture> textureList) {
+    private static ModelDisplayAssets buildTextureRegistry(ClientModelInfo clientModelInfo, List<AbstractTexture> textureList) {
         Map<String, AbstractTexture> extraTextures = extractExtraTextures(clientModelInfo, textureList);
         Metadata metadata = clientModelInfo.getInfo().getExtraInfo();
-        return new ModelDisplayAssets(metadata != null ? metadata.getName() : StringPool.EMPTY, isAuth, clientModelInfo.getAvatarTextures(), extraTextures);
+        return new ModelDisplayAssets(metadata != null ? metadata.getName() : StringPool.EMPTY, clientModelInfo.getAvatarTextures(), extraTextures);
     }
 
     private static Object2ReferenceOpenHashMap<String, IValue> buildMolangFunctions(ClientModelInfo clientModelInfo) {

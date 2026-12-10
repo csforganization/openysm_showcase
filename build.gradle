@@ -298,9 +298,9 @@ tasks.register('verifyStandaloneJar') {
 
 // The root Loom JAR is an internal regression fixture, not a distribution.
 def sideVersions = [
-    core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.5'),
-    client: providers.gradleProperty('showcaseClientVersion').orElse('1.2.0-dev.39+mc26.2'),
-    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.0-dev.40+mc26.2')
+    core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.6'),
+    client: providers.gradleProperty('showcaseClientVersion').orElse('1.2.0-dev.40+mc26.2'),
+    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.0-dev.41+mc26.2')
 ]
 tasks.register('assembleShowcaseDistributions', Exec) {
     group = 'build'

@@ -14,7 +14,6 @@ public class ServerModelData {
     private final Set<Identifier> excludedEntityTypes = new HashSet<>();
     private final ServerModelInfo info;
     private final boolean isCustomSkinModel; // 可能係
-    private final boolean isAuth; // 在auth資料夾且is_free為false
     private final String sourceFingerprint;
 
     // 拋射物 例如箭 三叉戟 之類的 材質在textures minecraft:arrow ....
@@ -23,14 +22,13 @@ public class ServerModelData {
     private Object[] vehicles;
 
     public ServerModelData(String modelId, ServerAnimationInfo serverAnimationInfo, Object[] projectiles, Object[] vehicles,
-                           ServerModelInfo info, boolean encrypted, boolean isAuth, String sourceFingerprint) {
+                           ServerModelInfo info, boolean encrypted, String sourceFingerprint) {
         this.modelId = modelId;
         this.serverAnimationInfo = serverAnimationInfo;
         this.projectiles = projectiles;
         this.vehicles = vehicles;
         this.info = info;
         this.isCustomSkinModel = encrypted;
-        this.isAuth = isAuth;
         this.sourceFingerprint = sourceFingerprint;
     }
 
@@ -70,8 +68,4 @@ public class ServerModelData {
         return this.isCustomSkinModel;
     }
 
-
-    public boolean isAuth() {
-        return this.isAuth;
-    }
 }

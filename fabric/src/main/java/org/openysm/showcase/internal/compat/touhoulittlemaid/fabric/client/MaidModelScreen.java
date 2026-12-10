@@ -114,12 +114,12 @@ public final class MaidModelScreen extends PlayerModelScreen {
     }
 
     @Override
-    public ModelButton createModelButton(int x, int y, boolean locked, PlayerPreviewEntity preview,
+    public ModelButton createModelButton(int x, int y, PlayerPreviewEntity preview,
                                          ModelAssembly assembly, String modelId) {
-        return new ModelButton(x, y, locked, preview, assembly, modelId) {
+        return new ModelButton(x, y, preview, assembly, modelId) {
             @Override
             public void onPress(InputWithModifiers input) {
-                if (!locked) selectCard(modelId);
+                selectCard(modelId);
             }
 
             @Override

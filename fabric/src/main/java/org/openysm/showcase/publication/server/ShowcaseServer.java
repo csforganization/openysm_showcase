@@ -8,7 +8,6 @@ import net.minecraft.commands.arguments.UuidArgument;
 import net.minecraft.network.chat.Component;
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.MaidIntegration;
-import org.openysm.showcase.capability.AuthModelsCapability;
 import org.openysm.showcase.capability.ModelInfoCapability;
 import org.openysm.showcase.config.ServerConfig;
 import org.openysm.showcase.model.BundledModels;
@@ -187,17 +186,6 @@ public final class ShowcaseServer {
         }
     }
 
-    /** Recheck a selected directory model after this player's authorizations change. */
-    public static void directoryPolicyChanged(ServerPlayer player) {
-        ShowcaseServer state = SERVERS.get(player.level().getServer());
-        if (state == null) return;
-        Peer peer = state.peers.get(player.getUUID());
-        if (peer != null && peer.player() == player) {
-            state.refreshLegacyOverride(peer);
-            state.reconcileDirectory(peer);
-        }
-    }
-
     /** Reconcile selectable directory references after the existing server catalog is replaced. */
     public static void catalogChanged(MinecraftServer server) {
         if (!server.isSameThread()) {
@@ -213,7 +201,7 @@ public final class ShowcaseServer {
 
     private void reconcileDirectory(Peer peer) {
         if (peer.kind != Kind.DIRECTORY) return;
-        if (!directoryUsable(peer, peer.model, peer.texture)) {
+        if (!directoryUsable(peer.model, peer.texture)) {
             withdraw(peer, "directory_denied");
         } else if (peer.saved != null && !Objects.equals(peer.motionScope, scope(peer, peer.saved.entry()))) {
             motion.clearAction(peer.motionScope);
@@ -357,7 +345,7 @@ public final class ShowcaseServer {
             return;
         }
         String model = ServerModelManager.resolveLegacyDirectoryId(select.directory());
-        String texture = canChoose(peer) ? directoryTexture(peer, model, select.texture(), true) : null;
+        String texture = canChoose(peer) ? directoryTexture(model, select.texture(), true) : null;
         if (texture == null) {
             peer.selectFailure = "directory_denied";
         } else if (!save(peer, new ShowcaseSavedLooks.Entry(model, texture, null, null, peer.player().getScoreboardName()))) {
@@ -412,7 +400,7 @@ public final class ShowcaseServer {
         }
         if (saved.body() == null) {
             String model = ServerModelManager.resolveLegacyDirectoryId(saved.model());
-            if (!directoryUsable(peer, model, saved.texture())) {
+            if (!directoryUsable(model, saved.texture())) {
                 failRestore(peer, "directory_denied");
                 return;
             }
@@ -507,14 +495,8 @@ public final class ShowcaseServer {
         return true;
     }
 
-    private boolean directoryUsable(Peer peer, String model, String texture) {
-        return directoryTexture(peer, model, texture, false) != null;
-    }
-
-    private @Nullable String directoryTexture(Peer peer, String model, String texture, boolean allowDefault) {
-        if (ServerModelManager.getAuthModels().contains(model)
-                && !AuthModelsCapability.get(peer.player()).map(auth -> auth.containsModel(model)).orElse(false)) return null;
-        return directoryTexture(model, texture, allowDefault);
+    private static boolean directoryUsable(String model, String texture) {
+        return directoryTexture(model, texture, false) != null;
     }
 
     static @Nullable String directoryTexture(String model, String texture, boolean allowDefault) {
@@ -603,7 +585,7 @@ public final class ShowcaseServer {
         return peer.mode == Mode.PUBLIC && (peer.kind == Kind.DIRECTORY || peer.kind == Kind.CUSTOM)
                 && intent == peer.intent && revision == peer.revision && canChoose(peer) && peer.player().isAlive()
                 && peer.saved != null && peer.saved == files.saved.snapshot(peer.id)
-                && (peer.kind == Kind.CUSTOM ? peer.content != null : directoryUsable(peer, peer.model, peer.texture)
+                && (peer.kind == Kind.CUSTOM ? peer.content != null : directoryUsable(peer.model, peer.texture)
                 && Objects.equals(peer.motionScope, scope(peer, peer.saved.entry())));
     }
 
@@ -633,7 +615,7 @@ public final class ShowcaseServer {
             return;
         }
         if (!peer.cosmeticsRate.take(now) || !safeText(cosmetics.texture(), peer.kind == Kind.CUSTOM)) return;
-        if (peer.kind == Kind.DIRECTORY && !directoryUsable(peer, peer.model, cosmetics.texture())) return;
+        if (peer.kind == Kind.DIRECTORY && !directoryUsable(peer.model, cosmetics.texture())) return;
         if (cosmetics.setAction() && (!safeText(cosmetics.action(), true)
                 || cosmetics.actionTicks() < 0 || cosmetics.actionTicks() > MAX_ACTION_TICKS
                 || cosmetics.action().isEmpty() && cosmetics.actionTicks() != 0

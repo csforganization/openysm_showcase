@@ -2,12 +2,10 @@ package org.openysm.showcase.client.gui;
 
 import org.openysm.showcase.NativeLibLoader;
 import org.openysm.showcase.OpenYsmShowcase;
-import org.openysm.showcase.capability.AuthModelsCapability;
 import org.openysm.showcase.capability.PlayerCapability;
 import org.openysm.showcase.capability.StarModelsCapability;
 import org.openysm.showcase.client.ClientModelCatalog;
 import org.openysm.showcase.client.ClientModelManager;
-import org.openysm.showcase.client.ClientOnlyMode;
 import org.openysm.showcase.client.entity.PlayerPreviewEntity;
 import org.openysm.showcase.client.gui.button.*;
 import org.openysm.showcase.client.input.PlayerModelToggleKey;
@@ -132,12 +130,12 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
 
     }
 
-    public ModelButton createModelButton(int x, int y, boolean isAuthLocked, PlayerPreviewEntity previewEntity, ModelAssembly modelAssembly) {
-        return new ModelButton(x, y, isAuthLocked, previewEntity, modelAssembly, previewEntity.getModelId());
+    public ModelButton createModelButton(int x, int y, PlayerPreviewEntity previewEntity, ModelAssembly modelAssembly) {
+        return new ModelButton(x, y, previewEntity, modelAssembly, previewEntity.getModelId());
     }
 
-    public ModelButton createModelButton(int x, int y, boolean isAuthLocked, PlayerPreviewEntity previewEntity, ModelAssembly modelAssembly, String targetModelId) {
-        return new ModelButton(x, y, isAuthLocked, previewEntity, modelAssembly, targetModelId);
+    public ModelButton createModelButton(int x, int y, PlayerPreviewEntity previewEntity, ModelAssembly modelAssembly, String targetModelId) {
+        return new ModelButton(x, y, previewEntity, modelAssembly, targetModelId);
     }
 
     public Screen createTextureScreen(PlayerModelScreen other, String str, ModelAssembly modelAssembly) {
@@ -197,16 +195,6 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
             this.modelPackMap.forEach((path, pack) -> {
                 if (path.startsWith(picker.path)) this.filteredPacks.put(path, pack);
             });
-        }
-        if (this.category == Category.AUTH) {
-            Optional<AuthModelsCapability> authCap = AuthModelsCapability.get(localPlayer);
-            boolean allowAll = ClientOnlyMode.isActive();
-            for (Map.Entry<String, ModelAssembly> entry : models.entrySet()) {
-                boolean owned = authCap.map(cap -> cap.containsModel(entry.getKey())).orElse(false);
-                if (allowAll || owned || !entry.getValue().getTextureRegistry().isAuthModel()) {
-                    this.filteredModels.put(entry.getKey(), entry.getValue());
-                }
-            }
         }
         if (this.category == Category.STAR) {
             StarModelsCapability.get(localPlayer).ifPresent(cap2 -> {
@@ -366,8 +354,6 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
     public void init() {
         ClientModelManager.registerGuiWidget(this);
         clearWidgets();
-        boolean showDirectoryFilter = hasRestrictedDirectoryModels();
-        if (!showDirectoryFilter && this.category == Category.AUTH) this.category = Category.ALL;
         if (!playerControls) {
             panelWidth = Math.min(420, width - 4);
             previewWidth = panelWidth == 420 ? 135 : panelWidth >= 315 ? 87 : 72;
@@ -447,16 +433,7 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
                 init();
             }
         }).setTooltipText("gui.openysm_showcase.all_models"));
-        if (showDirectoryFilter) {
-            addRenderableWidget(new IconButton(filtersRight - 20, this.guiTop + 5, 18, 18, 48, 0, button5 -> {
-                if (this.category != Category.AUTH) {
-                    this.category = Category.AUTH;
-                    resetCurrentPage();
-                    init();
-                }
-            }).setTooltipText("gui.openysm_showcase.auth_models"));
-        }
-        addRenderableWidget(new IconButton(filtersRight - 40, this.guiTop + 5, 18, 18, 0, 0, button6 -> {
+        addRenderableWidget(new IconButton(filtersRight - 20, this.guiTop + 5, 18, 18, 0, 0, button6 -> {
             if (this.category != Category.STAR) {
                 this.category = Category.STAR;
                 resetCurrentPage();
@@ -498,7 +475,6 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
         if (this.minecraft == null || this.minecraft.player == null) {
             return;
         }
-        Optional<AuthModelsCapability> capability = AuthModelsCapability.get(this.minecraft.player);
         for (int i = 0; i < columns * rows; i++) {
             int slotIndex = i + getCurrentPage() * columns * rows;
             int slotX = gridX + 55 * (i % columns);
@@ -521,14 +497,11 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
                 previewEntity.resetModel();
                 ModelAssembly modelAssembly2 = this.filteredModels.get(str2);
                 if (modelAssembly2 != null) {
-                    boolean isAuthLocked = !ClientOnlyMode.isActive() && !ClientModelCatalog.isLocalKey(str2)
-                            && modelAssembly2.getTextureRegistry().isAuthModel()
-                            && capability.map(cap -> !cap.getAuthModels().contains(str2)).orElse(true);
                     if (!ClientModelManager.isModelPending(str2)) {
                         previewEntity.initModelWithTexture(str2, modelAssembly2.getAnimationBundle().getDefaultTextureName());
                         previewEntity.getAnimationStateMachine().setCurrentAnimation(modelAssembly2.getModelData().getModelProperties().getPreviewAnimation());
                     }
-                    ModelButton button = createModelButton(slotX, slotY, isAuthLocked, previewEntity, modelAssembly2, str2);
+                    ModelButton button = createModelButton(slotX, slotY, previewEntity, modelAssembly2, str2);
                     if (!playerControls || this.collidingModelNames.contains(modelName(str2))) {
                         button.showSourceInTooltip();
                     }
@@ -731,12 +704,6 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
         private boolean contains(double mouseX, double mouseY) {
             return mouseX >= this.x && mouseX <= this.x + this.width && mouseY >= this.y && mouseY <= this.y + 9;
         }
-    }
-
-    private static boolean hasRestrictedDirectoryModels() {
-        return !ClientOnlyMode.isActive() && ClientModelManager.getModelAssemblyMap().entrySet().stream()
-                .anyMatch(entry -> !ClientModelManager.hasLocalShowcaseSource(entry.getKey())
-                        && entry.getValue().getTextureRegistry().isAuthModel());
     }
 
     private void renderPublicationStatus(GuiGraphicsExtractor graphics) {
@@ -986,7 +953,6 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
 
     private enum Category {
         ALL,
-        AUTH,
         STAR
     }
 }

@@ -604,7 +604,7 @@ final class ShowcaseMaidServer {
 
     private static @Nullable String directoryTexture(String model, String texture, boolean allowDefault) {
         String resolved = ServerModelManager.resolveLegacyDirectoryId(model);
-        return ServerModelManager.getAuthModels().contains(resolved) ? null : ShowcaseServer.directoryTexture(resolved, texture, allowDefault);
+        return ShowcaseServer.directoryTexture(resolved, texture, allowDefault);
     }
 
     private boolean publicBody(Entry entry) {

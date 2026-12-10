@@ -220,7 +220,7 @@ def mod_description(base, side, versions, nested, target=None):
     if side != "client":
         result["custom"] = {"cardinal-components": [
             key for key in base["custom"]["cardinal-components"]
-            if (key.rsplit(":", 1)[1] in ("star_models", "auth_models")) == (side == "core")]}
+            if (key.rsplit(":", 1)[1] == "star_models") == (side == "core")]}
     if target is not None:
         result["custom"][TARGET_KEY] = target
     return json.dumps(result, indent=2, ensure_ascii=False).encode() + b"\n"

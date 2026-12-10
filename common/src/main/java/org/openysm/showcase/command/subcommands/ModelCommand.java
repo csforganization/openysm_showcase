@@ -3,7 +3,6 @@ package org.openysm.showcase.command.subcommands;
 import org.openysm.showcase.model.ServerModelManager;
 import org.openysm.showcase.publication.server.ShowcaseServer;
 import org.openysm.showcase.event.CommandRegistry;
-import org.openysm.showcase.capability.AuthModelsCapability;
 import org.openysm.showcase.capability.ModelInfoCapability;
 import org.openysm.showcase.model.format.ServerModelData;
 import org.openysm.showcase.util.YSMMessageFormatter;
@@ -24,7 +23,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.time.StopWatch;
-import org.openysm.showcase.internal.api.PlatformAPI;
 
 import java.util.Collection;
 import java.util.Objects;
@@ -48,8 +46,6 @@ public class ModelCommand {
 
     private static final String TEXTURE_ID_NAME = "texture_id";
 
-    private static final String IGNORE_AUTH_NAME = "ignore_auth";
-
     private static final String PLAYERS_NAME = "players";
 
     private static final String ARG_VALUE = "value";
@@ -62,17 +58,11 @@ public class ModelCommand {
         RequiredArgumentBuilder<CommandSourceStack, EntitySelector> targets = Commands.argument(TARGETS_NAME, EntityArgument.players());
         RequiredArgumentBuilder<CommandSourceStack, String> modelId = Commands.argument(MODEL_ID_NAME, StringArgumentType.string()).suggests(CommandRegistry.MODEL_IDS);
         RequiredArgumentBuilder<CommandSourceStack, String> textureId = Commands.argument(TEXTURE_ID_NAME, StringArgumentType.string()).suggests(CommandRegistry.TEXTURE_IDS);
-        RequiredArgumentBuilder<CommandSourceStack, Boolean> ignoreAuth = Commands.argument(IGNORE_AUTH_NAME, BoolArgumentType.bool());
-        model.then(set.then(targets.then(modelId.then(textureId.executes(commandContext -> setModel(commandContext, false))))));
-        model.then(set.then(targets.then(modelId.then(textureId.then(ignoreAuth.executes(ModelCommand::setModelIgnoreAuth))))));
+        model.then(set.then(targets.then(modelId.then(textureId.executes(ModelCommand::setModel)))));
         return model;
     }
 
-    private static int setModelIgnoreAuth(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
-        return setModel(context, BoolArgumentType.getBool(context, IGNORE_AUTH_NAME));
-    }
-
-    public static int setModel(CommandContext<CommandSourceStack> context, boolean ignoreAuth) throws CommandSyntaxException {
+    private static int setModel(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
         Collection<ServerPlayer> targets = EntityArgument.getPlayers(context, TARGETS_NAME);
         String modelName = ServerModelManager.resolveLegacyDirectoryId(StringArgumentType.getString(context, MODEL_ID_NAME));
         String textureName = StringArgumentType.getString(context, TEXTURE_ID_NAME);
@@ -91,26 +81,11 @@ public class ModelCommand {
             return Command.SINGLE_SUCCESS;
         }
         String finalTextureName = textureName;
-        if (ignoreAuth) {
-            targets.forEach(player -> ModelInfoCapability.get(player).ifPresent(cap -> {
-                cap.setModelAndTexture(modelName, finalTextureName);
-                cap.setMandatory(true);
-                ShowcaseServer.legacyOverrideChanged(player);
-                context.getSource().sendSuccess(() -> Component.translatable("message.openysm_showcase.model.set.success", modelName, player.getScoreboardName()), true);
-            }));
-            return Command.SINGLE_SUCCESS;
-        }
         targets.forEach(player -> ModelInfoCapability.get(player).ifPresent(cap -> {
-            AuthModelsCapability.get(player).ifPresent(authCap -> {
-                if (!ServerModelManager.getAuthModels().contains(modelName) || authCap.containsModel(modelName)) {
-                    cap.setModelAndTexture(modelName, finalTextureName);
-                    cap.setMandatory(true);
-                    ShowcaseServer.legacyOverrideChanged(player);
-                    context.getSource().sendSuccess(() -> Component.translatable("message.openysm_showcase.model.set.success", modelName, player.getScoreboardName()), true);
-                    return;
-                }
-                context.getSource().sendSuccess(() -> Component.translatable("message.openysm_showcase.model.set.need_auth", modelName, player.getScoreboardName()), true);
-            });
+            cap.setModelAndTexture(modelName, finalTextureName);
+            cap.setMandatory(true);
+            ShowcaseServer.legacyOverrideChanged(player);
+            context.getSource().sendSuccess(() -> Component.translatable("message.openysm_showcase.model.set.success", modelName, player.getScoreboardName()), true);
         }));
         return Command.SINGLE_SUCCESS;
     }
@@ -124,22 +99,6 @@ public class ModelCommand {
             }
             if (result.isSuccess()) {
                 YSMMessageFormatter.sendServerMessage(context.getSource(), Component.translatable("message.openysm_showcase.model.reload.complete", Double.valueOf(watch.getTime(TimeUnit.MICROSECONDS) / 1000.0d)), true);
-                watch.reset();
-                watch.start();
-            }
-        }, data -> {
-            watch.stop();
-            if (!data.isEnabled()) {
-                YSMMessageFormatter.sendServerMessage(context.getSource(), YSMMessageFormatter.withPrefix(data.getDisplayComponent()), true);
-                return;
-            }
-            if (!data.getUuidComponentMap().isEmpty()) {
-                for (Component component : data.getUuidComponentMap().values()) {
-                    YSMMessageFormatter.sendServerMessage(context.getSource(), YSMMessageFormatter.withPrefix(component), true);
-                }
-                if (PlatformAPI.isServer()) {
-                    YSMMessageFormatter.sendServerMessage(context.getSource(), Component.translatable("message.openysm_showcase.model.sync.complete", Double.valueOf(watch.getTime(TimeUnit.MICROSECONDS) / 1000.0d)), true);
-                }
             }
         })) {
             context.getSource().sendFailure(Component.translatable("message.openysm_showcase.model.reload.in_progress"));

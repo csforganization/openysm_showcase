@@ -58,7 +58,7 @@ public final class MxcAuthorAvatarSmoke {
     }
 
     private static ModelDisplayAssets displayAssets(RawYsmModel model) {
-        return new ModelDisplayAssets("", false, YSMClientMapper.buildAvatarTextures(model.metadata, model.formatVersion), Map.of());
+        return new ModelDisplayAssets("", YSMClientMapper.buildAvatarTextures(model.metadata, model.formatVersion), Map.of());
     }
 
     private static RawYsmModel roundTrip(RawYsmModel model) throws Exception {

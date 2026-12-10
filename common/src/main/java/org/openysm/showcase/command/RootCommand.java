@@ -15,7 +15,6 @@ public class RootCommand {
     public static void registerCommands(CommandDispatcher<CommandSourceStack> dispatcher) {
         LiteralArgumentBuilder<CommandSourceStack> root = Commands.literal(ROOT_NAME);
         root.then(ModelCommand.register());
-        root.then(AuthCommand.register());
         root.then(ExportCommand.register());
         root.then(PlayAnimationCommand.register());
         root.then(MoLangCommand.register());

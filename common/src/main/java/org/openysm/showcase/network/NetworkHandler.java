@@ -22,8 +22,8 @@ import java.util.List;
 
 public final class NetworkHandler {
 
-    public static final String VERSION = "1";
-    public static final Identifier CHANNEL_ID = Identifier.fromNamespaceAndPath(OpenYsmShowcase.MOD_ID, "directory_v1");
+    public static final String VERSION = "2";
+    public static final Identifier CHANNEL_ID = Identifier.fromNamespaceAndPath(OpenYsmShowcase.MOD_ID, "directory_v2");
 
     private static final AttributeKey<Boolean> DIRECTORY_NEGOTIATED = AttributeKey.valueOf("openysm_showcase_directory_negotiated");
     private static final AttributeKey<Boolean> SERVER_VERSION_SENT = AttributeKey.valueOf("openysm_showcase_server_version_sent");
@@ -62,7 +62,6 @@ public final class NetworkHandler {
         YSMChannel.register(3, S2CExecuteMolangPacket.class, S2CExecuteMolangPacket::encode, S2CExecuteMolangPacket::decode, PacketDirection.PLAY_TO_CLIENT);
         YSMChannel.register(4, S2CSetModelAndTexturePacket.class, S2CSetModelAndTexturePacket::encode, S2CSetModelAndTexturePacket::decode, PacketDirection.PLAY_TO_CLIENT);
         YSMChannel.register(5, C2SRequestSwitchModelPacket.class, C2SRequestSwitchModelPacket::encode, C2SRequestSwitchModelPacket::decode, PacketDirection.PLAY_TO_SERVER);
-        YSMChannel.register(6, S2CSyncAuthModelsPacket.class, S2CSyncAuthModelsPacket::encode, S2CSyncAuthModelsPacket::decode, PacketDirection.PLAY_TO_CLIENT);
         YSMChannel.register(7, C2SPlayAnimationPacket.class, C2SPlayAnimationPacket::encode, C2SPlayAnimationPacket::decode, PacketDirection.PLAY_TO_SERVER);
         YSMChannel.register(8, S2CSyncStarModelsPacket.class, S2CSyncStarModelsPacket::encode, S2CSyncStarModelsPacket::decode, PacketDirection.PLAY_TO_CLIENT);
         YSMChannel.register(9, C2SSetStarModelPacket.class, C2SSetStarModelPacket::encode, C2SSetStarModelPacket::decode, PacketDirection.PLAY_TO_SERVER);

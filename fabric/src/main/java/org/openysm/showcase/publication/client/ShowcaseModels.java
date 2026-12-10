@@ -54,7 +54,7 @@ public final class ShowcaseModels {
 
     public static ModelAssembly assemble(RawYsmModel raw) {
         try (var names = StringPool.limitPublished()) {
-            return ModelAssemblyFactory.buildAssembly(YSMClientMapper.buildPublishedBundle(raw), false, false);
+            return ModelAssemblyFactory.buildAssembly(YSMClientMapper.buildPublishedBundle(raw), false);
         }
     }
 

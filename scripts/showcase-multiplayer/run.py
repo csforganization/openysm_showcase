@@ -862,6 +862,7 @@ def run(args, work):
             make_model(serv_dir, name="server-private-fixture", size=32, storage="openysm_showcase", source_dir="custom")
             make_model(serv_dir, name="server-built-fixture", size=32, storage="openysm_showcase", source_dir="built")
             make_model(serv_dir, name="server-auth-fixture", size=32, storage="openysm_showcase_server", source_dir="authorized-models")
+            make_model(client_dirs["Publisher"], name="retired-client-fixture", size=32, source_dir="authorized")
         elif args.local_model:
             source = args.local_model.resolve(strict=True)
             custom = client_dirs["Publisher"] / "config/openysm_showcase_client/models/custom"
