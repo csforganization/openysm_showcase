@@ -44,19 +44,26 @@ public final class LookPackage {
     public record VerifiedBody(Descriptor descriptor, Set<String> textures) {}
 
     /** Stable diagnostic categories; they do not change the runtime package format. */
-    public enum Problem { AUDIO, EXPRESSION, RESOURCE, TEXTURE, SIZE, PACKED_SIZE }
+    public enum Problem { AUDIO, EXPRESSION, RESOURCE, TEXTURE, SIZE, PACKED_SIZE, NUMERIC }
 
     public static final class Rejected extends IOException {
         @java.io.Serial
         private static final long serialVersionUID = 1L;
         private final Problem problem;
+        private final String field;
 
         private Rejected(Problem problem, String reason) {
-            super("Look package: " + reason);
+            this(problem, reason, "");
+        }
+
+        private Rejected(Problem problem, String reason, String field) {
+            super("Look package: " + reason + (field.isEmpty() ? "" : " [field=" + field + "]"));
             this.problem = problem;
+            this.field = field;
         }
 
         public Problem problem() { return problem; }
+        public String field() { return field; }
     }
 
     /** A codec/runtime failure is independent of the incoming model bytes. */
@@ -75,6 +82,7 @@ public final class LookPackage {
     }
 
     static Rejected rejected(Problem problem, String reason) { return new Rejected(problem, reason); }
+    static Rejected numeric(String field) { return new Rejected(Problem.NUMERIC, "numeric value is out of bounds", field); }
 
     /** Writes to the caller's target, which can contain a partial package if writing fails. */
     public static Descriptor pack(RawYsmModel model, Path target, int maxPacked, int maxUnpacked) throws IOException {

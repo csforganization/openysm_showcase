@@ -344,6 +344,11 @@ final class ShowcaseClientTransfers {
             case TEXTURE -> "pack_texture";
             case SIZE -> "pack_unpacked";
             case PACKED_SIZE -> "upload_limit";
+            case NUMERIC -> switch (rejected.field()) {
+                case "visible bounds width", "visible bounds height", "visible bounds offset" -> "pack_numeric_bounds";
+                case "animation value" -> "pack_numeric_animation";
+                default -> "pack_numeric";
+            };
         };
     }
 

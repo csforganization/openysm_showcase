@@ -407,10 +407,10 @@ final class LookPackagePayload {
         // Atlas dimensions describe authored UV space. Pixel allocation uses the texture's own dimensions.
         float width = number(raw.textureWidth, Float.MIN_NORMAL, MAX_LOGICAL_ATLAS_DIMENSION, "geometry texture width");
         float height = number(raw.textureHeight, Float.MIN_NORMAL, MAX_LOGICAL_ATLAS_DIMENSION, "geometry texture height");
-        float boundsWidth = coordinate(raw.visibleBoundsWidth);
-        float boundsHeight = coordinate(raw.visibleBoundsHeight);
+        float boundsWidth = number(raw.visibleBoundsWidth, -MAX_COORDINATE, MAX_COORDINATE, "visible bounds width");
+        float boundsHeight = number(raw.visibleBoundsHeight, -MAX_COORDINATE, MAX_COORDINATE, "visible bounds height");
         int offsets = count(raw.visibleBoundsOffset == null ? 0 : raw.visibleBoundsOffset.length, 3, 4, "bounds offsets");
-        float[] offset = vector(raw.visibleBoundsOffset, offsets);
+        float[] offset = vector(raw.visibleBoundsOffset, offsets, "visible bounds offset");
         List<RawBone> bones = list(raw.bones, 28, BONE_BYTES, "bones", this::bone);
         checkParents(bones);
         if (in != null) {
@@ -944,6 +944,10 @@ final class LookPackagePayload {
     }
 
     private float[] vector(float[] values, int size) throws IOException {
+        return vector(values, size, "numeric value");
+    }
+
+    private float[] vector(float[] values, int size, String field) throws IOException {
         if (in != null) {
             requireBytes(4L * size);
             if (values == null) values = new float[size];
@@ -951,7 +955,7 @@ final class LookPackagePayload {
             throw invalid("invalid vector length");
         }
         for (int i = 0; i < size; i++) {
-            float value = coordinate(values[i]);
+            float value = number(values[i], -MAX_COORDINATE, MAX_COORDINATE, field);
             if (in != null) values[i] = value;
         }
         return values;
@@ -973,7 +977,7 @@ final class LookPackagePayload {
     }
 
     private static void checkNumber(float value, float min, float max, String field) throws IOException {
-        if (!Float.isFinite(value) || value < min || value > max) throw invalid(field + " is out of bounds");
+        if (!Float.isFinite(value) || value < min || value > max) throw LookPackage.numeric(field);
     }
 
     private String name(String value, boolean allowEmpty, String field) throws IOException {
