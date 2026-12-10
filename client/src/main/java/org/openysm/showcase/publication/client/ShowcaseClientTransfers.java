@@ -531,7 +531,7 @@ final class ShowcaseClientTransfers {
 
     private long modelMemoryBudgetBytes() {
         var config = GeneralConfig.SHOWCASE_MODEL_MEMORY_MB;
-        int megabytes = config == null ? 30 : config.get();
+        int megabytes = config == null ? GeneralConfig.DEFAULT_SHOWCASE_MODEL_MEMORY_MB : config.get();
         return (long) megabytes * 1_000_000L;
     }
 

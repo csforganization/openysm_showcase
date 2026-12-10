@@ -26,6 +26,7 @@ public class GeneralConfig {
 
     public static ModConfigSpec.BooleanValue USE_COMPATIBILITY_RENDERER;
 
+    public static final int DEFAULT_SHOWCASE_MODEL_MEMORY_MB = 128;
     public static ModConfigSpec.IntValue SHOWCASE_MODEL_MEMORY_MB;
 
     public static ModConfigSpec.IntValue SHOWCASE_CACHE_EXPIRY_DAYS;
@@ -142,8 +143,8 @@ public class GeneralConfig {
         TEXTURE_SCREEN_MODE = builder.defineEnum("TextureScreenMode", TextureScreenMode.MODERN);
         MODEL_INFO_SCREEN_MODE = builder.defineEnum("ModelInfoScreenMode", ModelInfoScreenMode.MODERN);
         builder.comment("Approximate memory budget for concurrently loaded Showcase player and maid models, in MB. "
-                + "Each model reserves twice its uncompressed look size. Visible models are kept loaded; if the budget is full, further unseen models wait until memory is available.");
-        SHOWCASE_MODEL_MEMORY_MB = builder.defineInRange("ShowcaseModelMemoryMB", 30, 1, 4096);
+                + "Each model counts its uncompressed look size once, not measured heap usage. Visible models are kept loaded; additional models wait when the budget is full.");
+        SHOWCASE_MODEL_MEMORY_MB = builder.defineInRange("ShowcaseModelMemoryMB", DEFAULT_SHOWCASE_MODEL_MEMORY_MB, 1, 4096);
         builder.comment("Remove encrypted model bodies after this many days without being viewed. Set to 0 to keep them permanently.");
         SHOWCASE_CACHE_EXPIRY_DAYS = builder.defineInRange("ShowcaseCacheExpiryDays", 14, 0, Integer.MAX_VALUE);
         builder.comment("The amount of volume when the animation is played.");
