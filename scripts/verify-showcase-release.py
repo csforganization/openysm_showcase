@@ -154,6 +154,8 @@ def inspect_release(directory, roles):
     client_codecs = {}
     server_codecs = {}
     server_versions = set()
+    classes_by_role = {}
+    core_classes = set()
     for role, (filename, digest) in roles.items():
         side = "client" if role == "client" else "server"
         target = role if matrix and side == "server" else None
@@ -179,6 +181,7 @@ def inspect_release(directory, roles):
                 with zipfile.ZipFile(io.BytesIO(body)) as core:
                     inner = json.loads(core.read("fabric.mod.json"))
                     if matrix and core_identity is None:
+                        core_classes = {item for item in archive_files(core) if item.endswith(".class")}
                         require(not list(native_paths(core)), "Embedded core contains platform-native libraries")
                         require({"file": ZSTD_JAR} in inner["jars"], "Core does not register the shared zstd-jni Java bindings")
                         with zipfile.ZipFile(io.BytesIO(core.read(ZSTD_JAR))) as zstd:
@@ -197,6 +200,10 @@ def inspect_release(directory, roles):
                 require(version not in LEGACY_CORE_VERSIONS, "Platform distributions must not reuse a historical core version")
                 require({item for item in members if item.lower().endswith(".jar")} == {entry},
                         f"Unexpected outer nested JAR: {filename}")
+                classes = {item for item in members if item.endswith(".class")}
+                overlap = classes & core_classes
+                require(not overlap, f"Side duplicates embedded core classes: {filename}: {', '.join(sorted(overlap))}")
+                classes_by_role[role] = classes
                 expected = {ZSTD_SERVER[target]: target} if target else CLIENT_NATIVES
                 actual = {item for item in members if NATIVE_LIBRARY.search(item)}
                 require(actual == expected.keys(), f"Native members mismatch: {filename}")
@@ -211,6 +218,10 @@ def inspect_release(directory, roles):
                     server_versions.add(release_version)
     if matrix:
         require(len(server_versions) == 1, "Platform server versions differ")
+        server_classes = classes_by_role["linux-x64"]
+        require(all(classes_by_role[target] == server_classes for target in ZSTD_SERVER), "Platform server class sets differ")
+        overlap = classes_by_role["client"] & server_classes
+        require(not overlap, f"Client and server duplicate classes: {', '.join(sorted(overlap))}")
         require(client_codecs == server_codecs, "Desktop zstd-jni binaries differ between the client and platform servers")
     return core_identity
 
