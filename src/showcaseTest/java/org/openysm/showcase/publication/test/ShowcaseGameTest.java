@@ -9,6 +9,7 @@ import java.util.Optional;
 import java.util.concurrent.locks.LockSupport;
 
 import net.fabricmc.api.DedicatedServerModInitializer;
+import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
@@ -55,8 +56,9 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
     }
 
     private static void checkDedicated() {
-        if (org.openysm.showcase.NativeLibLoader.isLoaded()) {
-            throw new IllegalStateException("Dedicated server loaded the OpenYSM rendering library");
+        if (FabricLoader.getInstance().isModLoaded("openysm_showcase_server")
+                && ShowcaseGameTest.class.getClassLoader().getResource("org/openysm/showcase/NativeLibLoader.class") != null) {
+            throw new IllegalStateException("Dedicated distribution includes the client renderer loader");
         }
     }
 

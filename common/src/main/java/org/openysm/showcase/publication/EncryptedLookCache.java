@@ -57,7 +57,7 @@ public final class EncryptedLookCache {
     private final Path dataDir;
     private final long maxBytes;
     private final int maxEntries;
-    private final Duration ttl;
+    private Duration ttl;
     private final SecureRandom random = new SecureRandom();
     private final SecretKeySpec key;
     private final Map<String, Pending> pending = new HashMap<>();
@@ -86,6 +86,12 @@ public final class EncryptedLookCache {
         }
         this.key = loadKey(localKey);
         prune();
+    }
+
+    public void retention(Duration ttl) {
+        Objects.requireNonNull(ttl, "ttl");
+        if (ttl.isNegative()) throw new IllegalArgumentException("Cache retention must be nonnegative");
+        this.ttl = ttl;
     }
 
     /**
@@ -124,7 +130,7 @@ public final class EncryptedLookCache {
             if (records.size != expectedSize) {
                 throw new EncryptedLookCacheRecords.CorruptEntry("Cache header does not match expected length");
             }
-            if (expired(records.createdAt, Instant.now())) {
+            if (!pending.containsKey(id.name()) && expired(attrs.lastModifiedTime().toMillis(), Instant.now())) {
                 channel.close();
                 return null;
             }
@@ -143,7 +149,7 @@ public final class EncryptedLookCache {
     public Receiver begin(String serverScope, int formatVersion, String sha256, int expectedSize) throws IOException {
         Identity id = identity(serverScope, formatVersion, sha256);
         long diskSize = checkSize(expectedSize);
-        if (ttl.isZero() || pending.containsKey(id.name())) {
+        if (pending.containsKey(id.name())) {
             throw new IOException("Cache entry cannot be received");
         }
         // A census is sufficient for admission when every current file and the new reservation fit.
@@ -184,7 +190,11 @@ public final class EncryptedLookCache {
         Instant now = Instant.now();
         for (var look : verified.entrySet()) {
             String entry = identity(scope, version, look.getValue()).name();
-            if (!checked.containsKey(entry)) checked.put(entry, inspectEntry(entryPath(entry), entry, now) != null);
+            if (!checked.containsKey(entry)) {
+                boolean present = inspectEntry(entryPath(entry), entry, now, true) != null;
+                checked.put(entry, present);
+                if (present) touchEntry(entryPath(entry));
+            }
             if (!checked.get(entry)) continue;
             UUID player = look.getKey();
             byte[] playerId = ByteBuffer.allocate(16).putLong(player.getMostSignificantBits())
@@ -225,7 +235,7 @@ public final class EncryptedLookCache {
     private boolean hasCapacity(long reserveBytes) throws IOException {
         long availableBytes = maxBytes - pendingBytes - reserveBytes;
         int availableEntries = maxEntries - pending.size() - 1;
-        if (availableBytes < 0 || availableEntries < 0) return false;
+        if (availableBytes < 0 || availableEntries <= 0) return false;
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(dataDir)) {
             for (Path path : stream) {
                 String name = path.getFileName().toString();
@@ -237,7 +247,7 @@ public final class EncryptedLookCache {
                     if (size >= 0) {
                         availableBytes -= size;
                         availableEntries--;
-                        if (availableBytes < 0 || availableEntries < 0) return false;
+                        if (availableBytes < 0 || availableEntries <= 0) return false;
                     }
                 }
             }
@@ -289,14 +299,30 @@ public final class EncryptedLookCache {
             throw new IOException("Cache capacity is reserved by active receivers");
         }
         Instant now = Instant.now();
-        // Account for old copies of all pending replacements and for leased readers before
-        // considering evictions. A leased file remains allocated until the final reader closes.
+        var pinnedEntries = new HashSet<String>();
+        if (ownership != null || Files.isRegularFile(dataDir.resolve(LookCacheOwners.NAME), NOFOLLOW)) {
+            LookCacheOwners index = ownership();
+            for (String name : index.entries()) {
+                if (pending.containsKey(name)) {
+                    pinnedEntries.add(name);
+                    continue;
+                }
+                // A current view refreshes last access; historical owner references alone
+                // must not pin a body forever after it leaves the visible-scene retention window.
+                if (inspectEntry(entryPath(name), name, now) != null) pinnedEntries.add(name);
+            }
+        }
         var protectedEntries = new HashSet<>(pending.keySet());
         protectedEntries.addAll(readers.keySet());
+        protectedEntries.addAll(pinnedEntries);
         if (keep != null) protectedEntries.add(keep);
         for (String name : protectedEntries) {
+            // Active owner bodies may take the cache above its ordinary LRU budget; their
+            // documented inactivity expiry (or owner replacement retirement) releases them.
+            if (pinnedEntries.contains(name)) continue;
             ReadLease lease = readers.get(name);
-            DiskEntry previous = lease == null ? inspectEntry(entryPath(name), name, now) : null;
+            DiskEntry previous = lease == null
+                    ? inspectEntry(entryPath(name), name, now, name.equals(keep) || pending.containsKey(name)) : null;
             if (lease == null && previous == null) continue;
             availableBytes -= lease == null ? previous.size() : lease.diskSize;
             availableEntries--;
@@ -353,6 +379,10 @@ public final class EncryptedLookCache {
     }
 
     private DiskEntry inspectEntry(Path path, String name, Instant now) throws IOException {
+        return inspectEntry(path, name, now, false);
+    }
+
+    private DiskEntry inspectEntry(Path path, String name, Instant now, boolean renewCurrentOwner) throws IOException {
         BasicFileAttributes attrs = attributes(path);
         if (attrs == null || !attrs.isRegularFile()) {
             return null;
@@ -363,7 +393,7 @@ public final class EncryptedLookCache {
                 if (size <= maxBytes) {
                     DataInputStream input = new DataInputStream(Channels.newInputStream(channel));
                     EncryptedLookCacheRecords records = EncryptedLookCacheRecords.open(input, key, HEX.parseHex(name), size);
-                    if (!expired(records.createdAt, now)) {
+                    if (renewCurrentOwner || !expired(attrs.lastModifiedTime().toMillis(), now)) {
                         return new DiskEntry(path, size, attrs.lastModifiedTime());
                     }
                 }
@@ -375,9 +405,20 @@ public final class EncryptedLookCache {
         return null;
     }
 
-    private boolean expired(long createdAt, Instant now) {
-        Instant created = Instant.ofEpochMilli(createdAt);
-        return created.isAfter(now) || Duration.between(created, now).compareTo(ttl) >= 0;
+    private void touchEntry(Path path) throws IOException {
+        BasicFileAttributeView attrs = Files.getFileAttributeView(path, BasicFileAttributeView.class, NOFOLLOW);
+        if (attrs == null) return;
+        try {
+            attrs.setTimes(FileTime.from(Instant.now()), null, null);
+        } catch (NoSuchFileException ignored) {
+            // The entry can be invalidated concurrently by its owning worker.
+        }
+    }
+
+    private boolean expired(long lastViewedAt, Instant now) {
+        if (ttl.isZero()) return false;
+        Instant viewed = Instant.ofEpochMilli(lastViewedAt);
+        return viewed.isAfter(now) || Duration.between(viewed, now).compareTo(ttl) >= 0;
     }
 
     private long checkSize(int size) throws IOException {

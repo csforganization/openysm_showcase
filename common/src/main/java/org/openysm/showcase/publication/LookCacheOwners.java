@@ -95,6 +95,10 @@ final class LookCacheOwners {
         retired = obsolete;
     }
 
+    Set<String> entries() {
+        return Set.copyOf(owners.values());
+    }
+
     boolean owns(String owner, String entry) {
         return entry.equals(owners.get(owner));
     }

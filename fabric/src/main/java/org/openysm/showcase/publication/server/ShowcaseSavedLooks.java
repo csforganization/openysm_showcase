@@ -13,9 +13,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -33,7 +35,29 @@ final class ShowcaseSavedLooks {
     private long revision = ThreadLocalRandom.current().nextLong(1L << 52);
     private boolean complete = true;
 
-    record Snapshot(long revision, Entry entry) {}
+    static final class Snapshot {
+        private final long revision;
+        private final Entry entry;
+        private long lastOnlineMillis;
+        private boolean activityDirty;
+
+        private Snapshot(long revision, Entry entry, long lastOnlineMillis) {
+            this.revision = revision;
+            this.entry = entry;
+            this.lastOnlineMillis = lastOnlineMillis;
+        }
+
+        long revision() { return revision; }
+        Entry entry() { return entry; }
+        long lastOnlineMillis() { return lastOnlineMillis; }
+
+        boolean expired(long now, int days) {
+            return !activityDirty && days > 0 && lastOnlineMillis > 0
+                    && lastOnlineMillis <= now - TimeUnit.DAYS.toMillis(days);
+        }
+    }
+
+    private record Stored(Entry entry, long lastOnlineMillis) {}
 
     record Entry(String model, String texture, UUID blob, LookPackage.Descriptor body, String name,
                  LookProtocol.Mode maidMode) {
@@ -84,11 +108,30 @@ final class ShowcaseSavedLooks {
                 } catch (IllegalArgumentException ignored) {
                     continue;
                 }
-                Entry entry = read(file, maid);
-                if (entry != null) (maid ? maids : entries).put(target, new Snapshot(nextRevision(), entry));
+                Stored stored = read(file, maid);
+                if (stored != null) (maid ? maids : entries).put(target,
+                        new Snapshot(nextRevision(), stored.entry(), stored.lastOnlineMillis()));
                 else complete = false;
             }
         }
+    }
+
+    boolean touchPlayer(UUID player, long millis) {
+        Snapshot expected = entries.get(player);
+        if (expected == null) return true;
+        if (millis > expected.lastOnlineMillis) {
+            expected.lastOnlineMillis = millis;
+            expected.activityDirty = true;
+        }
+        return flushPlayerActivity(player);
+    }
+
+    boolean flushPlayerActivity(UUID player) {
+        Snapshot expected = entries.get(player);
+        if (expected == null || !expected.activityDirty) return true;
+        if (!writeRecord(player, expected.entry(), false, expected.lastOnlineMillis)) return false;
+        expected.activityDirty = false;
+        return true;
     }
 
     Path packagePath(UUID blob) { return directory.resolve(blob + ".look"); }
@@ -100,6 +143,7 @@ final class ShowcaseSavedLooks {
     long nextRevision() { return ++revision; }
     Snapshot snapshot(UUID player) { return entries.get(player); }
     Map<UUID, Snapshot> snapshots() { return Map.copyOf(entries); }
+    List<UUID> playerIds() { return List.copyOf(entries.keySet()); }
     Snapshot maidSnapshot(UUID maid) { return maids.get(maid); }
     Map<UUID, Snapshot> maidSnapshots() { return Map.copyOf(maids); }
 
@@ -119,7 +163,7 @@ final class ShowcaseSavedLooks {
     }
     boolean complete() { return complete; }
 
-    private static Entry read(Path path, boolean maid) {
+    private static Stored read(Path path, boolean maid) {
         if (!Files.isRegularFile(path, NOFOLLOW_LINKS)) return null;
         try (var input = Files.newInputStream(path, NOFOLLOW_LINKS)) {
             byte[] bytes = input.readNBytes(MAX_RECORD_BYTES + 1);
@@ -129,7 +173,18 @@ final class ShowcaseSavedLooks {
             Entry entry = GSON.fromJson(record, Entry.class);
             var mode = record.get("maidMode");
             if (mode != null && !mode.isJsonNull() && entry.maidMode() == null) return null;
-            return entry.valid(maid) ? entry : null;
+            long lastOnline = 0;
+            if (!maid && record.has("lastOnlineMillis")) {
+                var timestamp = record.get("lastOnlineMillis");
+                if (timestamp.isJsonPrimitive() && timestamp.getAsJsonPrimitive().isNumber()) {
+                    try {
+                        lastOnline = Math.max(0L, timestamp.getAsBigDecimal().longValueExact());
+                    } catch (ArithmeticException | NumberFormatException ignored) {
+                        // Treat malformed metadata like a legacy record, not as evidence of inactivity.
+                    }
+                }
+            }
+            return entry.valid(maid) ? new Stored(entry, lastOnline) : null;
         } catch (IOException | JsonParseException failure) {
             OpenYsmShowcase.LOGGER.warn("[Showcase] Could not read a saved appearance", failure);
             return null;
@@ -154,8 +209,8 @@ final class ShowcaseSavedLooks {
         if (old.model().isEmpty() || maid && old.effectiveMaidMode() != LookProtocol.Mode.PUBLIC) return false;
         if (old.texture().equals(texture)) return true;
         Entry updated = new Entry(old.model(), texture, old.blob(), old.body(), old.name(), old.maidMode());
-        if (!updated.valid(maid) || !writeRecord(subject, updated, maid)) return false;
-        index.put(subject, new Snapshot(expected.revision(), updated));
+        if (!updated.valid(maid) || !writeRecord(subject, updated, maid, expected.lastOnlineMillis())) return false;
+        index.put(subject, new Snapshot(expected.revision(), updated, expected.lastOnlineMillis()));
         return true;
     }
 
@@ -164,15 +219,18 @@ final class ShowcaseSavedLooks {
         var previous = index.get(target);
         if (previous != null && entry.equals(previous.entry())) return true;
         if (!entry.valid(maid) || entries.size() + maids.size() >= MAX_RECORDS && previous == null) return false;
-        if (!writeRecord(target, entry, maid)) return false;
-        index.put(target, new Snapshot(nextRevision(), entry));
+        long lastOnline = maid ? 0 : System.currentTimeMillis();
+        if (!writeRecord(target, entry, maid, lastOnline)) return false;
+        index.put(target, new Snapshot(nextRevision(), entry, lastOnline));
         return true;
     }
 
-    private boolean writeRecord(UUID target, Entry entry, boolean maid) {
+    private boolean writeRecord(UUID target, Entry entry, boolean maid, long lastOnlineMillis) {
         Path temp = null;
         try {
-            byte[] bytes = GSON.toJson(entry).getBytes(StandardCharsets.UTF_8);
+            var record = GSON.toJsonTree(entry).getAsJsonObject();
+            if (!maid && lastOnlineMillis > 0) record.addProperty("lastOnlineMillis", lastOnlineMillis);
+            byte[] bytes = GSON.toJson(record).getBytes(StandardCharsets.UTF_8);
             if (bytes.length > MAX_RECORD_BYTES) return false;
             temp = Files.createTempFile(directory, "record-", ".tmp");
             Files.write(temp, bytes);

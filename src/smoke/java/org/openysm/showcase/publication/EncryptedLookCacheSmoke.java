@@ -42,6 +42,7 @@ public final class EncryptedLookCacheSmoke {
             capacity(work.resolve("capacity"));
             overlappingLeases(work.resolve("leases"));
             playerOwnership(work.resolve("player-ownership"));
+            viewBasedRetention(work.resolve("view-retention"));
             System.out.println("EncryptedLookCacheSmoke passed");
         } finally {
             List<Path> paths;
@@ -98,6 +99,74 @@ public final class EncryptedLookCacheSmoke {
         cache = new EncryptedLookCache(data, key, CAP, 10, TTL);
         cache.rememberPlayers(SCOPE, FORMAT, Map.of(first, a));
         hit(cache, SCOPE, FORMAT, legacy);
+    }
+
+    private static void viewBasedRetention(Path work) throws Exception {
+        Path data = work.resolve("data");
+        Path key = work.resolve("private/cache.key");
+        UUID player = new UUID(0, 19);
+        byte[] unchanged = {11, 12, 13, 14};
+        String hash = hash(unchanged);
+        var cache = new EncryptedLookCache(data, key, CAP, 8, Duration.ofDays(14));
+        put(cache, SCOPE, FORMAT, unchanged);
+        Path stored = data.resolve("elc-" + HexFormat.of().formatHex(scopedDigest(SCOPE, FORMAT, hash)) + ".bin");
+        Files.setLastModifiedTime(stored, FileTime.from(Instant.now().minus(Duration.ofDays(15))));
+        require(cache.open(SCOPE, FORMAT, hash, unchanged.length) == null,
+                "An unviewed body expired after 14 days");
+        // Simulate an authenticated assembly still visible in memory. Its unchanged source body
+        // can renew the cached copy without another server pull, even after the prior window elapsed.
+        cache.rememberPlayers(SCOPE, FORMAT, Map.of(player, hash));
+        hit(cache, SCOPE, FORMAT, unchanged);
+        require(Files.getLastModifiedTime(stored).toInstant().isAfter(Instant.now().minus(Duration.ofDays(1))),
+                "A currently viewed model did not renew its cache inactivity window");
+
+        Path pinnedData = work.resolve("pinned/data");
+        Path pinnedKey = work.resolve("pinned/private/cache.key");
+        var roomy = new EncryptedLookCache(pinnedData, pinnedKey, CAP, 8, Duration.ofDays(14));
+        put(roomy, SCOPE, FORMAT, unchanged);
+        roomy.rememberPlayers(SCOPE, FORMAT, Map.of(player, hash));
+        long singleEntryCapacity = Files.size(pinnedData.resolve("elc-" + HexFormat.of().formatHex(scopedDigest(SCOPE, FORMAT, hash)) + ".bin"));
+        var constrained = new EncryptedLookCache(pinnedData, pinnedKey, singleEntryCapacity, 1, Duration.ofDays(14));
+        byte[] replacement = {15, 16, 17, 18};
+        put(constrained, SCOPE, FORMAT, replacement);
+        hit(constrained, SCOPE, FORMAT, unchanged);
+
+        byte[] unseen = {21, 22, 23};
+        String unseenHash = hash(unseen);
+        put(cache, SCOPE, FORMAT, unseen);
+        Path expired = data.resolve("elc-" + HexFormat.of().formatHex(scopedDigest(SCOPE, FORMAT, unseenHash)) + ".bin");
+        Files.setLastModifiedTime(expired, FileTime.from(Instant.now().minus(Duration.ofDays(15))));
+        cache.prune();
+        require(!Files.exists(expired), "An unseen body survived its 14-day inactivity expiry");
+        byte[] staleOwned = {24, 25, 26};
+        String staleOwnedHash = hash(staleOwned);
+        put(cache, SCOPE, FORMAT, staleOwned);
+        cache.rememberPlayers(SCOPE, FORMAT, Map.of(new UUID(0, 20), staleOwnedHash));
+        Path staleOwnedFile = data.resolve("elc-" + HexFormat.of().formatHex(scopedDigest(SCOPE, FORMAT, staleOwnedHash)) + ".bin");
+        Files.setLastModifiedTime(staleOwnedFile, FileTime.from(Instant.now().minus(Duration.ofDays(15))));
+        cache.prune();
+        require(!Files.exists(staleOwnedFile), "A stale player-owner index pinned a body beyond the inactivity TTL");
+        hit(cache, SCOPE, FORMAT, unchanged);
+
+        byte[] permanentBody = {31, 32, 33};
+        String permanentHash = hash(permanentBody);
+        var permanent = new EncryptedLookCache(data, key, CAP, 8, Duration.ZERO);
+        put(permanent, SCOPE, FORMAT, permanentBody);
+        Path permanentFile = data.resolve("elc-" + HexFormat.of().formatHex(scopedDigest(SCOPE, FORMAT, permanentHash)) + ".bin");
+        Files.setLastModifiedTime(permanentFile, FileTime.from(Instant.parse("2000-01-01T00:00:00Z")));
+        permanent.prune();
+        hit(permanent, SCOPE, FORMAT, permanentBody);
+    }
+
+    private static byte[] scopedDigest(String scope, int version, String hash) throws Exception {
+        var digest = MessageDigest.getInstance("SHA-256");
+        digest.update(java.nio.ByteBuffer.allocate(8).putInt(version).putInt(scope.length()).array());
+        for (int i = 0; i < scope.length(); i++) {
+            char unit = scope.charAt(i);
+            digest.update((byte) (unit >>> 8));
+            digest.update((byte) unit);
+        }
+        return digest.digest(HexFormat.of().parseHex(hash));
     }
 
     private static byte[] roundTripContent() {

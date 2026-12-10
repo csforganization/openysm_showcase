@@ -1,10 +1,12 @@
 package org.openysm.showcase.publication.client;
 
 import org.openysm.showcase.client.model.ModelAssembly;
+import org.openysm.showcase.config.GeneralConfig;
 import org.openysm.showcase.resource.pojo.RawYsmModel;
 import org.openysm.showcase.publication.EncryptedLookCache;
 import org.openysm.showcase.publication.LookPackage;
 import org.openysm.showcase.publication.LookProtocol.*;
+import org.openysm.showcase.publication.ShowcaseModelMemoryPolicy;
 import org.openysm.showcase.model.ModelStoragePaths;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -34,9 +36,9 @@ import static org.openysm.showcase.publication.LookProtocol.*;
 final class ShowcaseClientTransfers {
     private static final Logger LOGGER = LoggerFactory.getLogger(ShowcaseClientTransfers.class);
     private static final int MAX_PULLS = 3;
-    private static final int MAX_ASSEMBLIES = 12;
     private static final int IDLE_ASSEMBLY_TICKS = 20;
     private static final int MAX_COOLDOWNS = 128;
+    private static final int CACHE_TOUCH_TICKS = 12_000;
     private static final int BUSY_TICKS = 80;
     private static final int ERROR_TICKS = 200;
     private static final int TRANSFER_TIMEOUT = 400;
@@ -63,11 +65,39 @@ final class ShowcaseClientTransfers {
             this(owner, revision, hash, packed, unpacked, distance, canStart, inspectionId, false);
         }
     }
-    static void mergeDemand(Map<String, Wanted> wanted, Wanted next) {
-        wanted.merge(next.hash(), next, (old, candidate) -> {
-            if (candidate.canStart() != old.canStart()) return candidate.canStart() ? candidate : old;
-            return candidate.distance() < old.distance() ? candidate : old;
-        });
+    static final class Demand {
+        private final Map<String, Wanted> bodies = new HashMap<>();
+        private final List<Wanted> visibleSubjects = new ArrayList<>();
+        private final Map<String, String> replacements = new HashMap<>();
+
+        void clear() {
+            bodies.clear();
+            visibleSubjects.clear();
+            replacements.clear();
+        }
+
+        void add(Wanted next) {
+            if (next.canStart()) visibleSubjects.add(next);
+            bodies.merge(next.hash(), next, (old, candidate) -> {
+                if (candidate.canStart() != old.canStart()) return candidate.canStart() ? candidate : old;
+                return candidate.distance() < old.distance() ? candidate : old;
+            });
+        }
+
+        void holdForReplacement(String shown, String next) {
+            // Different successors mean this body cannot be cut over by any one transfer.
+            replacements.merge(shown, next, (a, b) -> a.equals(b) ? a : "");
+        }
+
+        boolean holds(String hash) { return replacements.containsKey(hash); }
+
+        boolean canCutOver(String shown, String next) {
+            Wanted current = bodies.get(shown);
+            return !next.isEmpty() && next.equals(replacements.get(shown)) && (current == null || !current.canStart());
+        }
+
+        Map<String, Wanted> bodies() { return bodies; }
+        List<Wanted> visibleSubjects() { return visibleSubjects; }
     }
 
     private record UploadOrder(Connection connection, long intent, String model, String label, String texture,
@@ -75,13 +105,11 @@ final class ShowcaseClientTransfers {
     private static final class Loaded {
         final Wanted wanted;
         final ModelAssembly assembly;
-        final long tick;
         long idleSince = -1;
 
-        Loaded(Wanted wanted, ModelAssembly assembly, long tick) {
+        Loaded(Wanted wanted, ModelAssembly assembly) {
             this.wanted = wanted;
             this.assembly = assembly;
-            this.tick = tick;
         }
     }
     private record Outcome<T>(T value, Throwable failure) {}
@@ -140,9 +168,15 @@ final class ShowcaseClientTransfers {
     }
 
     private EncryptedLookCache cache() throws IOException {
-        if (encryptedCache != null) return encryptedCache;
+        var expiry = GeneralConfig.SHOWCASE_CACHE_EXPIRY_DAYS;
+        int days = expiry == null ? 14 : expiry.get();
+        Duration retention = days == 0 ? Duration.ZERO : Duration.ofDays(days);
+        if (encryptedCache != null) {
+            encryptedCache.retention(retention);
+            return encryptedCache;
+        }
         encryptedCache = new EncryptedLookCache(ModelStoragePaths.SHOWCASE_CLIENT,
-                ModelStoragePaths.SHOWCASE_CACHE_KEY, 512L * 1024 * 1024, 256, Duration.ofDays(14));
+                ModelStoragePaths.SHOWCASE_CACHE_KEY, 512L * 1024 * 1024, 256, retention);
         return encryptedCache;
     }
 
@@ -422,8 +456,8 @@ final class ShowcaseClientTransfers {
                 && loaded.wanted.unpacked() == unpacked ? loaded.assembly : null;
     }
 
-    void updatePulls(Connection connection, Map<String, Wanted> wanted, Map<UUID, Wanted> consumers,
-                     Set<String> displayingReplacement, boolean start) {
+    void updatePulls(Connection connection, Demand demand, boolean start) {
+        var wanted = demand.bodies();
         long now = connection.tickNow();
         for (var iterator = assemblies.entrySet().iterator(); iterator.hasNext();) {
             var entry = iterator.next();
@@ -449,7 +483,7 @@ final class ShowcaseClientTransfers {
             if (start) progress(pull);
         }
         if (!start) return;
-        noteCacheOwners(connection, consumers);
+        noteCacheOwners(connection, demand.visibleSubjects());
         flushCacheOwners(now);
         if (wanted.isEmpty() || connection.tickNow() < nextPullAttempt) return;
         int room = Math.min(MAX_PULLS, connection.limits().pullsPerClient()) - pulls.size();
@@ -462,41 +496,91 @@ final class ShowcaseClientTransfers {
         var candidates = wanted.values().stream().filter(Wanted::canStart)
                 .filter(candidate -> !assemblies.containsKey(candidate.hash()) && !cooldowns.containsKey(candidate.hash()))
                 .filter(candidate -> pulls.stream().noneMatch(pull -> pull.target.hash().equals(candidate.hash())))
-                .sorted(Comparator.comparingDouble(Wanted::distance)).limit(room).toList();
-        // One overlap slot lets a completely full cache finish a replacement before releasing the old body.
-        int capacity = MAX_ASSEMBLIES + (displayingReplacement.isEmpty() ? 0 : 1);
+                .sorted(Comparator.comparingDouble(Wanted::distance)).toList();
         for (Wanted next : candidates) {
-            if (assemblies.size() + pulls.size() >= capacity && !evictFarther(connection, wanted, displayingReplacement, next)) break;
+            if (pulls.size() >= Math.min(MAX_PULLS, connection.limits().pullsPerClient())) break;
+            if (!reserveModelMemory(connection, demand, next)) continue;
             PullTransfer pull = new PullTransfer(connection, next);
             pulls.add(pull);
             pull.job = job(pullWorkers, () -> probe(pull));
         }
     }
 
-    private boolean evictFarther(Connection connection, Map<String, Wanted> wanted, Set<String> displayingReplacement, Wanted next) {
-        String victim = null;
-        Wanted victimDemand = null;
-        for (var entry : assemblies.entrySet()) {
-            if (displayingReplacement.contains(entry.getKey())) continue;
-            if (entry.getValue().idleSince >= 0) {
-                victim = entry.getKey();
-                break;
+    private long modelMemoryBudgetBytes() {
+        var config = GeneralConfig.SHOWCASE_MODEL_MEMORY_MB;
+        int megabytes = config == null ? 30 : config.get();
+        return (long) megabytes * 1_000_000L;
+    }
+
+    private static long modelMemoryCost(int uncompressedBytes) {
+        return ShowcaseModelMemoryPolicy.estimatedBytes(uncompressedBytes);
+    }
+
+    private long modelMemoryInUse() {
+        long used = 0;
+        for (Loaded loaded : assemblies.values()) used = saturatingAdd(used, modelMemoryCost(loaded.wanted.unpacked()));
+        for (PullTransfer pull : pulls) {
+            if (!pull.cancelled) used = saturatingAdd(used, modelMemoryCost(pull.target.unpacked()));
+        }
+        return used;
+    }
+
+    private static long saturatingAdd(long left, long right) {
+        return Long.MAX_VALUE - left < right ? Long.MAX_VALUE : left + right;
+    }
+
+    private boolean reserveModelMemory(Connection connection, Demand scene, Wanted next) {
+        long limit = modelMemoryBudgetBytes();
+        long incoming = modelMemoryCost(next.unpacked());
+        if (!ShowcaseModelMemoryPolicy.fits(0, incoming, limit)) return false;
+        while (!ShowcaseModelMemoryPolicy.fits(modelMemoryInUse(), incoming, limit)) {
+            String victim = null;
+            Wanted victimDemand = null;
+            boolean victimIdle = false;
+            for (var entry : assemblies.entrySet()) {
+                String hash = entry.getKey();
+                Loaded loaded = entry.getValue();
+                Wanted demand = scene.bodies().get(hash);
+                if (!ShowcaseModelMemoryPolicy.canEvict(demand != null && demand.canStart(),
+                        scene.holds(hash), loaded.idleSince >= 0)) continue;
+                boolean idle = loaded.idleSince >= 0;
+                if (victim == null || idle && !victimIdle
+                        || idle == victimIdle && distance(demand) > distance(victimDemand)) {
+                    victim = hash;
+                    victimDemand = demand;
+                    victimIdle = idle;
+                }
             }
-            Wanted item = wanted.get(entry.getKey());
-            if (item == null) continue;
-            // Reclaim warm offscreen bodies first when a visible model needs a slot.
-            boolean offscreen = !item.canStart();
-            if (!offscreen && item.distance() <= next.distance()) continue;
-            boolean victimOffscreen = victimDemand != null && !victimDemand.canStart();
-            if (victimDemand == null || (offscreen == victimOffscreen ? item.distance() > victimDemand.distance() : offscreen)) {
-                victim = entry.getKey();
-                victimDemand = item;
+            if (victim == null) return reserveCutover(connection, scene, next, incoming, limit);
+            evictAssembly(connection, victim);
+        }
+        return true;
+    }
+
+    private boolean reserveCutover(Connection connection, Demand scene, Wanted next, long incoming, long limit) {
+        // No ordinary victim can make space. Only release previous bodies if that is
+        // sufficient to load their own successor and no other visible subject needs them.
+        long retained = modelMemoryInUse();
+        var cutovers = new ArrayList<String>();
+        for (var entry : assemblies.entrySet()) {
+            if (!scene.canCutOver(entry.getKey(), next.hash())) continue;
+            retained -= modelMemoryCost(entry.getValue().wanted.unpacked());
+            cutovers.add(entry.getKey());
+            if (ShowcaseModelMemoryPolicy.fits(retained, incoming, limit)) {
+                cutovers.forEach(hash -> evictAssembly(connection, hash));
+                return true;
             }
         }
-        if (victim == null) return false;
-        connection.detachHash(victim);
-        ShowcaseModels.release(assemblies.remove(victim).assembly);
-        return true;
+        return false;
+    }
+
+    private void evictAssembly(Connection connection, String hash) {
+        connection.detachHash(hash);
+        ShowcaseModels.release(assemblies.remove(hash).assembly);
+    }
+
+    private static double distance(Wanted wanted) {
+        return wanted == null ? Double.POSITIVE_INFINITY : wanted.distance();
     }
 
     private static boolean sameContent(Wanted left, Wanted right) {
@@ -729,7 +813,7 @@ final class ShowcaseClientTransfers {
 
     private void attach(PullTransfer pull, ModelAssembly model) {
         pull.connection.pullStatus(pull.target, "");
-        assemblies.put(pull.target.hash(), new Loaded(pull.target, model, pull.connection.tickNow()));
+        assemblies.put(pull.target.hash(), new Loaded(pull.target, model));
         cancel(pull, false);
     }
 
@@ -756,17 +840,18 @@ final class ShowcaseClientTransfers {
 
     void retry(String hash) { cooldowns.remove(hash); }
 
-    private void noteCacheOwners(Connection connection, Map<UUID, Wanted> consumers) {
+    private void noteCacheOwners(Connection connection, List<Wanted> visibleSubjects) {
         String scope = connection.scope();
         if (scope == null) return;
-        for (Wanted wanted : consumers.values()) {
+        long now = connection.tickNow();
+        for (Wanted wanted : visibleSubjects) {
             Loaded loaded = assemblies.get(wanted.hash());
             if (loaded == null || !sameContent(loaded.wanted, wanted) || !connection.valid(wanted)) continue;
             var owner = new CacheOwner(scope, wanted.owner());
-            var look = new CachedLook(wanted.hash(), loaded.tick);
             CachedLook previous = pendingOwners.getOrDefault(owner, rememberedOwners.get(owner));
-            if (!look.equals(previous) && (pendingOwners.size() < MAX_OBSERVED_OWNERS || pendingOwners.containsKey(owner))) {
-                pendingOwners.put(owner, look);
+            if ((previous == null || !wanted.hash().equals(previous.hash()) || now - previous.loadedAt() >= CACHE_TOUCH_TICKS)
+                    && (pendingOwners.size() < MAX_OBSERVED_OWNERS || pendingOwners.containsKey(owner))) {
+                pendingOwners.put(owner, new CachedLook(wanted.hash(), now));
             }
         }
     }
@@ -790,9 +875,7 @@ final class ShowcaseClientTransfers {
             }
             ownersWrite = null;
         }
-        // Let all previously scheduled consumers finish so their shared body is registered together.
-        if (pendingOwners.isEmpty() || pulls.stream().anyMatch(pull -> !pull.cancelled || pull.job != null || pull.receiver != null)
-                || tick < nextOwnersWrite) return;
+        if (pendingOwners.isEmpty() || tick < nextOwnersWrite) return;
         String scope = pendingOwners.firstEntry().getKey().scope();
         var changes = new HashMap<CacheOwner, CachedLook>();
         var hashes = new HashMap<UUID, String>();
@@ -807,12 +890,11 @@ final class ShowcaseClientTransfers {
 
     void pruneCache(long tick) {
         flushCacheOwners(tick);
-        var cache = encryptedCache;
-        if (cache == null || tick < nextCachePrune || !pulls.isEmpty()) return;
+        if (encryptedCache == null || tick < nextCachePrune || !pulls.isEmpty()) return;
         nextCachePrune = tick + 20L * 60 * 30;
         job(pullWorkers, () -> {
             try {
-                cache.prune();
+                cache().prune();
             } catch (IOException failure) {
                 LOGGER.debug("Could not prune the encrypted showcase cache", failure);
             }

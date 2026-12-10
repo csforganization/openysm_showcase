@@ -8,8 +8,8 @@ import java.nio.file.Path;
 /** Runs the packaged renderer and MXC codec on an Android OpenJDK, without a game window. */
 public final class AndroidRuntimeSmoke {
     public static void main(String[] args) throws Exception {
-        if (!NativeLibLoader.isOnAndroid()) throw new AssertionError("Expected Bionic Android OpenJDK");
-        NativeLibLoader.initAndroidCodec();
+        if (!NativeRuntime.isOnAndroid()) throw new AssertionError("Expected Bionic Android OpenJDK");
+        NativeRuntime.initAndroidCodec();
         boolean fallback = Boolean.getBoolean("openysm.showcase.disableNative");
         NativeSmoke.main(new String[]{fallback ? "fallback" : "native"});
         MxcImportSmoke.main(new String[0]);

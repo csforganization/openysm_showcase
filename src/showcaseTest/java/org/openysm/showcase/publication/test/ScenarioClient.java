@@ -68,6 +68,7 @@ public final class ScenarioClient implements ClientModInitializer {
     private static final String ADMIN_BUTTON = LOOK_MENU + "admin.title";
     private static final String LIMITS_TITLE = LOOK_MENU + "limits.title";
     private static final String LIMITS_DEFAULT_MODE = LOOK_MENU + "limits.default_mode";
+    private static final String LIMITS_EXPIRY = LOOK_MENU + "limits.public_look_expiry";
     private static final String LIMITS_SAVE = "gui.openysm_showcase.config.save";
     private static final List<String> LIMITS_FIELDS = List.of("size", "uploads_global", "upload_window",
             "pulls_client", "pulls_global");
@@ -359,6 +360,7 @@ public final class ScenarioClient implements ClientModInitializer {
                     .append("limitsDefaultMode=").append(defaultMode.getValue()).append('\n')
                     .append("limitsModeActive=").append(defaultMode.active).append('\n')
                     .append("limitsInputs=").append(String.join(",", limitsFields(screen).stream().map(EditBox::getValue).toList())).append('\n')
+                    .append("limitsExpiryDays=").append(limitsExpiry(screen).getValue()).append('\n')
                     .append("limitsUploads=").append(limitsToggle(screen).getValue()).append('\n')
                     .append("limitsSaveActive=").append(modelWidget(screen, LIMITS_SAVE).orElseThrow().active).append('\n');
         }
@@ -538,7 +540,8 @@ public final class ScenarioClient implements ClientModInitializer {
 
     private static List<EditBox> limitsFields(Screen screen) {
         if (!isLimitsScreen(screen)) throw new IllegalStateException("Expected the transfer settings screen");
-        var fields = screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast).toList();
+        var fields = screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast)
+                .filter(field -> !hasLabel(field.getMessage().getContents(), LIMITS_EXPIRY)).toList();
         if (fields.size() != LIMITS_FIELDS.size()) throw new IllegalStateException("Expected five transfer settings fields");
         for (int i = 0; i < fields.size(); i++) {
             if (!hasLabel(fields.get(i).getMessage().getContents(), LOOK_MENU + "limits." + LIMITS_FIELDS.get(i))) {
@@ -546,6 +549,13 @@ public final class ScenarioClient implements ClientModInitializer {
             }
         }
         return fields;
+    }
+
+    private static EditBox limitsExpiry(Screen screen) {
+        var matches = screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast)
+                .filter(field -> hasLabel(field.getMessage().getContents(), LIMITS_EXPIRY)).toList();
+        if (matches.size() != 1) throw new IllegalStateException("Expected one public look expiry field");
+        return matches.getFirst();
     }
 
     private static CycleButton<?> limitsToggle(Screen screen) {
@@ -595,15 +605,15 @@ public final class ScenarioClient implements ClientModInitializer {
         boolean uploads = Boolean.parseBoolean(input[1]);
         var toggle = limitsToggle(screen);
         if (!toggle.getValue().equals(uploads)) click(screen, toggle);
-        for (int i = 0; i < fields.size(); i++) {
-            var field = fields.get(i);
-            String value = input[i + 2];
-            if (field.getValue().equals(value)) continue;
-            click(screen, field);
-            screen.keyPressed(new KeyEvent(org.lwjgl.glfw.GLFW.GLFW_KEY_A, 0, org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL));
-            for (int point : value.codePoints().toArray()) screen.charTyped(new CharacterEvent(point));
-            if (!value.equals(field.getValue())) throw new IllegalStateException("Could not edit " + LIMITS_FIELDS.get(i));
-        }
+        for (int i = 0; i < fields.size(); i++) editField(screen, fields.get(i), input[i + 2]);
+    }
+
+    private static void editField(Screen screen, EditBox field, String value) {
+        if (field.getValue().equals(value)) return;
+        click(screen, field);
+        screen.keyPressed(new KeyEvent(org.lwjgl.glfw.GLFW.GLFW_KEY_A, 0, org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL));
+        for (int point : value.codePoints().toArray()) screen.charTyped(new CharacterEvent(point));
+        if (!value.equals(field.getValue())) throw new IllegalStateException("Could not edit " + field.getMessage().getString());
     }
 
     static void chooseTexture(ModernPlayerTextureScreen screen, String name) {
@@ -746,6 +756,10 @@ public final class ScenarioClient implements ClientModInitializer {
                 screen.resize(240, 160);
             }
             case "limits-edit" -> editLimits(Minecraft.getInstance().gui.screen(), input);
+            case "limits-expiry" -> {
+                var screen = Minecraft.getInstance().gui.screen();
+                editField(screen, limitsExpiry(screen), input[1]);
+            }
             case "limits-mode" -> editDefaultMode(Minecraft.getInstance().gui.screen(), LookProtocol.Mode.valueOf(input[1]));
             case "seed-local-choice" -> {
                 if (!ClientModelManager.hasLocalShowcaseSource(MODEL)) throw new IllegalStateException("Local fixture model is missing");
@@ -935,11 +949,14 @@ public final class ScenarioClient implements ClientModInitializer {
                 var mode = policy.defaultMode();
                 boolean cap = input[0].equals("set-cap-raw");
                 var expected = cap && input.length > 3 ? withUploadCap(limits, Integer.parseInt(input[3])) : limits;
+                var snapshot = WireTap.manager;
+                // An ordinary test peer can probe denial before fetching any page.
+                int expiryDays = snapshot == null ? LookProtocol.DEFAULT_PUBLIC_LOOK_EXPIRY_DAYS : snapshot.publicLookExpiryDays();
                 managerProbeId = nextAdminRequest();
                 send(new LookProtocol.ChangeLimits(managerProbeId, 0, expected,
                         cap ? withUploadCap(limits, Integer.parseInt(input[1])) : limits,
                         mode, cap ? mode : LookProtocol.Mode.valueOf(input[1]),
-                        policy.defaultMaidMode(), policy.defaultMaidMode()));
+                        policy.defaultMaidMode(), policy.defaultMaidMode(), expiryDays, expiryDays));
             }
             case "inspect-raw" -> {
                 inspectionProbeId = nextAdminRequest();
@@ -962,7 +979,7 @@ public final class ScenarioClient implements ClientModInitializer {
 
     private static LookProtocol.Limits withUploadCap(LookProtocol.Limits limits, int bytes) {
         return new LookProtocol.Limits(limits.uploads(), bytes, limits.uploadsGlobal(), limits.uploadWindow(),
-                limits.pullsPerClient(), limits.pullsGlobal());
+                limits.pullsPerClient(), limits.pullsGlobal(), limits.persistActions());
     }
 
     private static long nextAdminRequest() {

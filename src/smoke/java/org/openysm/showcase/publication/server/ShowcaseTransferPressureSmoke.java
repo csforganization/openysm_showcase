@@ -39,8 +39,25 @@ public final class ShowcaseTransferPressureSmoke {
 
     public static void main(String[] args) throws Exception {
         try (var logging = Configurator.initialize(new DefaultConfiguration())) {
+            checkCrowdedMemoryPolicy();
             runPressure();
         }
+    }
+
+    private static void checkCrowdedMemoryPolicy() {
+        check(!org.openysm.showcase.publication.ShowcaseModelMemoryPolicy.canEvict(true, false, false),
+                "Visible crowd model must not be detached to admit a nearer body");
+        check(org.openysm.showcase.publication.ShowcaseModelMemoryPolicy.canEvict(false, false, false),
+                "Offscreen assembly remains reclaimable when memory is needed");
+        check(!org.openysm.showcase.publication.ShowcaseModelMemoryPolicy.canEvict(false, true, true),
+                "Displayed replacement must stay attached during cutover");
+        check(org.openysm.showcase.publication.ShowcaseModelMemoryPolicy.canEvict(false, false, true),
+                "Expired/undesired assembly remains reclaimable");
+        check(org.openysm.showcase.publication.ShowcaseModelMemoryPolicy.fits(18, 12, 30)
+                        && !org.openysm.showcase.publication.ShowcaseModelMemoryPolicy.fits(19, 12, 30)
+                        && !org.openysm.showcase.publication.ShowcaseModelMemoryPolicy.fits(0, 31, 30),
+                "Model admission is bounded by estimated bytes, not number of assemblies");
+        System.out.println("Showcase crowded model memory policy passed");
     }
 
     private static void runPressure() throws Exception {
@@ -57,6 +74,7 @@ public final class ShowcaseTransferPressureSmoke {
                     fixture.uploadCredits();
                     fixture.partialSavedIndex();
                     fixture.sharedAfterRestart();
+                    fixture.inactivePlayerLooks();
                     fixture.maidTextures();
                 }
             }
@@ -684,6 +702,60 @@ public final class ShowcaseTransferPressureSmoke {
             await(() -> files.reservedBytes() == 0);
             check(Files.notExists(kept), "only the last owner's withdrawal retires the shared body");
             System.out.println("Cold restart reused a verified shared body at full quota; a distinct upload then completed.");
+        }
+
+        void inactivePlayerLooks() throws Exception {
+            UUID owner = new UUID(3, 1);
+            UUID maid = new UUID(3, 2);
+            UUID legacy = new UUID(3, 3);
+            var body = pack(10_201, 32, 32);
+            Path staging = files.reservePackage(body.bytes().length);
+            Files.write(staging, body.bytes());
+            Path savedBody = files.preservePackage(staging);
+            var entry = new ShowcaseSavedLooks.Entry("fixture", "skin0", files.preservedId(savedBody), body.descriptor());
+            check(files.saved.put(owner, entry) && files.saved.putMaid(maid, entry), "save player and shared maid appearance");
+            var snapshot = files.saved.snapshot(owner);
+            long initial = snapshot.lastOnlineMillis();
+            long seen = initial + 1_000;
+            long interval = TimeUnit.DAYS.toMillis(DEFAULT_PUBLIC_LOOK_EXPIRY_DAYS);
+            check(files.saved.touchPlayer(owner, seen), "record latest activity");
+            check(files.saved.snapshot(owner) == snapshot, "presence updates do not invalidate appearance revisions or inspections");
+            check(files.saved.touchPlayer(owner, initial) && snapshot.lastOnlineMillis() == seen, "activity does not move backwards");
+            check(!snapshot.expired(seen + interval - 1, DEFAULT_PUBLIC_LOOK_EXPIRY_DAYS)
+                            && snapshot.expired(seen + interval, DEFAULT_PUBLIC_LOOK_EXPIRY_DAYS)
+                            && !snapshot.expired(Long.MAX_VALUE, 0), "exact expiry boundary and permanent mode");
+            check(files.saved.putPlayerTexture(owner, snapshot, "skin1")
+                    && files.saved.snapshot(owner).lastOnlineMillis() == seen, "texture edits preserve recorded activity");
+            Path ownerRecord = files.saved.directory.resolve(owner + ".json");
+            Files.delete(ownerRecord);
+            Files.createDirectory(ownerRecord);
+            long latest = seen + interval + 1;
+            check(!files.saved.touchPlayer(owner, latest) && !files.saved.flushPlayerActivity(owner),
+                    "fixture obstructs the atomic activity write and retry");
+            check(files.saved.snapshot(owner).lastOnlineMillis() == latest
+                    && !files.saved.snapshot(owner).expired(latest + 2 * interval, DEFAULT_PUBLIC_LOOK_EXPIRY_DAYS),
+                    "known recent activity cannot be lost to expiry while persistence fails");
+            Files.delete(ownerRecord);
+            check(files.saved.flushPlayerActivity(owner), "activity persists after the obstruction is removed");
+            Files.writeString(files.saved.directory.resolve(legacy + ".json"), "{\"model\":\"fixture\",\"texture\":\"skin0\"}");
+            transfers.close();
+            check(files.close().get(5, TimeUnit.SECONDS), "expiry fixture survives restart");
+            reopen();
+            check(files.saved.snapshot(owner).lastOnlineMillis() == latest, "latest activity timestamp survives restart");
+            check(files.saved.snapshot(legacy).lastOnlineMillis() == 0
+                    && !files.saved.snapshot(legacy).expired(Long.MAX_VALUE, 1), "legacy records are not expired on first read");
+            check(files.saved.touchPlayer(legacy, seen) && !files.saved.snapshot(legacy).expired(seen + interval - 1, 14),
+                    "legacy record receives full grace interval");
+            check(files.saved.maidSnapshot(maid).lastOnlineMillis() == 0, "maid records do not inherit player expiry");
+            var playerLook = files.saved.get(owner);
+            check(files.saved.remove(owner), "expire just the player record");
+            transfers.retireSaved(playerLook);
+            check(files.retained(savedBody) && Files.isRegularFile(savedBody), "shared body is retained for the maid");
+            check(files.saved.remove(legacy) && files.saved.removeMaid(maid), "clean up test fixture records");
+            transfers.retireSaved(entry);
+            await(() -> files.reservedBytes() == 0);
+            check(Files.notExists(savedBody), "unreferenced body retires through existing transfer cleanup");
+            System.out.println("Showcase offline expiry passed: rollout grace, exact boundary, restart, permanent and maid sharing");
         }
 
         void maidTextures() throws Exception {

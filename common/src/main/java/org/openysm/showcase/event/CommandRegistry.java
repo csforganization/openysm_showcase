@@ -51,12 +51,6 @@ public final class CommandRegistry {
     }
 
     public static void registerServer() {
-        CommandRegistrationEvent.EVENT.register((dispatcher, registry, selection) -> {
-            if (OpenYsmShowcase.isAvailable()) {
-                RootCommand.registerCommands(dispatcher);
-            } else {
-                RootCommand.registerFallbackCommands(dispatcher);
-            }
-        });
+        CommandRegistrationEvent.EVENT.register((dispatcher, registry, selection) -> RootCommand.registerCommands(dispatcher));
     }
 }

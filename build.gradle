@@ -198,6 +198,7 @@ sourceSets {
 def showcaseSmokeTasks = [
     'lookPackageSmokeTest': 'org.openysm.showcase.LookPackageSmoke',
     'encryptedLookCacheSmokeTest': 'org.openysm.showcase.publication.EncryptedLookCacheSmoke',
+    'showcaseDemandSmokeTest': 'org.openysm.showcase.publication.client.ShowcaseDemandSmoke',
     'publishedMolangSmokeTest': 'org.openysm.showcase.molang.PublishedMolangSmoke',
     'modelImportSmokeTest': 'org.openysm.showcase.resource.ModelImportSmoke',
     'mxcImportSmokeTest': 'org.openysm.showcase.resource.mxc.MxcImportSmoke',
@@ -296,9 +297,9 @@ tasks.register('verifyStandaloneJar') {
 
 // The root Loom JAR is an internal regression fixture. Only these two artifacts are distributions.
 def sideVersions = [
-    core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.1'),
-    client: providers.gradleProperty('showcaseClientVersion').orElse('1.2.0-dev.36+mc26.2'),
-    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.0-dev.37+mc26.2')
+    core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.4'),
+    client: providers.gradleProperty('showcaseClientVersion').orElse('1.2.0-dev.38+mc26.2'),
+    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.0-dev.39+mc26.2')
 ]
 tasks.register('assembleShowcaseDistributions', Exec) {
     group = 'build'

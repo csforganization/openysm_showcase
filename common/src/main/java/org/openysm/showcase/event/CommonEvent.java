@@ -12,13 +12,7 @@ public final class CommonEvent {
     }
 
     public static void register() {
-        LifecycleEvent.SETUP.register(() -> {
-            if (!OpenYsmShowcase.isAvailable()) {
-                OpenYsmShowcase.LOGGER.error(OpenYsmShowcase.getErrorMessage());
-                return;
-            }
-            TouhouMaidCompat.init();
-        });
+        LifecycleEvent.SETUP.register(TouhouMaidCompat::init);
     }
 
     public static void registerStorageSetup(StorageBootstrap bootstrap) {

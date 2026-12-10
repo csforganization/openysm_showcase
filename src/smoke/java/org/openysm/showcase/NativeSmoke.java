@@ -22,11 +22,11 @@ public final class NativeSmoke {
     private static final int LIGHT = LightCoordsUtil.pack(7, 10);
 
     public static void main(String[] args) throws ReflectiveOperationException {
-        check("windows-x64".equals(NativeLibLoader.platform("Windows 11", "amd64")), "Windows mapping");
-        check("linux-arm64".equals(NativeLibLoader.platform("Linux", "aarch64")), "Linux ARM mapping");
-        check("macos-x64".equals(NativeLibLoader.platform("Mac OS X", "x86_64")), "Intel Mac mapping");
-        check("macos-arm64".equals(NativeLibLoader.platform("Mac OS X", "aarch64")), "Apple Silicon mapping");
-        check(NativeLibLoader.platform("Other", "riscv64") == null, "unsupported platform mapping");
+        check("windows-x64".equals(NativeRuntime.platform("Windows 11", "amd64")), "Windows mapping");
+        check("linux-arm64".equals(NativeRuntime.platform("Linux", "aarch64")), "Linux ARM mapping");
+        check("macos-x64".equals(NativeRuntime.platform("Mac OS X", "x86_64")), "Intel Mac mapping");
+        check("macos-arm64".equals(NativeRuntime.platform("Mac OS X", "aarch64")), "Apple Silicon mapping");
+        check(NativeRuntime.platform("Other", "riscv64") == null, "unsupported platform mapping");
 
         boolean requireNative = args.length > 0 && args[0].equals("native");
         NativeLibLoader.init();

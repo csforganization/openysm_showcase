@@ -30,11 +30,9 @@ import net.minecraft.world.level.storage.LevelResource;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 import static org.openysm.showcase.publication.LookProtocol.*;
@@ -226,19 +224,16 @@ public final class ShowcaseClient {
         return session.sendManagerRequest(requestId, new Manager(requestId, page));
     }
 
-    public static long changeLimits(int page, Limits expected, Limits limits, Mode expectedMode, Mode defaultMode) {
-        var policy = policy();
-        if (policy == null) return 0;
-        return changeLimits(page, expected, limits, expectedMode, defaultMode, policy.defaultMaidMode(), policy.defaultMaidMode());
-    }
-
-    public static long changeLimits(int page, Limits expected, Limits limits, Mode expectedMode, Mode defaultMode,
-                                    Mode expectedMaidMode, Mode defaultMaidMode) {
+    public static long changeLimits(ManagerPage expected, Limits limits, Mode defaultMode, Mode defaultMaidMode,
+                                    int expiryDays) {
         Session session = current;
-        if (session == null || session.policy == null || page < 0 || limits == null || !limits.valid()
-                || expectedMode == null || defaultMode == null || expectedMaidMode == null || defaultMaidMode == null) return 0;
+        if (session == null || session.policy == null || !session.policy.operator() || expected == null
+                || limits == null || !limits.valid() || defaultMode == null || defaultMaidMode == null
+                || !validPublicLookExpiry(expiryDays)) return 0;
         long requestId = session.beginManagerRequest();
-        return session.sendManagerRequest(requestId, new ChangeLimits(requestId, page, expected, limits, expectedMode, defaultMode, expectedMaidMode, defaultMaidMode));
+        return session.sendManagerRequest(requestId, new ChangeLimits(requestId, expected.page(), expected.limits(), limits,
+                expected.defaultMode(), defaultMode, expected.defaultMaidMode(), defaultMaidMode,
+                expected.publicLookExpiryDays(), expiryDays));
     }
 
     public static long revoke(int page, UUID owner, long revision) {
@@ -448,9 +443,7 @@ public final class ShowcaseClient {
         private final UUID self;
         private final @Nullable ShowcaseMaidClient maids;
         private final Map<UUID, Ref> references = new HashMap<>();
-        private final Map<String, ShowcaseClientTransfers.Wanted> wanted = new HashMap<>();
-        private final Map<UUID, ShowcaseClientTransfers.Wanted> cacheConsumers = new HashMap<>();
-        private final Set<String> displayingReplacement = new HashSet<>();
+        private final ShowcaseClientTransfers.Demand wanted = new ShowcaseClientTransfers.Demand();
         private final Map<String, Object> pendingValues = new HashMap<>();
         private ClientLevel level;
         private Mode mode = Mode.LOCAL;
@@ -1252,8 +1245,6 @@ public final class ShowcaseClient {
             references.values().forEach(Session::detach);
             references.clear();
             wanted.clear();
-            cacheConsumers.clear();
-            displayingReplacement.clear();
             TRANSFERS.clearPulls(this);
         }
 
@@ -1371,10 +1362,8 @@ public final class ShowcaseClient {
 
         private void refreshWanted(boolean start) {
             wanted.clear();
-            cacheConsumers.clear();
-            displayingReplacement.clear();
             if (policy != null && level != null) {
-                if (maids != null) maids.want(wanted, displayingReplacement);
+                if (maids != null) maids.want(wanted);
                 Appearance visibleSelf = ShowcaseClient.appearance(self);
                 if (visibleSelf != null && ownSource == null) want(visibleSelf, -2, true, 0);
                 if (visibleSelf != null && displayedOwnSource == null) keepDisplayed(client.player, visibleSelf, -2, true);
@@ -1395,14 +1384,14 @@ public final class ShowcaseClient {
                     }
                 }
             }
-            TRANSFERS.updatePulls(this, wanted, cacheConsumers, displayingReplacement, start);
+            TRANSFERS.updatePulls(this, wanted, start);
         }
 
         private void keepDisplayed(Player player, Appearance latest, double distance, boolean protect) {
             var applied = ShowcaseModels.applied(player);
             if (applied == null || applied.sha256().isEmpty() || TRANSFERS.assembly(applied) == null) return;
-            if (protect && !latest.sha256().equals(applied.sha256())) displayingReplacement.add(applied.sha256());
-            ShowcaseClientTransfers.mergeDemand(wanted, new ShowcaseClientTransfers.Wanted(applied.player(), applied.revision(),
+            if (protect && !latest.sha256().equals(applied.sha256())) wanted.holdForReplacement(applied.sha256(), latest.sha256());
+            wanted.add(new ShowcaseClientTransfers.Wanted(applied.player(), applied.revision(),
                     applied.sha256(), applied.packedBytes(), applied.unpackedBytes(), distance, false, 0));
         }
 
@@ -1410,11 +1399,7 @@ public final class ShowcaseClient {
             if (look.sha256().isEmpty()) return;
             var next = new ShowcaseClientTransfers.Wanted(look.player(), look.revision(), look.sha256(),
                     look.packedBytes(), look.unpackedBytes(), distance, canStart, inspectionId);
-            if (inspectionId == 0 || references.get(look.player()) == null
-                    || references.get(look.player()).appearance.revision() <= look.revision()) {
-                cacheConsumers.merge(next.owner(), next, (a, b) -> b.revision() >= a.revision() ? b : a);
-            }
-            ShowcaseClientTransfers.mergeDemand(wanted, next);
+            wanted.add(next);
         }
     }
 }

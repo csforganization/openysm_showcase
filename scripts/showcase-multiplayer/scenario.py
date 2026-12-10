@@ -265,7 +265,12 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
                 report = state(role)
                 return (report.get("publisherKind") == "DIRECTORY" and report.get("publisherModel") == model_id
                         and report.get("worldDrawCurrent") == "true" and report.get("worldDrawModel") == model_id)
-            wait(f"all clients submit {path} in the world", lambda: all(map(bound, peers)))
+            try:
+                wait(f"all clients submit {path} in the world", lambda: all(map(bound, peers)))
+            except RuntimeError:
+                keys = ("publisherKind", "publisherModel", "worldDrawCurrent", "worldDrawModel", "inLevel", "clientStatus")
+                note(str({role: {key: get(role, key) for key in keys} for role in peers}))
+                raise
             for role in peers:
                 report = state(role)
                 actual = report.get("worldSubmittedTexture")
@@ -1798,6 +1803,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
     fields = ("uploadsGlobal", "uploadWindow", "pullsPerClient", "pullsGlobal")
     config_fields = ("UploadsGlobal", "UploadWindow", "PullsPerClient", "PullsGlobal")
     defaults, migrated, edited = (4, 4, 2, 16), (3, 2, 1, 5), (6, 5, 3, 24)
+    expiry_days = 14
 
     def policy_matches(peers, packed, allow, knobs):
         expected = dict(zip(fields, map(str, knobs)))
@@ -1818,7 +1824,8 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
 
     def check_config(mb, allow, knobs):
         expected = dict(zip(config_fields, knobs), AllowUploads=allow, MaxUploadMB=mb,
-                        DefaultAppearanceMode="LOCAL", DefaultMaidAppearanceMode="VANILLA")
+                        DefaultAppearanceMode="LOCAL", DefaultMaidAppearanceMode="VANILLA",
+                        PersistAnimationState=False, PublicLookExpiryDays=expiry_days)
         actual = tomllib.loads(config.read_text()).get("showcase")
         require(actual == expected, f"Expected persisted transfer settings {expected}, got {actual}")
 
@@ -1841,6 +1848,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
         await_state("transfer settings show the current values at 240x160", lambda:
                     get(staff, "limitsViewport") == "240x160"
                     and get(staff, "limitsInputs") == ",".join(map(str, (mb, *knobs)))
+                    and get(staff, "limitsExpiryDays") == str(expiry_days)
                     and get(staff, "limitsUploads") == str(allow).lower()
                     and get(staff, "limitsSaveActive") == "false")
 
@@ -1853,6 +1861,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
         action(f"limits-save {stage}", staff)
         await_state(f"{stage}: OP save acknowledged", lambda:
                     int(get(staff, "pages")) == before + 1 and get(staff, "managerStatus") == "updated"
+                    and get(staff, "limitsExpiryDays") == str(expiry_days)
                     and get(staff, "limitsSaveActive") == "false")
         check_policy(stage, mb, allow, knobs)
 
@@ -1948,6 +1957,10 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
         # Flip the toggle in the draft so Save would be enabled if the invalid field were ignored.
         edit_limits(stage, mb, False, knobs)
         action(f"limits-try-invalid {stage}", staff)
+    edit_limits("invalid-expiry", 0, False, edited)
+    action("limits-expiry 36501", staff)
+    action("limits-try-invalid expiry", staff)
+    action(f"limits-expiry {expiry_days}", staff)
     # A reply to this later request fences any earlier replies on the same connection.
     raw_cap_probe(staff, "stale-baseline", LOW_UPLOAD_BYTES, "limits_changed", 128 * mib)
     require(int(get(staff, "pages")) == wire_pages + 1 and config.read_bytes() == unchanged_config
@@ -1959,6 +1972,9 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
     note("At 240x160 the OP edited each control. Invalid drafts disabled Save and left the policy and config unchanged. The server denied an ordinary wire change and rejected a stale OP baseline.")
 
     save_limits("fractional-cap", 0.125, True, edited)
+    expiry_days = 0
+    action(f"limits-expiry {expiry_days}", staff)
+    save_limits("expiry-disabled", 0.125, True, edited)
 
     action("public", ordinary)
     await_state("second ordinary player starts with public default", lambda: get(ordinary, "viewerAKind") == "DEFAULT")
@@ -2000,13 +2016,17 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
         name, sep, details = get(staff, "roster").partition(":")
         return name if sep and name in allowed_names and details == f"false:CUSTOM:{model}" else ""
 
-    def remove_record_name():
-        # A legacy record and its vanilla name cache may both lack the display name.
+    def age_record_while_permanent():
         record = json.loads(owner_record.read_text())
-        require(record.pop("name") == PUBLISHER, "Fixture saved record lacks the publisher name")
+        require(record.get("lastOnlineMillis", 0) > 0, "Fixture must record the player's online activity")
+        # Simulate inactivity without touching the runtime clock or the user's saves.
+        record["lastOnlineMillis"] -= 30 * 86_400_000
+        if args.migrate_policy:
+            # A legacy record and its vanilla name cache may both lack the display name.
+            require(record.pop("name") == PUBLISHER, "Fixture saved record lacks the publisher name")
         owner_record.write_text(json.dumps(record), encoding="utf-8")
 
-    signals, watch = reboot(remove_record_name if args.migrate_policy else None)
+    signals, watch = reboot(age_record_while_permanent)
     check_policy("restarted", 0.125, False, edited, VIEWERS)
     await_state("disabled upload switch persists across server restart", lambda: uploads_active(False))
     require(all(get(role, "serverScope") == scope for role in VIEWERS) and world_scope.read_text() == scope,
@@ -2050,6 +2070,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
     await_state("OP sees the sole saved player while offline", offline_row_name)
     row_name = offline_row_name()
     open_limits("after-restart", 0.125, False, edited)
+    note("The OP expiry field at 240x160 showed the default, rejected 36501, saved 0 by itself, and still showed 0 after restart.")
     action("limits-back after-restart", staff)
     await_state("Back returns to the loaded offline roster", lambda: get(staff, "adminScreen") == "true")
     saved_revision = int(get(staff, "managerCustomRevision"))
@@ -2128,6 +2149,36 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
             "A stale preference republished the revoked appearance")
     note("The OP revoked the model while its owner was offline. The owner's next login kept Public mode and returned to the default with zero offers or upload bytes.")
 
+    write_fixture_config(before.replace("MaxUploadMB = 0.125", "MaxUploadMB = 8.0")
+                         .replace("AllowUploads = false", "AllowUploads = true"))
+    check_policy("republish-before-expiry", 8, True, edited)
+    action("select automatic-expiry", PUBLISHER)
+    await_state("republished body is saved before the inactivity test", lambda:
+                matches_original(PUBLISHER) and owner_record.is_file() and bool(server_bodies()))
+
+    def enable_expiry_while_stopped():
+        record = json.loads(owner_record.read_text())
+        require(record.get("lastOnlineMillis", 0) > 0, "Re-published record is missing its activity timestamp")
+        record["lastOnlineMillis"] -= 30 * 86_400_000
+        owner_record.write_text(json.dumps(record), encoding="utf-8")
+        current = config.read_text()
+        require(current.count("PublicLookExpiryDays = 0") == 1, "Expected permanent expiry before switching the fixture")
+        write_fixture_config(current.replace("PublicLookExpiryDays = 0", "PublicLookExpiryDays = 14"))
+
+    signals, watch = reboot(enable_expiry_while_stopped)
+    await_state("offline owner's expired record and sole body are retired before login", lambda:
+                owner_offline() and not owner_record.exists() and not server_bodies())
+    rejoin_publisher()
+    await_state("expired automatic restore falls back to the public default", lambda:
+                get(PUBLISHER, "clientMode") == "PUBLIC" and get(PUBLISHER, "publisherKind") == "DEFAULT"
+                and get(PUBLISHER, "clientStatus") == "restore_unavailable")
+    action("near post-expiry")
+    await_state("observers see the public default after automatic expiry", lambda:
+                all(get(role, "publisherKind") == "DEFAULT" for role in VIEWERS))
+    require(get(PUBLISHER, "offers") == get(PUBLISHER, "up") == "0" and not server_bodies(),
+            "Expired appearance was automatically republished")
+    note("An aged fixture survived restart with expiry 0. With expiry set back to 14, the server independently revoked the aged record before login; the owner and observers saw the public default without a new offer or upload.")
+
 
 def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, restart, marker, wait_for):
     editor, staff = VIEWERS
@@ -2162,7 +2213,7 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
             for role in peers))
         actual = tomllib.loads(config.read_text())["showcase"]
         require(actual == dict(DefaultAppearanceMode=mode, DefaultMaidAppearanceMode="VANILLA",
-                               AllowUploads=True, MaxUploadMB=cap,
+                               AllowUploads=True, MaxUploadMB=cap, PersistAnimationState=False, PublicLookExpiryDays=14,
                                UploadsGlobal=4, UploadWindow=4, PullsPerClient=2, PullsGlobal=16),
                 f"Unexpected TOML settings: {actual}")
 
@@ -2213,8 +2264,8 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
              and get(role, "managerDefaultMode") == mode and get(role, "limitsDefaultMode") == mode
              and get(role, "limitsInputs") == f"{cap},4,4,2,16" and get(role, "limitsSaveActive") == "false")
 
-    wait("generation 15 peers start in Local", lambda: all(
-        get(role, "protocolGeneration") == "15" and get(role, "policyDefaultMaidMode") == "VANILLA"
+    wait("generation 16 peers start in Local", lambda: all(
+        get(role, "protocolGeneration") == "16" and get(role, "policyDefaultMaidMode") == "VANILLA"
         and mode_is(role, "LOCAL") for role in roles))
     settings("LOCAL", 8)
     wait("the retained local source is indexed", lambda: get(PUBLISHER, "localSource") == "true")
@@ -2519,9 +2570,9 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     def stays_original(role, index):
         return get(role, f"draw{index}") == original[role][index] and not get(role, f"model{index}")
 
-    wait("generation 15 negotiates initial Vanilla maids and Local players", lambda: all(
+    wait("generation 16 negotiates initial Vanilla maids and Local players", lambda: all(
         get(role, "policy") == "true" and get(role, "operator") == "false"
-        and get(role, "protocolGeneration") == "15" and get(role, "defaultMaidMode") == "VANILLA"
+        and get(role, "protocolGeneration") == "16" and get(role, "defaultMaidMode") == "VANILLA"
         and get(role, "defaultMode") == "LOCAL" and get(role, "persistActions") == "false" for role in (owner, observer)))
     config = work / "server/config/openysm_showcase_server-server.toml"
     initial_config = tomllib.loads(config.read_text())["showcase"]
@@ -2996,8 +3047,8 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     server("maid-save")
     signals, watch = reboot()
     maid_default("VANILLA")
-    wait("fresh generation 15 maid clients are ordinary again", lambda: all(
-         get(role, "policy") == "true" and get(role, "protocolGeneration") == "15" and get(role, "operator") == "false"
+    wait("fresh generation 16 maid clients are ordinary again", lambda: all(
+         get(role, "policy") == "true" and get(role, "protocolGeneration") == "16" and get(role, "operator") == "false"
          for role in peers))
     server("maid-stage")
     wait("both restarted clients reach the saved platform", lambda: all(get(role, "onStage") == "true" for role in peers))

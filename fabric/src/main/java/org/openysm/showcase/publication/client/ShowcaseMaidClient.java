@@ -22,7 +22,6 @@ import java.lang.ref.WeakReference;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Set;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.WeakHashMap;
@@ -1035,7 +1034,7 @@ public final class ShowcaseMaidClient {
         return false;
     }
 
-    void want(Map<String, ShowcaseClientTransfers.Wanted> wanted, Set<String> displayingReplacement) {
+    void want(ShowcaseClientTransfers.Demand wanted) {
         var player = client.player;
         if (!receiving() || player == null) return;
         for (Ref ref : looks.values()) {
@@ -1047,8 +1046,8 @@ public final class ShowcaseMaidClient {
             MaidAppearance shown = ref.shown;
             if (shown != null && shown.revision() != look.revision() && !shown.sha256().isEmpty()
                     && transfers.assembly(shown.sha256(), shown.packedBytes(), shown.unpackedBytes()) != null) {
-                if (visibleDemand && !look.sha256().equals(shown.sha256())) displayingReplacement.add(shown.sha256());
-                ShowcaseClientTransfers.mergeDemand(wanted, new ShowcaseClientTransfers.Wanted(shown.maid(), shown.revision(),
+                if (visibleDemand && !look.sha256().equals(shown.sha256())) wanted.holdForReplacement(shown.sha256(), look.sha256());
+                wanted.add(new ShowcaseClientTransfers.Wanted(shown.maid(), shown.revision(),
                         shown.sha256(), shown.packedBytes(), shown.unpackedBytes(), distance, false, 0, true));
             }
             if (look.sha256().isEmpty()) continue;
@@ -1057,7 +1056,7 @@ public final class ShowcaseMaidClient {
                     || transfers.assembly(look.sha256(), look.packedBytes(), look.unpackedBytes()) == null)) continue;
             var next = new ShowcaseClientTransfers.Wanted(look.maid(), look.revision(), look.sha256(), look.packedBytes(),
                     look.unpackedBytes(), distance, visibleDemand, 0, true);
-            ShowcaseClientTransfers.mergeDemand(wanted, next);
+            wanted.add(next);
         }
         // The open editor may retain an already loaded preview after tracking ends. It cannot start a pull.
         Screen screen = client.gui.screen();
@@ -1066,9 +1065,9 @@ public final class ShowcaseMaidClient {
             MaidAppearance look = target.confirmed;
             if (target.previewScreen == null || target.previewScreen.get() != screen || target.preview == null
                     || !target.active() || !hasBody(look) || look.sha256().isEmpty() || target.preview.revision() != look.revision()
-                    || target.mode() != Mode.PUBLIC || !target.canLocalEdit() || wanted.containsKey(look.sha256())
+                    || target.mode() != Mode.PUBLIC || !target.canLocalEdit()
                     || transfers.assembly(look.sha256(), look.packedBytes(), look.unpackedBytes()) != target.preview.assembly()) continue;
-            wanted.put(look.sha256(), new ShowcaseClientTransfers.Wanted(look.maid(), look.revision(), look.sha256(),
+            wanted.add(new ShowcaseClientTransfers.Wanted(look.maid(), look.revision(), look.sha256(),
                     look.packedBytes(), look.unpackedBytes(), Double.POSITIVE_INFINITY, false, 0, true));
         }
     }

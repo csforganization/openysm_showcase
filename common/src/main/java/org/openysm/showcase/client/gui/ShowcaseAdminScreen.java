@@ -162,7 +162,7 @@ public final class ShowcaseAdminScreen extends Screen {
         updateWidgets();
     }
 
-    private boolean permitted() {
+    boolean permitted() {
         return connection != null && connection == minecraft.getConnection() && canManage();
     }
 
@@ -382,10 +382,13 @@ public final class ShowcaseAdminScreen extends Screen {
 
     private void openLimits() {
         if (permitted() && deadline == 0 && page != null) {
-            var policy = ShowcaseClient.policy();
-            minecraft.gui.setScreen(new ShowcaseLimitsScreen(this, page.page(), policy.limits(),
-                    policy.defaultMode(), policy.defaultMaidMode()));
+            minecraft.gui.setScreen(new ShowcaseLimitsScreen(this, page));
         }
+    }
+
+    void returnFromLimits(ManagerPage snapshot) {
+        if (snapshot != page && permitted()) accept(snapshot);
+        minecraft.gui.setScreen(this);
     }
 
     private void confirmRevoke() {

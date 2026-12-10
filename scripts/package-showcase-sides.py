@@ -21,6 +21,8 @@ SERVER_CLASSES = ("fabric.ShowcaseFabricServer", "fabric.YsmServerComponents", "
                   "model.ServerModelManager", "capability.ModelInfoCapability", "event.CommandRegistry",
                   "network.message.ServerDirectoryPackets", "internal.api.network.fabric.YSMChannelServerImpl")
 CLIENT_PREFIXES = ("client.", "publication.client.", "fabric.client.", "internal.gui.")
+CLIENT_ONLY_CLASSES = {"NativeLibLoader", "config.GeneralConfig", "publication.EncryptedLookCache", "publication.EncryptedLookCacheRecords",
+                       "publication.LookCacheOwners", "publication.ShowcaseModelMemoryPolicy"}
 DEVELOPMENT = {"fabric.OpenYsmShowcaseFabric", "event.YsmEventBootstrap"}
 MIXINS = {
     "core": ("openysm_showcase.core.mixins.json",),
@@ -105,7 +107,9 @@ def class_partition(source, archive, jdeps):
     overlap = client & server_only
     if overlap:
         raise ValueError(f"Client distribution reaches server-only roots: {', '.join(sorted(overlap))}")
-    server_client_classes = (server & client_required) | {name for name in server if name.startswith(CLIENT_PREFIXES)}
+    server_client_classes = (server & client_required) | {
+        name for name in server if name.startswith(CLIENT_PREFIXES) or name.split("$", 1)[0] in CLIENT_ONLY_CLASSES
+    }
     if server_client_classes:
         raise ValueError(f"Server distribution reaches client-only classes: {', '.join(sorted(server_client_classes))}")
     core = client & server

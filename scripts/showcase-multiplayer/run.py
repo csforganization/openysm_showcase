@@ -700,6 +700,7 @@ def run(args, work):
         run_coinstall(args, work, java_options, env, server, main_class["server"], api, mod)
         return
     compile_sides = ()
+    client_fixture_core = ()
     with zipfile.ZipFile(mod) as client_jar:
         client_metadata = json.loads(client_jar.read("fabric.mod.json"))
         if client_metadata["id"] == "openysm_showcase_client":
@@ -716,7 +717,8 @@ def run(args, work):
                         raise RuntimeError("This fixture requires matching embedded cores; use --appearance-handshake to test independent TCP releases")
                 embedded_core = work / "fixture-compile-core.jar"
                 embedded_core.write_bytes(core)
-                compile_sides = (embedded_core, server_mod)
+                client_fixture_core = (embedded_core,)
+                compile_sides = (*client_fixture_core, server_mod)
         elif args.appearance_handshake:
             with zipfile.ZipFile(server_mod) as server_jar:
                 if json.loads(server_jar.read("fabric.mod.json"))["id"] == "openysm_showcase_server":
@@ -841,7 +843,7 @@ def run(args, work):
             folder = custom / "maid-a"
             assert folder.resolve(strict=True) == work / "Publisher/config/openysm_showcase_client/models/custom/maid-a"
             source = custom / "maid-a.ysm"
-            subprocess.run([*java_options, "-cp", classpath([*client, mod, fixture]),
+            subprocess.run([*java_options, "-cp", classpath([*client, mod, *client_fixture_core, fixture]),
                             "org.openysm.showcase.publication.test.PackedModelFixture", str(folder), str(source)],
                            cwd=work, env=env, check=True)
             shutil.rmtree(folder)

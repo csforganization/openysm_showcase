@@ -9,6 +9,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import org.openysm.showcase.publication.LookProtocol.Limits;
+import org.openysm.showcase.publication.LookProtocol.ManagerPage;
 import org.openysm.showcase.publication.LookProtocol.Mode;
 import org.openysm.showcase.publication.client.ShowcaseClient;
 
@@ -16,7 +17,6 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.regex.Pattern;
 
-import static org.openysm.showcase.client.gui.ShowcaseModeScreen.canManage;
 import static org.openysm.showcase.client.gui.ShowcaseModeScreen.modeKey;
 import static org.openysm.showcase.client.gui.ShowcaseModeScreen.status;
 import static org.openysm.showcase.client.gui.ShowcaseModeScreen.text;
@@ -26,21 +26,21 @@ final class ShowcaseLimitsScreen extends Screen {
     private static final BigDecimal MB = BigDecimal.valueOf(BYTES_PER_MB);
     private static final BigDecimal MAX_MB = BigDecimal.valueOf(MAX_UPLOAD_MB);
     private static final Pattern DECIMAL = Pattern.compile("[0-9]+(?:\\.[0-9]*)?");
+    private static final Pattern WHOLE_NUMBER = Pattern.compile("[0-9]+");
     private static final String[] KEYS = {"size", "uploads_global", "upload_window", "pulls_client", "pulls_global"};
     private static final int[] MAX_COUNTS = {MAX_UPLOADS_GLOBAL, MAX_UPLOAD_WINDOW, MAX_PULLS_PER_CLIENT, MAX_PULLS_GLOBAL};
-    private final Screen parent;
-    private final int page;
+    private final ShowcaseAdminScreen parent;
     private final EditBox[] fields = new EditBox[KEYS.length];
-    private final String[] values;
-    private Limits saved;
-    private Mode savedMode;
+    private final String[] values = new String[KEYS.length];
+    private ManagerPage saved;
     private Mode defaultMode;
-    private Mode savedMaidMode;
     private Mode defaultMaidMode;
     private CycleButton<Mode> defaultModeToggle;
     private CycleButton<Mode> defaultMaidModeToggle;
     private boolean uploads;
     private boolean persistActions;
+    private String expiryDaysText;
+    private EditBox expiryField;
     private CycleButton<Boolean> uploadToggle;
     private CycleButton<Boolean> persistActionsToggle;
     private Button saveButton;
@@ -50,25 +50,20 @@ final class ShowcaseLimitsScreen extends Screen {
     private int left;
     private int panelWidth;
 
-    ShowcaseLimitsScreen(Screen parent, int page, Limits limits, Mode defaultMode) {
-        this(parent, page, limits, defaultMode, ShowcaseClient.policy() == null ? Mode.VANILLA
-                : ShowcaseClient.policy().defaultMaidMode());
-    }
-
-    ShowcaseLimitsScreen(Screen parent, int page, Limits limits, Mode defaultMode, Mode defaultMaidMode) {
+    ShowcaseLimitsScreen(ShowcaseAdminScreen parent, ManagerPage snapshot) {
         super(text("limits.title"));
         this.parent = parent;
-        this.page = page;
-        values = new String[KEYS.length];
-        loadSettings(limits, defaultMode, defaultMaidMode);
+        loadSettings(snapshot);
     }
 
-    private void loadSettings(Limits limits, Mode mode, Mode maidMode) {
-        saved = limits;
-        defaultMode = savedMode = mode;
-        defaultMaidMode = savedMaidMode = maidMode;
+    private void loadSettings(ManagerPage snapshot) {
+        saved = snapshot;
+        Limits limits = snapshot.limits();
+        defaultMode = snapshot.defaultMode();
+        defaultMaidMode = snapshot.defaultMaidMode();
         uploads = limits.uploads();
         persistActions = limits.persistActions();
+        expiryDaysText = Integer.toString(snapshot.publicLookExpiryDays());
         values[0] = BigDecimal.valueOf(limits.maxUploadBytes()).divide(MB).stripTrailingZeros().toPlainString();
         values[1] = Integer.toString(limits.uploadsGlobal());
         values[2] = Integer.toString(limits.uploadWindow());
@@ -80,9 +75,10 @@ final class ShowcaseLimitsScreen extends Screen {
     protected void init() {
         panelWidth = Math.min(362, Math.max(1, width - 20));
         left = (width - panelWidth) / 2;
-        int rowHeight = height < 181 ? 12 : 16;
-        int rowStep = rowHeight + 2;
         int firstRow = 22;
+        int bottom = height - 26;
+        int rowHeight = Math.clamp((bottom - firstRow - 12 - 5 - font.lineHeight) / 7, 10, 16);
+        int rowStep = rowHeight + 2;
         defaultModeToggle = addRenderableWidget(CycleButton.builder((Mode mode) -> text(modeKey(mode)), defaultMode)
                 .withValues(Mode.values()).withTooltip(value -> Tooltip.create(text("limits.default_mode_hint")))
                 .create(left, firstRow, panelWidth, rowHeight, text("limits.default_mode"), (button, value) -> {
@@ -126,8 +122,18 @@ final class ShowcaseLimitsScreen extends Screen {
             });
             fields[i] = addRenderableWidget(field);
         }
+        int expiryWidth = Math.min(panelWidth / 2, 58);
+        expiryField = new EditBox(font, left + panelWidth - expiryWidth, firstRow + 6 * rowStep, expiryWidth, rowHeight,
+                text("limits.public_look_expiry"));
+        expiryField.setMaxLength(24);
+        expiryField.setValue(expiryDaysText);
+        expiryField.setTooltip(Tooltip.create(text("limits.public_look_expiry_hint", MAX_PUBLIC_LOOK_EXPIRY_DAYS)));
+        expiryField.setResponder(value -> {
+            expiryDaysText = value;
+            changed();
+        });
+        addRenderableWidget(expiryField);
         int buttonWidth = (panelWidth - 4) / 2;
-        int bottom = Math.max(firstRow + 6 * rowStep + font.lineHeight + 4, height - 26);
         saveButton = addRenderableWidget(Button.builder(Component.translatable("gui.openysm_showcase.config.save"), b -> save())
                 .bounds(left, bottom, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(CommonComponents.GUI_BACK, b -> onClose())
@@ -146,7 +152,7 @@ final class ShowcaseLimitsScreen extends Screen {
 
     @Override
     public void tick() {
-        if (!canManage()) {
+        if (!parent.permitted()) {
             ShowcaseClient.abandonManagerRequest(activeRequestId);
             activeRequestId = 0;
             deadline = 0;
@@ -156,17 +162,14 @@ final class ShowcaseLimitsScreen extends Screen {
             if (reply != null && reply.requestId() == activeRequestId) {
                 activeRequestId = 0;
                 deadline = 0;
-                if ("updated".equals(reply.status())) {
-                    saved = reply.limits();
-                    savedMode = reply.defaultMode();
-                    savedMaidMode = reply.defaultMaidMode();
-                } else if ("limits_changed".equals(reply.status())) {
-                    loadSettings(reply.limits(), reply.defaultMode(), reply.defaultMaidMode());
+                if ("updated".equals(reply.status()) || "limits_changed".equals(reply.status())) {
+                    loadSettings(reply);
                     defaultModeToggle.setValue(defaultMode);
                     defaultMaidModeToggle.setValue(defaultMaidMode);
                     uploadToggle.setValue(uploads);
                     persistActionsToggle.setValue(persistActions);
                     for (int i = 0; i < fields.length; i++) fields[i].setValue(values[i]);
+                    expiryField.setValue(expiryDaysText);
                 }
                 message = reply.status();
             } else if (System.nanoTime() - deadline >= 0) {
@@ -180,18 +183,29 @@ final class ShowcaseLimitsScreen extends Screen {
     }
 
     private void updateControls() {
-        boolean editable = canManage() && deadline == 0;
+        boolean editable = parent.permitted() && deadline == 0;
         defaultModeToggle.active = editable;
         defaultMaidModeToggle.active = editable;
         uploadToggle.active = editable;
         persistActionsToggle.active = editable;
         for (EditBox field : fields) field.setEditable(editable);
-        Limits requested = readLimits();
-        saveButton.active = editable && requested != null && changed(requested);
+        expiryField.setEditable(editable);
+        saveButton.active = editable && canSave(readLimits(), readExpiryDays());
     }
 
-    private boolean changed(Limits requested) {
-        return savedMode != defaultMode || savedMaidMode != defaultMaidMode || !saved.equals(requested);
+    private boolean canSave(Limits requested, int expiryDays) {
+        return requested != null && validPublicLookExpiry(expiryDays)
+                && (saved.defaultMode() != defaultMode || saved.defaultMaidMode() != defaultMaidMode
+                || saved.publicLookExpiryDays() != expiryDays || !saved.limits().equals(requested));
+    }
+
+    private int readExpiryDays() {
+        if (!WHOLE_NUMBER.matcher(expiryDaysText).matches()) return -1;
+        try {
+            return Integer.parseInt(expiryDaysText);
+        } catch (NumberFormatException ignored) {
+            return -1;
+        }
     }
 
     private Limits readLimits() {
@@ -210,10 +224,11 @@ final class ShowcaseLimitsScreen extends Screen {
     }
 
     private void save() {
-        if (!canManage() || deadline != 0) return;
+        if (!parent.permitted() || deadline != 0) return;
         Limits requested = readLimits();
-        if (requested == null || !changed(requested)) return;
-        activeRequestId = ShowcaseClient.changeLimits(page, saved, requested, savedMode, defaultMode, savedMaidMode, defaultMaidMode);
+        int expiryDays = readExpiryDays();
+        if (!canSave(requested, expiryDays)) return;
+        activeRequestId = ShowcaseClient.changeLimits(saved, requested, defaultMode, defaultMaidMode, expiryDays);
         deadline = activeRequestId == 0 ? 0 : System.nanoTime() + ShowcaseAdminScreen.RESPONSE_TIMEOUT;
         message = activeRequestId == 0 ? "unavailable" : "waiting";
         updateControls();
@@ -222,16 +237,14 @@ final class ShowcaseLimitsScreen extends Screen {
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         graphics.centeredText(font, title, width / 2, 9, 0xFFFFFFFF);
-        for (int i = 0; i < fields.length; i++) {
-            EditBox field = fields[i];
-            int x = labelX(i);
-            int y = field.getY() + (field.getHeight() - font.lineHeight) / 2;
-            String label = font.plainSubstrByWidth(field.getMessage().getString(), Math.max(1, field.getX() - x - 4));
-            graphics.text(font, label, x, y, 0xFFE5E5E5);
-        }
-        Component feedback = !message.isEmpty() ? status(message)
-                : readLimits() == null ? status("invalid_limits") : text("limits.hint");
-        int y = fields[fields.length - 1].getBottom() + 5;
+        for (int i = 0; i < fields.length; i++) drawLabel(graphics, fields[i], labelX(i));
+        drawLabel(graphics, expiryField, left);
+        Component feedback;
+        if (!message.isEmpty()) feedback = status(message);
+        else if (!validPublicLookExpiry(readExpiryDays())) feedback = text("limits.public_look_expiry_invalid", MAX_PUBLIC_LOOK_EXPIRY_DAYS);
+        else if (readLimits() == null) feedback = status("invalid_limits");
+        else feedback = text("limits.hint");
+        int y = expiryField.getBottom() + 5;
         for (var line : font.split(feedback, panelWidth)) {
             if (y + font.lineHeight > saveButton.getY()) break;
             graphics.text(font, line, left, y, 0xFFE5E5E5);
@@ -240,10 +253,20 @@ final class ShowcaseLimitsScreen extends Screen {
         super.extractRenderState(graphics, mouseX, mouseY, partialTick);
     }
 
+    private void drawLabel(GuiGraphicsExtractor graphics, EditBox field, int x) {
+        int y = field.getY() + (field.getHeight() - font.lineHeight) / 2;
+        String label = font.plainSubstrByWidth(field.getMessage().getString(), Math.max(1, field.getX() - x - 4));
+        graphics.text(font, label, x, y, 0xFFE5E5E5);
+    }
+
+    @Override
+    public void removed() {
+        ShowcaseClient.abandonManagerRequest(activeRequestId);
+    }
+
     @Override
     public void onClose() {
-        ShowcaseClient.abandonManagerRequest(activeRequestId);
-        minecraft.gui.setScreen(parent);
+        parent.returnFromLimits(saved);
     }
 
     @Override

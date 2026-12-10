@@ -35,24 +35,32 @@ import net.minecraft.world.level.storage.LevelResource;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static org.openysm.showcase.publication.LookProtocol.MAX_ACTION_TICKS;
 import static org.openysm.showcase.publication.LookProtocol.PAGE_ROWS;
+import static org.openysm.showcase.publication.LookProtocol.validPublicLookExpiry;
 
 /** The server thread owns all connection, publication, tracking and policy state. */
 public final class ShowcaseServer {
     private static final Map<MinecraftServer, ShowcaseServer> SERVERS = new java.util.concurrent.ConcurrentHashMap<>();
     private static final int POLICY_POLL_TICKS = 20;
     private static final int MOTION_CHECKPOINT_TICKS = 100;
+    private static final int OFFLINE_LOOK_SWEEP_TICKS = 20 * 60;
+    private static final int OFFLINE_LOOKS_PER_TICK = 4;
+    private static final long ONLINE_LOOK_CHECKPOINT_MILLIS = TimeUnit.MINUTES.toMillis(5);
 
     private final MinecraftServer server;
     private final ShowcaseFiles files;
@@ -65,9 +73,13 @@ public final class ShowcaseServer {
     private Limits limits = ServerConfig.getShowcaseLimits();
     private Mode defaultMode = ServerConfig.getShowcaseDefaultMode();
     private Mode defaultMaidMode = ServerConfig.getShowcaseDefaultMaidMode();
+    private int publicLookExpiryDays = ServerConfig.getPublicLookExpiryDays();
     private Defaults defaults = currentDefaults();
     private int untilPolicyPoll = POLICY_POLL_TICKS;
     private int untilMotionCheckpoint = MOTION_CHECKPOINT_TICKS;
+    private int untilOfflineLookSweep = 1;
+    private final ArrayDeque<UUID> offlineLookSweep = new ArrayDeque<>();
+    private final Set<UUID> expiredRestoreBlocked = new HashSet<>();
 
     private ShowcaseServer(MinecraftServer server, ShowcaseFiles files) {
         this.server = server;
@@ -95,12 +107,20 @@ public final class ShowcaseServer {
             if (state != null) {
                 state.refreshSettings();
                 state.checkpointMotion();
+                state.checkpointOnlineLooks();
                 state.transfers.close();
             }
         });
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            ShowcaseServer state = SERVERS.get(server);
+            if (state != null) state.recordJoin(handler.player.getUUID());
+        });
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             ShowcaseServer state = SERVERS.get(server);
-            if (state != null) state.disconnect(handler);
+            if (state != null) {
+                state.recordDeparture(handler.player.getUUID());
+                state.disconnect(handler);
+            }
         });
         ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
             if (!(entity.level() instanceof ServerLevel level)) return;
@@ -383,7 +403,8 @@ public final class ShowcaseServer {
         }
         var snapshot = files.saved.snapshot(peer.id);
         var saved = snapshot == null ? null : snapshot.entry();
-        if (saved == null || !(saved.model().equals(request.model()) || saved.body() == null
+        if (saved == null || expiredRestoreBlocked.contains(peer.id)
+                || !(saved.model().equals(request.model()) || saved.body() == null
                 && BundledModels.contains(saved.model()) && BundledModels.path(saved.model()).equals(request.model()))
                 || !(saved.body() == null ? "" : saved.body().sha256()).equals(request.hash())) {
             failRestore(peer, "restore_unavailable");
@@ -432,6 +453,7 @@ public final class ShowcaseServer {
     private boolean save(Peer peer, ShowcaseSavedLooks.Entry entry) {
         var previous = files.saved.get(peer.id);
         if (!files.saved.put(peer.id, entry)) return false;
+        expiredRestoreBlocked.remove(peer.id);
         peer.saved = files.saved.snapshot(peer.id);
         if (previous != peer.saved.entry()) transfers.retireSaved(previous);
         return true;
@@ -736,6 +758,7 @@ public final class ShowcaseServer {
             }
             flushSelects();
         }
+        sweepOfflineLooks();
         files.drainCompletions();
         refreshInspections();
         long now = System.nanoTime();
@@ -745,6 +768,70 @@ public final class ShowcaseServer {
             checkpointMotion();
         }
         transfers.tick(now);
+    }
+
+    private void recordJoin(UUID owner) {
+        refreshSettings();
+        long now = System.currentTimeMillis();
+        var saved = files.saved.snapshot(owner);
+        if (saved != null && saved.expired(now, publicLookExpiryDays)) {
+            // Check before advancing activity, so reconnecting between sweeps cannot revive an expired look.
+            if (!expireSavedPlayer(owner)) expiredRestoreBlocked.add(owner);
+            return;
+        }
+        expiredRestoreBlocked.remove(owner);
+        files.saved.touchPlayer(owner, now);
+    }
+
+    private void recordDeparture(UUID owner) {
+        if (!expiredRestoreBlocked.remove(owner)) files.saved.touchPlayer(owner, System.currentTimeMillis());
+    }
+
+    private void checkpointOnlineLooks() {
+        long now = System.currentTimeMillis();
+        for (UUID owner : files.saved.playerIds()) {
+            if (server.getPlayerList().getPlayer(owner) != null && !expiredRestoreBlocked.contains(owner)) {
+                files.saved.touchPlayer(owner, now);
+            } else {
+                files.saved.flushPlayerActivity(owner);
+            }
+        }
+    }
+
+    private void sweepOfflineLooks() {
+        if (offlineLookSweep.isEmpty()) {
+            if (--untilOfflineLookSweep > 0) return;
+            untilOfflineLookSweep = OFFLINE_LOOK_SWEEP_TICKS;
+            offlineLookSweep.addAll(files.saved.playerIds());
+        }
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < OFFLINE_LOOKS_PER_TICK; i++) {
+            UUID owner = offlineLookSweep.poll();
+            if (owner == null) break;
+            var saved = files.saved.snapshot(owner);
+            if (saved == null) continue;
+            if (server.getPlayerList().getPlayer(owner) != null) {
+                if (expiredRestoreBlocked.contains(owner)) expireSavedPlayer(owner);
+                else if (saved.lastOnlineMillis() <= now - ONLINE_LOOK_CHECKPOINT_MILLIS) files.saved.touchPlayer(owner, now);
+                else files.saved.flushPlayerActivity(owner);
+            } else if (!files.saved.flushPlayerActivity(owner)) {
+                // The newer online activity is known in memory; never expire using stale durable metadata.
+                continue;
+            } else if (saved.lastOnlineMillis() == 0) {
+                // Legacy records are given a fresh, persisted grace period on first observation.
+                files.saved.touchPlayer(owner, now);
+            } else if (saved.expired(now, publicLookExpiryDays)) {
+                expireSavedPlayer(owner);
+            }
+        }
+    }
+
+    private boolean expireSavedPlayer(UUID owner) {
+        if (!forgetSaved(owner)) return false;
+        expiredRestoreBlocked.remove(owner);
+        motion.clearSubject(owner, false);
+        OpenYsmShowcase.LOGGER.info("[Showcase] Revoked public appearance for inactive player {}", owner);
+        return true;
     }
 
     private void refreshPolicy() {
@@ -766,8 +853,10 @@ public final class ShowcaseServer {
         Limits current = ServerConfig.getShowcaseLimits();
         Mode initial = ServerConfig.getShowcaseDefaultMode();
         Mode initialMaid = ServerConfig.getShowcaseDefaultMaidMode();
-        if (!limits.equals(current) || defaultMode != initial || defaultMaidMode != initialMaid) {
-            applySettings(current, initial, initialMaid);
+        int expiry = ServerConfig.getPublicLookExpiryDays();
+        if (!limits.equals(current) || defaultMode != initial || defaultMaidMode != initialMaid
+                || publicLookExpiryDays != expiry) {
+            applySettings(current, initial, initialMaid, expiry);
         }
     }
 
@@ -775,9 +864,11 @@ public final class ShowcaseServer {
         if (requestId <= 0 || !peer.managerRate.take(now)) return;
         if (!operator(peer)) {
             sendPolicy(peer);
-            send(peer, new ManagerPage(requestId, 0, false, limits, defaultMode, defaultMaidMode, "denied", List.of()));
+            send(peer, new ManagerPage(requestId, 0, false, limits, defaultMode, defaultMaidMode,
+                    publicLookExpiryDays, "denied", List.of()));
             return;
         }
+        refreshSettings();
         String status = switch (request) {
             case ChangeLimits change -> changeSettings(peer, change);
             case Revoke revoke -> revoke(peer, revoke);
@@ -788,26 +879,26 @@ public final class ShowcaseServer {
 
     private String changeSettings(Peer actor, ChangeLimits change) {
         Limits requested = change.limits();
-        if (!requested.valid()) {
-            OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} requested invalid limits {}", actor.id, requested);
+        int requestedExpiry = change.publicLookExpiryDays();
+        if (!requested.valid() || !validPublicLookExpiry(requestedExpiry)) {
+            OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} requested invalid limits or public-look expiry {}", actor.id, requestedExpiry);
             return "invalid_limits";
         }
-        refreshSettings();
         if (!limits.equals(change.expected()) || defaultMode != change.expectedMode()
-                || defaultMaidMode != change.expectedMaidMode()) return "limits_changed";
+                || defaultMaidMode != change.expectedMaidMode() || publicLookExpiryDays != change.expectedPublicLookExpiryDays()) return "limits_changed";
         try {
-            ServerConfig.saveShowcaseSettings(requested, change.defaultMode(), change.defaultMaidMode());
+            ServerConfig.saveShowcaseSettings(requested, change.defaultMode(), change.defaultMaidMode(), requestedExpiry);
         } catch (RuntimeException e) {
             OpenYsmShowcase.LOGGER.warn("[Showcase] Operator {} could not save Showcase settings", actor.id, e);
             return "save_failed";
         }
-        OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} changed player default to {}, maid default to {}, and limits to {}",
-                actor.id, change.defaultMode(), change.defaultMaidMode(), requested);
-        applySettings(requested, change.defaultMode(), change.defaultMaidMode());
+        OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} changed player default to {}, maid default to {}, expiry to {} days, and limits to {}",
+                actor.id, change.defaultMode(), change.defaultMaidMode(), requestedExpiry, requested);
+        applySettings(requested, change.defaultMode(), change.defaultMaidMode(), requestedExpiry);
         return "updated";
     }
 
-    private void applySettings(Limits next, Mode initial, Mode initialMaid) {
+    private void applySettings(Limits next, Mode initial, Mode initialMaid, int expiryDays) {
         boolean limitsChanged = !limits.equals(next);
         limits = next;
         if (!next.persistActions() && motion.enabled()) {
@@ -818,6 +909,14 @@ public final class ShowcaseServer {
         motion.setEnabled(next.persistActions());
         defaultMode = initial;
         defaultMaidMode = initialMaid;
+        if (publicLookExpiryDays != expiryDays) {
+            publicLookExpiryDays = expiryDays;
+            expiredRestoreBlocked.removeIf(owner -> {
+                var saved = files.saved.snapshot(owner);
+                return saved == null || !saved.expired(System.currentTimeMillis(), expiryDays);
+            });
+            untilOfflineLookSweep = 1;
+        }
         for (Peer peer : peers.values()) {
             if (limitsChanged) transfers.enforceUploadPolicy(peer);
             sendPolicy(peer);
@@ -849,7 +948,8 @@ public final class ShowcaseServer {
         int page = Math.clamp(requestedPage, 0, Math.max(0, (rows.size() - 1) / PAGE_ROWS));
         int from = page * PAGE_ROWS;
         int to = Math.min(rows.size(), from + PAGE_ROWS);
-        send(actor, new ManagerPage(requestId, page, to < rows.size(), limits, defaultMode, defaultMaidMode, status, rows.subList(from, to)));
+        send(actor, new ManagerPage(requestId, page, to < rows.size(), limits, defaultMode, defaultMaidMode,
+                publicLookExpiryDays, status, rows.subList(from, to)));
     }
 
     private Row savedRow(UUID owner, ShowcaseSavedLooks.Snapshot snapshot) {

@@ -17,7 +17,7 @@ import java.util.UUID;
 
 /** Versioned independently of Showcase’s directory transport and runtime package. */
 public final class LookProtocol {
-    public static final int VERSION = 15;
+    public static final int VERSION = 16;
     public static final int CHUNK_BYTES = 24 * 1024;
     public static final int PULL_WINDOW = 8;
     public static final int BYTES_PER_MB = 1 << 20;
@@ -29,6 +29,8 @@ public final class LookProtocol {
     public static final int MAX_UPLOAD_WINDOW = 8;
     public static final int MAX_PULLS_PER_CLIENT = 8;
     public static final int MAX_PULLS_GLOBAL = 64;
+    public static final int DEFAULT_PUBLIC_LOOK_EXPIRY_DAYS = 14;
+    public static final int MAX_PUBLIC_LOOK_EXPIRY_DAYS = 36_500;
     public static final Limits DEFAULT_LIMITS = new Limits(true, 8 * BYTES_PER_MB, 4, 4, 2, 16);
     public static final int MAX_ACTION_TICKS = 20 * 60 * 5;
     public static final int MAX_VALUES = 64;
@@ -131,7 +133,8 @@ public final class LookProtocol {
     }
     public record Manager(long requestId, int page) implements Request {}
     public record ChangeLimits(long requestId, int page, Limits expected, Limits limits,
-                               Mode expectedMode, Mode defaultMode, Mode expectedMaidMode, Mode defaultMaidMode) implements Request {}
+                               Mode expectedMode, Mode defaultMode, Mode expectedMaidMode, Mode defaultMaidMode,
+                               int expectedPublicLookExpiryDays, int publicLookExpiryDays) implements Request {}
     public record Revoke(long requestId, int page, UUID owner, long revision) implements Request {}
     /** A null target closes the matching inspection. */
     public record Inspect(long requestId, UUID target, long revision) implements Request {}
@@ -183,7 +186,7 @@ public final class LookProtocol {
     public record PullFailed(long id, String status) implements Reply {}
     public record Row(UUID player, String name, long revision, Kind kind, String model, int bytes, boolean online) {}
     public record ManagerPage(long requestId, int page, boolean more, Limits limits, Mode defaultMode, Mode defaultMaidMode,
-                              String status, List<Row> rows) implements Reply {}
+                              int publicLookExpiryDays, String status, List<Row> rows) implements Reply {}
     /** A scoped view of one player's effective appearance, kept outside the world render state. */
     public record Inspection(long requestId, Appearance look, String status) implements Reply {}
     /** Values replace the previous snapshot. When setAction is false, the prior action and flags remain. */
@@ -242,6 +245,7 @@ public final class LookProtocol {
                 b.writeByte(9); b.writeVarLong(m.requestId); b.writeVarInt(m.page); limits(b, m.expected); limits(b, m.limits);
                 b.writeEnum(m.expectedMode); b.writeEnum(m.defaultMode);
                 b.writeEnum(m.expectedMaidMode); b.writeEnum(m.defaultMaidMode);
+                b.writeVarInt(m.expectedPublicLookExpiryDays); b.writeVarInt(m.publicLookExpiryDays);
             }
             case Revoke m -> {
                 b.writeByte(10); b.writeVarLong(m.requestId); b.writeVarInt(m.page); b.writeUUID(m.owner); b.writeVarLong(m.revision);
@@ -301,7 +305,8 @@ public final class LookProtocol {
             case 7 -> readCosmetics(b);
             case 8 -> new Manager(b.readVarLong(), b.readVarInt());
             case 9 -> new ChangeLimits(b.readVarLong(), b.readVarInt(), limits(b), limits(b),
-                    b.readEnum(Mode.class), b.readEnum(Mode.class), b.readEnum(Mode.class), b.readEnum(Mode.class));
+                    b.readEnum(Mode.class), b.readEnum(Mode.class), b.readEnum(Mode.class), b.readEnum(Mode.class),
+                    b.readVarInt(), b.readVarInt());
             case 10 -> new Revoke(b.readVarLong(), b.readVarInt(), b.readUUID(), b.readVarLong());
             case 11 -> new RunModelEvent(b.readVarLong(), b.readVarLong(), arguments(b));
             case 12 -> new RunFormAction(b.readVarLong(), b.readVarLong(), form(b));
@@ -318,6 +323,10 @@ public final class LookProtocol {
         };
         exact(b);
         return result;
+    }
+
+    public static boolean validPublicLookExpiry(int days) {
+        return days >= 0 && days <= MAX_PUBLIC_LOOK_EXPIRY_DAYS;
     }
 
     private static MaidAct readMaidAct(FriendlyByteBuf b) {
@@ -349,7 +358,8 @@ public final class LookProtocol {
             case PullFailed m -> { b.writeByte(6); b.writeVarLong(m.id); text(b, m.status); }
             case ManagerPage m -> {
                 b.writeByte(7); b.writeVarLong(m.requestId); b.writeVarInt(m.page); b.writeBoolean(m.more);
-                limits(b, m.limits); b.writeEnum(m.defaultMode); b.writeEnum(m.defaultMaidMode); text(b, m.status);
+                limits(b, m.limits); b.writeEnum(m.defaultMode); b.writeEnum(m.defaultMaidMode);
+                b.writeVarInt(m.publicLookExpiryDays); text(b, m.status);
                 b.writeVarInt(m.rows.size());
                 for (Row row : m.rows) {
                     b.writeUUID(row.player); text(b, row.name); b.writeVarLong(row.revision); b.writeEnum(row.kind);
@@ -596,6 +606,8 @@ public final class LookProtocol {
         Limits limits = limits(b);
         Mode defaultMode = b.readEnum(Mode.class);
         Mode defaultMaidMode = b.readEnum(Mode.class);
+        int publicLookExpiryDays = b.readVarInt();
+        if (!validPublicLookExpiry(publicLookExpiryDays)) throw new IllegalArgumentException("Invalid public look expiry");
         String status = text(b);
         int count = b.readVarInt();
         if (count < 0 || count > PAGE_ROWS) throw new IllegalArgumentException("Invalid management page length");
@@ -604,7 +616,8 @@ public final class LookProtocol {
             rows.add(new Row(b.readUUID(), text(b), b.readVarLong(), b.readEnum(Kind.class),
                     text(b), b.readVarInt(), b.readBoolean()));
         }
-        return new ManagerPage(requestId, page, more, limits, defaultMode, defaultMaidMode, status, List.copyOf(rows));
+        return new ManagerPage(requestId, page, more, limits, defaultMode, defaultMaidMode,
+                publicLookExpiryDays, status, List.copyOf(rows));
     }
 
     private static void part(FriendlyByteBuf b, long id, int offset, byte[] bytes) {
