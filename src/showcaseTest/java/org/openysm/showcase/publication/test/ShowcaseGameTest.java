@@ -195,6 +195,24 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
         return true;
     }
 
+    private static void spawnCrowdMaid(MinecraftServer server, java.util.UUID subject, double x, double z) {
+        var level = server.overworld();
+        var owner = server.getPlayerList().getPlayer("ViewerA");
+        var type = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getValue(
+                net.minecraft.resources.Identifier.parse("touhou_little_maid:maid"));
+        if (type == null || !(type.create(level, EntitySpawnReason.TRIGGERED)
+                instanceof net.minecraft.world.entity.TamableAnimal maid)) {
+            throw new IllegalStateException("Crowd scenario requires the real maid entity");
+        }
+        if (subject != null) maid.setUUID(subject);
+        maid.setPos(x, 81, z);
+        maid.setYRot(180);
+        maid.tame(owner);
+        maid.setNoAi(true);
+        maid.setPersistenceRequired();
+        if (!level.addFreshEntity(maid)) throw new IllegalStateException("Could not stage crowd maid " + subject);
+    }
+
     private static void apply(MinecraftServer server, String... input) {
         String action = input[0];
         switch (action) {
@@ -208,24 +226,14 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
                 command(server, "time set noon");
                 command(server, "tp ViewerA 0.0 81.0 0.0 0 4");
             }
+            case "crowd-warm" -> spawnCrowdMaid(server, null, 2.5, 6.5);
+            case "crowd-hide" -> command(server, "tp ViewerA 0.0 81.0 0.0 180 4");
+            case "crowd-reveal" -> command(server, "tp ViewerA 0.0 81.0 0.0 0 4");
             case "crowd-spawn" -> {
-                var level = server.overworld();
-                var owner = server.getPlayerList().getPlayer("ViewerA");
-                var type = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getValue(
-                        net.minecraft.resources.Identifier.parse("touhou_little_maid:maid"));
                 for (int i = 1; i < input.length; i++) {
-                    if (type == null || !(type.create(level, EntitySpawnReason.TRIGGERED)
-                            instanceof net.minecraft.world.entity.TamableAnimal maid)) {
-                        throw new IllegalStateException("Crowd scenario requires the real maid entity");
-                    }
-                    maid.setUUID(java.util.UUID.fromString(input[i]));
                     int index = i - 2;
-                    maid.setPos(index < 0 ? -2 : (index % 6 - 2.5) * 2.1, 81, index < 0 ? 5 : 12 + index / 6 * 3);
-                    maid.setYRot(180);
-                    maid.tame(owner);
-                    maid.setNoAi(true);
-                    maid.setPersistenceRequired();
-                    if (!level.addFreshEntity(maid)) throw new IllegalStateException("Could not stage crowd maid " + i);
+                    spawnCrowdMaid(server, java.util.UUID.fromString(input[i]),
+                            index < 0 ? -2 : (index % 6 - 2.5) * 2.1, index < 0 ? 5 : 12 + index / 6 * 3);
                 }
             }
             case "maid-stage" -> {

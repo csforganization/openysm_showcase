@@ -130,9 +130,9 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
     if mode == "crowd-bench":
         names = {"ShowcaseGameTest.java", "CfsResurrectionFixture.java", "CfsMaidStorageFixture.java",
                  "FixtureClient.java", "Signals.java"}
-        files = [file for file in files if file.name in names or file.name.startswith("CrowdBench")]
+        files = [file for file in files if file.name in names or file.name.startswith(("CrowdBench", "CrowdCold"))]
     else:
-        files = [file for file in files if not file.name.startswith("CrowdBench")
+        files = [file for file in files if not file.name.startswith(("CrowdBench", "CrowdCold"))
                  and (mode == "maid" or not file.name.startswith("Maid"))]
     if mode == "old-peer":
         files.append(next((SOURCES / "java").rglob("Signals.java")))
@@ -175,7 +175,9 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
         metadata["entrypoints"]["client"].pop()
     if mode == "crowd-bench":
         metadata["entrypoints"]["client"].pop()
-        mixins["client"] = ["CrowdBenchFrameMixin", "CrowdBenchMaidMixin", "CrowdBenchPoseMixin", "CrowdBenchBackendMixin"]
+        mixins["client"] = ["CrowdBenchFrameMixin", "CrowdBenchMaidMixin", "CrowdBenchPoseMixin", "CrowdBenchBackendMixin",
+                             "CrowdBenchWarmMixin", "CrowdColdTextureMixin", "CrowdColdNativeCacheMixin",
+                             "CrowdColdDirectoryInstallMixin"]
     if mode == "handshake":
         metadata["entrypoints"]["client"][-1] = "org.openysm.showcase.publication.test.HandshakeFixtureClient"
     if mode == "maid":

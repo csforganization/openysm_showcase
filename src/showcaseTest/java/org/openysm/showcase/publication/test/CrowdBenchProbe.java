@@ -1,16 +1,23 @@
 package org.openysm.showcase.publication.test;
 
+import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import it.unimi.dsi.fastutil.objects.Reference2LongOpenHashMap;
 import net.minecraft.client.Minecraft;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoModel;
 
 /** One render-thread capture per ViewerA process, including the cold frames before any body is submitted. */
 public final class CrowdBenchProbe {
-    private static final int FRAME_COUNT = 240;
+    private static final int FRAME_COUNT = 360;
+    private static final int PREWARM_FRAMES = 40;
+    private static final int TRACKED_MAIDS = 25; // one ordinary prewarm and 24 cold custom looks
+    private static final int COLD_STAGES = 3;
     private static final double NEAR_DISTANCE_SQUARED = 64.0;
     private static final boolean VIEWER = "ViewerA".equals(System.getProperty("showcase.test.role"));
 
     private static int pollFrame;
+    private static int warmFrames;
+    private static boolean warmMaidThisFrame;
+    private static boolean cameraHidden;
     private static boolean finished;
     private static Capture capture;
     private static Capture activeFrame;
@@ -19,24 +26,42 @@ public final class CrowdBenchProbe {
 
     public static void beginFrame() {
         if (!VIEWER || finished) return;
-        if (capture != null) {
-            activeFrame = capture;
-            return;
-        }
         var client = Minecraft.getInstance();
         var player = client.player;
+        if (capture != null) {
+            activeFrame = capture;
+            if (capture.revealFrame == -1 && player != null && Math.abs(player.getYRot()) < 1.0f) {
+                capture.revealFrame = capture.frame;
+            }
+            return;
+        }
         if (player == null || client.level == null || client.getConnection() == null) return;
         if ((pollFrame++ & 7) != 0 || client.gui.screen() != null) return;
         // Wait for the coordinator's camera teleport, not just an established play connection.
         if (Math.abs(player.getX()) > 0.2 || Math.abs(player.getY() - 81.0) > 0.3 || Math.abs(player.getZ()) > 0.2) return;
-        if (!Signals.has("crowd-bench-arm")) return; // Arm is a presence marker; its contents do not matter.
+        if (Math.abs(player.getYRot()) < 179.0f) return;
+        if (!cameraHidden) {
+            cameraHidden = true;
+            Signals.write("crowd-bench-hidden", "1");
+        }
+        if (!Signals.has("crowd-bench-arm")) return;
+        int maids = 0;
+        for (var entity : client.level.entitiesForRendering()) if (entity instanceof EntityMaid) maids++;
+        if (maids != TRACKED_MAIDS) return;
         activeFrame = capture = new Capture();
         Signals.write("crowd-bench-started", Integer.toString(FRAME_COUNT));
     }
 
     public static void endFrame() {
         var current = activeFrame;
-        if (current == null) return;
+        if (current == null) {
+            if (warmFrames < PREWARM_FRAMES) {
+                warmFrames = warmMaidThisFrame ? warmFrames + 1 : 0;
+                if (warmFrames == PREWARM_FRAMES) Signals.write("crowd-bench-warmed", Integer.toString(warmFrames));
+            }
+            warmMaidThisFrame = false;
+            return;
+        }
         long now = System.nanoTime();
         activeFrame = null;
         int index = current.frame++;
@@ -50,8 +75,25 @@ public final class CrowdBenchProbe {
         }
     }
 
+    public static void warmMaidSubmitted() {
+        if (VIEWER && warmFrames < PREWARM_FRAMES) warmMaidThisFrame = true;
+    }
+
     public static boolean isMeasuring() {
         return activeFrame != null;
+    }
+
+    public static boolean isCapturing() {
+        return capture != null;
+    }
+
+    public static void coldStage(int stage, long nanos) {
+        var current = capture;
+        if (current == null) return;
+        // Publications can happen in Minecraft's tasks between renders. Assign them to the
+        // same following interval as the cost they contribute; all callers here are render-thread only.
+        current.coldCounts[stage][current.frame]++;
+        current.coldNanos[stage][current.frame] += nanos;
     }
 
     public static void submittedBody(double distanceSquared, GeoModel original, GeoModel selected) {
@@ -68,9 +110,12 @@ public final class CrowdBenchProbe {
         current.meshVertices[index] += current.submittedMeshVertices(selected);
     }
 
-    public static void poseSample() {
+    public static void poseSample(double distanceSquared) {
         var current = activeFrame;
-        if (current != null) current.poseSamples[current.frame]++;
+        if (current != null) {
+            current.poseSamples[current.frame]++;
+            if (distanceSquared < NEAR_DISTANCE_SQUARED) current.nearPoseSamples[current.frame]++;
+        }
     }
 
     public static void draw(GeoModel mesh, boolean nativeDraw) {
@@ -88,10 +133,14 @@ public final class CrowdBenchProbe {
         final int[] nearReducedBodies = new int[FRAME_COUNT];
         final long[] meshVertices = new long[FRAME_COUNT];
         final int[] poseSamples = new int[FRAME_COUNT];
+        final int[] nearPoseSamples = new int[FRAME_COUNT];
+        final int[][] coldCounts = new int[COLD_STAGES][FRAME_COUNT];
+        final long[][] coldNanos = new long[COLD_STAGES][FRAME_COUNT];
         final int[] nativeDraws = new int[FRAME_COUNT];
         final int[] javaDraws = new int[FRAME_COUNT];
         final Reference2LongOpenHashMap<GeoModel> meshVertexCounts = new Reference2LongOpenHashMap<>(32);
         int frame;
+        int revealFrame = -1;
         long previousEnd;
 
         long submittedMeshVertices(GeoModel mesh) {
@@ -109,14 +158,20 @@ public final class CrowdBenchProbe {
         }
 
         String csv() {
-            var csv = new StringBuilder(FRAME_COUNT * 48);
-            csv.append("frame,interval_ns,near_bodies,far_bodies,reduced_bodies,mesh_vertices,pose_samples,near_reduced_bodies,native_draws,java_draws\n");
+            var csv = new StringBuilder(FRAME_COUNT * 100);
+            csv.append("frame,interval_ns,near_bodies,far_bodies,reduced_bodies,mesh_vertices,pose_samples,near_reduced_bodies,native_draws,java_draws,near_pose_samples")
+                    .append(",revealed,texture_count,texture_ns,native_cache_count,native_cache_ns,directory_install_count,directory_install_ns\n");
             for (int i = 0; i < FRAME_COUNT; i++) {
                 csv.append(i + 1).append(',').append(intervals[i]).append(',')
                         .append(nearBodies[i]).append(',').append(farBodies[i]).append(',').append(reducedBodies[i]).append(',')
                         .append(meshVertices[i]).append(',').append(poseSamples[i]).append(',')
                         .append(nearReducedBodies[i]).append(',').append(nativeDraws[i]).append(',')
-                        .append(javaDraws[i]).append('\n');
+                        .append(javaDraws[i]).append(',').append(nearPoseSamples[i])
+                        .append(',').append(revealFrame >= 0 && i >= revealFrame ? 1 : 0);
+                for (int stage = 0; stage < COLD_STAGES; stage++) {
+                    csv.append(',').append(coldCounts[stage][i]).append(',').append(coldNanos[stage][i]);
+                }
+                csv.append('\n');
             }
             return csv.toString();
         }

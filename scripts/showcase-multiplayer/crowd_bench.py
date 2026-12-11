@@ -10,6 +10,7 @@ from scenario import make_model, require
 BODIES = 24
 MODELS = 6
 STEADY_FRAMES = 80
+RESOURCE_STAGES = ("texture", "native_cache", "directory_install")
 
 
 def stage_crowd(server, client, mode):
@@ -66,6 +67,22 @@ def frame_summary(frames):
             "over_50ms": sum(time > 50 for time in times), "over_100ms": sum(time > 100 for time in times)}
 
 
+def cold_resources(frames):
+    def millis(nanos):
+        return round(nanos / 1e6, 3)
+
+    return {"stages": {
+        stage: {"calls": sum(row[f"{stage}_count"] for row in frames),
+                "total_ms": millis(sum(row[f"{stage}_ns"] for row in frames)),
+                "max_interval_ms": millis(max(row[f"{stage}_ns"] for row in frames))}
+        for stage in RESOURCE_STAGES
+    }, "worst_intervals": [
+        {"frame": row["frame"], "ms": millis(row["interval_ns"]), "custom_bodies": row["near_bodies"] + row["far_bodies"],
+         **{f"{stage}_ms": millis(row[f"{stage}_ns"]) for stage in RESOURCE_STAGES}}
+        for row in sorted(frames, key=lambda row: row["interval_ns"], reverse=True)[:5]
+    ]}
+
+
 def run_crowd(args, work, signals, watch, marker, wait_for, subjects):
     def server(action):
         marker(signals, "server-action", action)
@@ -73,9 +90,15 @@ def run_crowd(args, work, signals, watch, marker, wait_for, subjects):
         wait_for(action.split()[0], lambda: proof.is_file() and proof.read_text() == action, watch, args.timeout)
 
     server("crowd-camera")
-    marker(signals, "crowd-bench-arm", "1")
-    wait_for("observer begins frame capture", (signals / "crowd-bench-started").is_file, watch, args.timeout)
+    server("crowd-warm")
+    wait_for("ordinary maid renders for 40 consecutive frames", (signals / "crowd-bench-warmed").is_file, watch, args.timeout)
+    server("crowd-hide")
+    wait_for("observer's camera turns away", (signals / "crowd-bench-hidden").is_file, watch, args.timeout)
     server("crowd-spawn " + " ".join(map(str, subjects)))
+    marker(signals, "crowd-bench-arm", "1")
+    wait_for("all maids tracked off-camera and observer begins capture",
+             (signals / "crowd-bench-started").is_file, watch, args.timeout)
+    server("crowd-reveal")
     data = signals / "crowd-bench-frames"
     wait_for("cold and steady crowd frames", data.is_file, watch, args.timeout)
     with data.open(newline="", encoding="utf-8") as handle:
@@ -92,22 +115,43 @@ def run_crowd(args, work, signals, watch, marker, wait_for, subjects):
     require(all(row["reduced_bodies"] == expected_reduced for row in steady),
             f"Steady window did not draw {expected_reduced} reduced maids per frame: "
             f"{sorted({row['reduced_bodies'] for row in steady})}")
-    require(all(row["mesh_vertices"] > 0 for row in steady) and sum(row["pose_samples"] for row in steady) > 0,
-            "No steady geometry or animation samples were captured")
+    require(all(row["mesh_vertices"] > 0 for row in steady), "No steady geometry was captured")
+    require(all(row["near_pose_samples"] == 1 for row in steady), "The protected near maid did not retain full pose cadence")
+    far_pose_samples = sum(row["pose_samples"] - row["near_pose_samples"] for row in steady)
+    normal = (BODIES - 1) * STEADY_FRAMES
+    if args.crowd_bench in ("animation", "both"):
+        require(0 < far_pose_samples < normal, "Animation LOD did not lower the far pose cadence")
+    else:
+        require(far_pose_samples == normal, "Far poses were reduced with animation LOD off")
     active, inactive = ("native_draws", "java_draws") if args.native else ("java_draws", "native_draws")
     require(all(row[active] >= BODIES and row[inactive] == 0 for row in steady),
             f"Steady body draws did not all use the requested backend: {active}")
     cold_end = complete[0]
+    reveal = next((i for i, row in enumerate(frames) if row["revealed"]), None)
+    require(reveal is not None and 0 < reveal <= cold_end, "No turning boundary was observed before all models arrived")
+    require(all(row["near_bodies"] + row["far_bodies"] + row["directory_install_count"] == 0 for row in frames[:reveal]),
+            "Custom bodies drew or directory assets installed before the camera reveal")
     first_body = next(i for i, row in enumerate(frames) if row["near_bodies"] + row["far_bodies"] > 0)
     ready = next((row["frame"] for row in frames if row["reduced_bodies"] == expected_reduced
                   and row["near_bodies"] == 1 and row["far_bodies"] == BODIES - 1), None)
+    cold = frames[reveal:cold_end + 1]
+    resource = cold_resources(cold)
+    require(resource["stages"]["directory_install"]["calls"] == MODELS, "Did not see all cold directory installations")
+    require(resource["stages"]["texture"]["calls"] >= MODELS, "Did not see all cold texture uploads")
+    native_builds = resource["stages"]["native_cache"]["calls"]
+    require(native_builds >= MODELS if args.native else native_builds == 0,
+            f"Unexpected cold render-thread native cache count: {native_builds}")
     output = {"mode": args.crowd_bench, "renderer": (signals / "renderer-ViewerA").read_text(),
+              "warm_ordinary_maid_frames": int((signals / "crowd-bench-warmed").read_text()),
               "subjects": BODIES, "models": MODELS, "first_body_frame": frames[first_body]["frame"],
               "first_all_bodies_frame": frames[cold_end]["frame"], "first_all_target_meshes_frame": ready,
-              "capture_to_all_bodies_ms": round(sum(row["interval_ns"] for row in frames[:cold_end + 1]) / 1e6, 3),
+              "camera_reveal_frame": frames[reveal]["frame"],
+              "reveal_to_all_bodies_ms": round(sum(row["interval_ns"] for row in cold) / 1e6, 3),
               "first_to_all_bodies_ms": round(sum(row["interval_ns"] for row in frames[first_body + 1:cold_end + 1]) / 1e6, 3),
-              "cold": frame_summary(frames[:cold_end + 1]), "steady": frame_summary(steady),
+              "cold": frame_summary(cold), "cold_resources": resource, "steady": frame_summary(steady),
               "steady_pose_samples_per_frame": sum(row["pose_samples"] for row in steady) / STEADY_FRAMES,
+              "steady_near_pose_samples_per_frame": 1,
+              "steady_far_pose_samples_per_second": round(far_pose_samples / (sum(row["interval_ns"] for row in steady) / 1e9), 2),
               "steady_mesh_vertices_per_frame": sum(row["mesh_vertices"] for row in steady) / STEADY_FRAMES,
               "steady_reduced_bodies_per_frame": expected_reduced}
     (work / "crowd-report.json").write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")

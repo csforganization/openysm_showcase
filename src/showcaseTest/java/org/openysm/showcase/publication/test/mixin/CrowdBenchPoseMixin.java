@@ -17,6 +17,9 @@ abstract class CrowdBenchPoseMixin {
     private void showcase$crowdBenchPose(AnimationEvent<?> event, AnimationContext<?> context,
                                          boolean tick, boolean additional, boolean samplePose, CallbackInfo ignored) {
         // Only the fixture's world maid animatables run here on the render thread, never player/preview work.
-        if (samplePose && context.geoInstance() instanceof ShowcaseMaidAnimatable) CrowdBenchProbe.poseSample();
+        if (samplePose && CrowdBenchProbe.isMeasuring() && context.geoInstance() instanceof ShowcaseMaidAnimatable maid) {
+            var dispatcher = net.minecraft.client.Minecraft.getInstance().getEntityRenderDispatcher();
+            CrowdBenchProbe.poseSample(dispatcher.distanceToSqr(maid.getEntity()));
+        }
     }
 }

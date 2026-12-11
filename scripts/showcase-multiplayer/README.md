@@ -141,9 +141,10 @@ Launch one fresh dedicated server and one fresh viewer per mode. The viewer sees
 24 real Tsumugi maids sharing six opaque, deterministic public directory models.
 Only the crowd trigger is enabled in LOD modes. The near body remains full; the
 fixture requires all 24 body submissions and detects draws for their selected
-meshes on the requested backend in the steady window. The source mod directory
-is read-only and the server binds only to the
-isolated loopback namespace.
+meshes on the requested backend in the steady window. It checks that the near
+maid samples a pose each frame and only animation LOD reduces far pose samples.
+The source mod directory is read-only and the server binds only to the isolated
+loopback namespace.
 
 ```sh
 for mode in off animation geometry both; do
@@ -157,11 +158,14 @@ Repeat without `--native` for Java. Run comparisons sequentially on the same hos
 repeat in reversed order before making strong timing claims. Each evidence directory
 contains per-frame CSV (`crowd-bench-frames`) and `crowd-report.json`. The metric is
 wall time between consecutive render completions (software OpenGL at 640×480), not
-GPU-only time. The cold window starts before spawning the real bodies and includes
-Tsumugi initialization, tracking and public directory transfer, not just Showcase
-texture or mesh preparation. The steady window is the final 80 of 240 capture
-frames. Its p99 is also its maximum. Mesh vertices are counted from the actual
-selected body meshes, not from compositor pixels or driver output.
+GPU-only time. The client draws an ordinary maid for 40 frames, then turns away
+while the server spawns the crowd. The cold window starts when it turns back, with
+all maids already tracked and no public crowd model installed. It includes any
+public directory transfer and background model construction, but only synchronous
+texture decode/upload, directory installation and full native-cache packing are
+separately timed. The steady window is the last 80 of 360 capture frames; its p99
+is also its maximum. Mesh vertices are counted from the selected body meshes, not
+from compositor pixels or driver output.
 
 ## Package-stage benchmark
 
