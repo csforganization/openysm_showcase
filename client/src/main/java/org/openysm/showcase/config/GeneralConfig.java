@@ -2,6 +2,7 @@ package org.openysm.showcase.config;
 
 import com.electronwill.nightconfig.core.io.WritingException;
 import net.neoforged.neoforge.common.ModConfigSpec;
+import org.openysm.showcase.OpenYsmShowcase;
 
 public class GeneralConfig {
     private static ModConfigSpec clientSpec;
@@ -26,14 +27,20 @@ public class GeneralConfig {
 
     public static ModConfigSpec.BooleanValue USE_COMPATIBILITY_RENDERER;
 
-    public static final int DEFAULT_SHOWCASE_MODEL_MEMORY_MB = 64;
+    private static final int DESKTOP_SHOWCASE_MODEL_MEMORY_MB = 64;
+    private static final int ANDROID_SHOWCASE_MODEL_MEMORY_MB = 16;
     public static ModConfigSpec.IntValue SHOWCASE_MODEL_MEMORY_MB;
+    public static ModConfigSpec.BooleanValue CROWD_OPTIMIZATION;
 
     public static ModConfigSpec.IntValue SHOWCASE_CACHE_EXPIRY_DAYS;
 
     public static long modelLoadingBudgetBytes() {
         var config = SHOWCASE_MODEL_MEMORY_MB;
-        return (config == null ? DEFAULT_SHOWCASE_MODEL_MEMORY_MB : config.get()) * 1_000_000L;
+        return (config == null ? defaultModelBudgetMb(OpenYsmShowcase.isOnAndroid()) : config.get()) * 1_000_000L;
+    }
+
+    private static int defaultModelBudgetMb(boolean android) {
+        return android ? ANDROID_SHOWCASE_MODEL_MEMORY_MB : DESKTOP_SHOWCASE_MODEL_MEMORY_MB;
     }
 
     public static ModConfigSpec.DoubleValue SOUND_VOLUME;
@@ -113,6 +120,10 @@ public class GeneralConfig {
     }
 
     public static void defineGeneral(ModConfigSpec.Builder builder) {
+        defineGeneral(builder, OpenYsmShowcase.isOnAndroid());
+    }
+
+    static void defineGeneral(ModConfigSpec.Builder builder, boolean android) {
         builder.push("general");
         builder.comment("Whether to display disclaimer GUI");
         DISCLAIMER_SHOW = builder.define("DisclaimerShow", true);
@@ -149,7 +160,9 @@ public class GeneralConfig {
         MODEL_INFO_SCREEN_MODE = builder.defineEnum("ModelInfoScreenMode", ModelInfoScreenMode.MODERN);
         builder.comment("Loading budget for concurrently loaded Showcase player and maid models, in MB. "
                 + "Counts compressed model packages. Visible models are kept loaded; additional models wait when the budget is full.");
-        SHOWCASE_MODEL_MEMORY_MB = builder.defineInRange("ShowcaseModelMemoryMB", DEFAULT_SHOWCASE_MODEL_MEMORY_MB, 1, 4096);
+        SHOWCASE_MODEL_MEMORY_MB = builder.defineInRange("ShowcaseModelMemoryMB", defaultModelBudgetMb(android), 1, 4096);
+        builder.comment("Use distance-based animation and geometry detail in crowded scenes.");
+        CROWD_OPTIMIZATION = builder.define("CrowdOptimization", android);
         builder.comment("Remove encrypted model bodies after this many days without being viewed. Set to 0 to keep them permanently.");
         SHOWCASE_CACHE_EXPIRY_DAYS = builder.defineInRange("ShowcaseCacheExpiryDays", 14, 0, Integer.MAX_VALUE);
         builder.comment("The amount of volume when the animation is played.");
