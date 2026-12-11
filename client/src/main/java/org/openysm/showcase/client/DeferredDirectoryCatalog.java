@@ -110,8 +110,8 @@ final class DeferredDirectoryCatalog {
             ModelAssembly assembly = null;
             try {
                 if (Files.isRegularFile(cachedFile, LinkOption.NOFOLLOW_LINKS)) {
-                    byte[] bytes = DirectoryCacheBody.read(cachedFile, 0);
-                    if (YsmCrypt.verifyServerCache(bytes, entry.hash1, entry.hash2)) assembly = build(transfer, bytes);
+                    byte[] bytes = DirectoryCacheBody.read(cachedFile, 0, () -> transfer.cancelled);
+                    if (!transfer.cancelled && YsmCrypt.verifyServerCache(bytes, entry.hash1, entry.hash2)) assembly = build(transfer, bytes);
                 }
             } catch (Exception e) {
                 OpenYsmShowcase.LOGGER.debug("Could not reuse encrypted directory cache for {}", id, e);
@@ -174,6 +174,7 @@ final class DeferredDirectoryCatalog {
             try (FileChannel channel = FileChannel.open(t.temporary, StandardOpenOption.WRITE, mode, LinkOption.NOFOLLOW_LINKS)) {
                 t.ownsTemporary = true;
                 for (byte[] chunk : chunks) {
+                    if (t.cancelled) return;
                     ByteBuffer buf = ByteBuffer.wrap(chunk);
                     while (buf.hasRemaining()) channel.write(buf);
                     t.written += chunk.length;
@@ -185,9 +186,12 @@ final class DeferredDirectoryCatalog {
                 return;
             }
             if (t.cancelled) return;
-            byte[] serverBytes = DirectoryCacheBody.read(t.temporary, t.total);
+            byte[] serverBytes = DirectoryCacheBody.read(t.temporary, t.total, () -> t.cancelled);
+            if (t.cancelled) return;
             if (!YsmCrypt.verifyServerCache(serverBytes, t.entry.hash1, t.entry.hash2)) throw new IOException("Directory body checksum mismatch");
+            if (t.cancelled) return;
             byte[] clientBytes = YsmCrypt.transcodeServerDataToClientCache(serverBytes, serverKey, clientKey, t.entry.hash1, t.entry.hash2);
+            if (t.cancelled) return;
             // Only encrypted copies are ever written to disk.
             Files.write(t.temporary, clientBytes, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS);
             loaded = build(t, clientBytes);
@@ -216,6 +220,7 @@ final class DeferredDirectoryCatalog {
     private ModelAssembly build(Transfer t, byte[] clientBytes) throws Exception {
         if (t.cancelled) return null;
         var payload = YsmCrypt.readInPlace(clientBytes, clientKey, MAX_DECODED_CACHE_BYTES);
+        if (t.cancelled) return null;
         ClientModelInfo parsed = ClientModelManager.parseCachedModel(payload, t.entry.modelId);
         return t.cancelled ? null : ModelAssemblyFactory.buildAssembly(parsed, false);
     }

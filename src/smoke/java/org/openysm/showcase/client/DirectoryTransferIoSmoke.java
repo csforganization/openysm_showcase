@@ -56,9 +56,16 @@ public final class DirectoryTransferIoSmoke {
             byte[] fixture = new byte[140_003];
             new java.util.Random(19).nextBytes(fixture);
             Files.write(partial, fixture);
-            if (!java.util.Arrays.equals(fixture, DirectoryCacheBody.read(partial, fixture.length))
-                    || !java.util.Arrays.equals(fixture, DirectoryCacheBody.read(partial, 0))) {
+            if (!java.util.Arrays.equals(fixture, DirectoryCacheBody.read(partial, fixture.length, () -> false))
+                    || !java.util.Arrays.equals(fixture, DirectoryCacheBody.read(partial, 0, () -> false))) {
                 throw new AssertionError("Multi-block cache reads must preserve exact bytes");
+            }
+            var readChecks = new AtomicInteger();
+            try {
+                DirectoryCacheBody.read(partial, fixture.length, () -> readChecks.incrementAndGet() == 3);
+                throw new AssertionError("Cancellation during a multi-block read must stop the read");
+            } catch (java.io.InterruptedIOException expected) {
+                if (readChecks.get() != 3) throw new AssertionError("Read did not stop on the first cancellation");
             }
             requireRejected(partial, fixture.length - 1);
             requireRejected(partial, fixture.length + 1);
@@ -96,7 +103,7 @@ public final class DirectoryTransferIoSmoke {
 
     private static void requireRejected(java.nio.file.Path path, int expected) throws IOException {
         try {
-            DirectoryCacheBody.read(path, expected);
+            DirectoryCacheBody.read(path, expected, () -> false);
         } catch (IOException rejected) {
             return;
         }
