@@ -878,6 +878,16 @@ public final class ShowcaseTransferPressureSmoke {
                 Files.deleteIfExists(record);
                 Files.move(heldRecord, record);
             }
+            Path destination = files.saved.directory.resolve("maid-" + revived + ".json");
+            Files.createDirectory(destination);
+            try {
+                check(!files.saved.reviveMaid(loaded, revived) && files.saved.maidSnapshot(dead) == pending
+                                && files.saved.maidSnapshot(revived) == null && Files.isRegularFile(record)
+                                && Files.isDirectory(destination),
+                        "A blocked destination must not consume the only appearance record");
+            } finally {
+                Files.delete(destination);
+            }
             check(!files.saved.reviveMaid(loaded, alive) && files.saved.reviveMaid(loaded, revived)
                             && !files.saved.reviveMaid(loaded, dead), "revival cannot overwrite or replay");
             check(entry.equals(files.saved.maidSnapshot(revived).entry()) && files.saved.maidDeath(revived) == null,
@@ -902,6 +912,20 @@ public final class ShowcaseTransferPressureSmoke {
                     "only the current death can be automatically retired at the expiry boundary");
             transfers.retireSaved(entry);
             check(Files.isRegularFile(body) && files.saved.references(entry.blob()), "expiry leaves shared player and maid model usable");
+            UUID withdrawn = new UUID(4, 5), unclaimed = new UUID(4, 6);
+            check(files.saved.putMaid(withdrawn, entry), "save a maid appearance for explicit withdrawal");
+            var withdrawnDeath = files.saved.recordMaidDeath(withdrawn, owner, due);
+            check(withdrawnDeath != null && files.saved.removeMaid(withdrawn), "explicitly withdraw the pending source");
+            transfers.close();
+            check(files.close().get(5, TimeUnit.SECONDS), "close after expiry and withdrawal");
+            reopen();
+            check(files.saved.maidSnapshot(withdrawn) == null && files.saved.maidSnapshot(revived) == null
+                            && !files.saved.reviveMaid(withdrawnDeath, unclaimed)
+                            && !files.saved.reviveMaid(latestDeath, unclaimed)
+                            && files.saved.maidSnapshot(unclaimed) == null
+                            && Files.notExists(files.saved.directory.resolve("maid-" + unclaimed + ".json"))
+                            && Files.isRegularFile(body),
+                    "Expired and explicitly withdrawn records must stay absent after reopen without discarding shared bodies");
             check(files.saved.removeMaid(alive) && files.saved.remove(owner), "clean up the remaining fixture references");
             transfers.retireSaved(entry);
             await(() -> files.reservedBytes() == 0);
