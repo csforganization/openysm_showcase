@@ -10,6 +10,7 @@ import org.openysm.showcase.model.format.ServerModelData;
 import org.openysm.showcase.model.format.ServerModelInfo;
 import org.openysm.showcase.model.format.ServerPackInfo;
 import org.openysm.showcase.network.NetworkHandler;
+import org.openysm.showcase.network.message.S2CCatalogPart;
 import org.openysm.showcase.network.message.C2SCatalogRequest;
 import org.openysm.showcase.network.message.S2CModelSyncPayload;
 import org.openysm.showcase.resource.YSMBinaryDeserializer;
@@ -608,8 +609,14 @@ public final class ServerModelManager {
         var transfer = new PendingTransfer();
         java.util.function.BooleanSupplier live = () -> syncStates.get(uuid) == state && state.directorySnapshot == CACHE_NAME_INFO
                 && NetworkHandler.isConnectionValid(connection) && !shouldHideModelsFrom(uuid);
+        var levelServer = sender.level().getServer();
         directory.request(message, live, part -> live.getAsBoolean()
-                && sendPacketReliably(connection, NetworkHandler.toClientboundPacket(part), transfer));
+                        && sendPacketReliably(connection, NetworkHandler.toClientboundPacket(part), transfer),
+                status -> levelServer.execute(() -> {
+                    if (live.getAsBoolean() && NetworkHandler.getPlayerConnection(sender) == connection) {
+                        NetworkHandler.sendToClientPlayer(status, sender);
+                    }
+                }));
     }
 
     private static void sendPacket05(UUID uuid, PlayerSyncState state, List<long[]> requestedHashes) {
@@ -629,11 +636,16 @@ public final class ServerModelManager {
                     String fileName = String.format("%016x%016x", hash1, hash2);
                     Path file = ServerModelManager.CACHE_SERVER.resolve(fileName);
 
-                    if (!Files.exists(file)) continue;
-
-                    byte[] fileData = Files.readAllBytes(file);
+                    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) continue;
+                    long fileSize = Files.size(file);
+                    if (fileSize <= 0 || fileSize > S2CCatalogPart.MAX_BODY_BYTES) continue;
+                    byte[] fileData;
+                    try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+                        fileData = input.readNBytes((int) fileSize + 1);
+                    }
+                    if (fileData.length != fileSize) continue;
                     int totalSize = fileData.length;
-                    int maxChunkSize = 30720;
+                    int maxChunkSize = S2CCatalogPart.PART_BYTES;
                     int chunkCount = (totalSize + maxChunkSize - 1) / maxChunkSize;
                     int chunkSize = (totalSize + chunkCount - 1) / chunkCount;
 

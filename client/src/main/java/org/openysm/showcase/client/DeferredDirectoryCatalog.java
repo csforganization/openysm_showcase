@@ -146,7 +146,9 @@ final class DeferredDirectoryCatalog {
         Transfer t = active;
         if (!live() || sender != connection || t == null || !t.receiving || part.catalog() != token
                 || part.request() != t.request || !part.hash().equals(t.entry.uuid)) return;
-        if (part.total() == 0 || part.offset() != t.received || (t.total != 0 && t.total != part.total())) {
+        if (part.total() <= t.received || part.total() > MAX_BODY_BYTES || part.offset() != t.received
+                || (t.total != 0 && t.total != part.total())
+                || part.bytes().length != Math.min(PART_BYTES, part.total() - t.received)) {
             finish(t, null);
             return;
         }

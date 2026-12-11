@@ -52,7 +52,6 @@ public final class ShowcaseAdminScreen extends Screen {
     private UUID selectedPlayer;
     private long inspectionId;
     private long inspectionDeadline;
-    private String requestedDirectory;
     private Appearance inspectedLook;
     private boolean inspectionFailed;
     private Button retry;
@@ -299,7 +298,6 @@ public final class ShowcaseAdminScreen extends Screen {
         preview.clear();
         inspectionId = 0;
         inspectionDeadline = 0;
-        requestedDirectory = null;
         inspectedLook = null;
         inspectionFailed = false;
     }
@@ -329,7 +327,6 @@ public final class ShowcaseAdminScreen extends Screen {
         }
         if (inspectedLook == null || inspectedLook.revision() != look.revision()) {
             preview.clear();
-            requestedDirectory = null;
             inspectionDeadline = System.nanoTime() + ASSET_WAIT;
             inspectionFailed = false;
         }
@@ -340,10 +337,7 @@ public final class ShowcaseAdminScreen extends Screen {
         if (look.kind() == Kind.CUSTOM) {
             assembly = ShowcaseClient.inspectionAssembly();
         } else if (ClientModelCatalog.isDirectoryKey(look.model()) && !ClientModelManager.hasLocalShowcaseSource(look.model())) {
-            if (!look.model().equals(requestedDirectory)) {
-                ClientModelManager.requestDirectoryModel(look.model());
-                requestedDirectory = look.model();
-            }
+            ClientModelManager.requestDirectoryModel(look.model());
             assembly = ClientModelManager.getModelContext(look.model()).orElse(null);
         }
         if (assembly == null) {

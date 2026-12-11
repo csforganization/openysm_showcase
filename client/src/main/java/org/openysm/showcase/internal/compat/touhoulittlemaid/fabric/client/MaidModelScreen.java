@@ -35,7 +35,7 @@ import java.util.Locale;
 /** The native picker and texture preview applied to one session-bound maid. */
 public final class MaidModelScreen extends PlayerModelScreen {
     private static final String PREFIX = "gui.openysm_showcase.showcase.";
-    private static final long MODEL_WAIT_MILLIS = 30_000;
+    private static final long MODEL_WAIT_MILLIS = 60_000;
     private static final long DIRECTORY_RETRY_MILLIS = 500;
     private final @Nullable ShowcaseMaidClient.Target target;
     private final PlayerPreviewEntity currentPreview = new PlayerPreviewEntity();

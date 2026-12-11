@@ -12,10 +12,12 @@ import java.nio.file.StandardOpenOption;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import static org.openysm.showcase.network.message.S2CCatalogPart.*;
@@ -33,19 +35,29 @@ final class ServerDirectoryCatalog {
 
     private final long catalog;
     private final Set<UUID> hashes;
+    private final Path cache;
+    private final Executor workers;
     private int request;
     private UUID hash;
     private int nextOffset = -1;
     private int total;
     private boolean sending;
+    private Object window;
     private long nextRequest;
 
     ServerDirectoryCatalog(long catalog, Set<UUID> hashes) {
-        this.catalog = catalog;
-        this.hashes = Set.copyOf(hashes);
+        this(catalog, hashes, ServerModelManager.CACHE_SERVER, WORKERS);
     }
 
-    synchronized void request(C2SCatalogRequest message, BooleanSupplier live, Predicate<S2CCatalogPart> send) {
+    ServerDirectoryCatalog(long catalog, Set<UUID> hashes, Path cache, Executor workers) {
+        this.catalog = catalog;
+        this.hashes = Set.copyOf(hashes);
+        this.cache = cache;
+        this.workers = workers;
+    }
+
+    synchronized void request(C2SCatalogRequest message, BooleanSupplier live, Predicate<S2CCatalogPart> send,
+                              Consumer<S2CCatalogPart> sendStatus) {
         if (message.catalog() != catalog || !hashes.contains(message.hash()) || sending || !live.getAsBoolean()) return;
         long now = System.nanoTime();
         if (message.offset() == 0) {
@@ -60,28 +72,27 @@ final class ServerDirectoryCatalog {
         }
 
         sending = true;
+        Object acceptedWindow = new Object();
+        window = acceptedWindow;
         int expectedTotal = total;
         try {
-            WORKERS.execute(() -> sendWindow(message, expectedTotal, now + WINDOW_TIMEOUT, live, send));
+            workers.execute(() -> sendWindow(message, acceptedWindow, expectedTotal, now + WINDOW_TIMEOUT, live, send, sendStatus));
         } catch (RejectedExecutionException e) {
-            sending = false;
-            nextOffset = -1;
+            failWindow(message, acceptedWindow, live, sendStatus);
         }
     }
 
-    private void sendWindow(C2SCatalogRequest message, int expectedTotal, long deadline,
-                            BooleanSupplier live, Predicate<S2CCatalogPart> send) {
-        boolean handedOff = false;
+    private void sendWindow(C2SCatalogRequest message, Object acceptedWindow, int expectedTotal, long deadline,
+                            BooleanSupplier live, Predicate<S2CCatalogPart> send,
+                            Consumer<S2CCatalogPart> sendStatus) {
+        boolean delivered = false;
         try {
             if (!canContinue(live, deadline)) return;
             UUID id = message.hash();
-            Path file = ServerModelManager.CACHE_SERVER.resolve(String.format("%016x%016x", id.getMostSignificantBits(), id.getLeastSignificantBits()));
+            Path file = cache.resolve(String.format("%016x%016x", id.getMostSignificantBits(), id.getLeastSignificantBits()));
             try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
                 long size = channel.size();
-                if (size <= 0 || size > MAX_BODY_BYTES || (expectedTotal != 0 && size != expectedTotal) || message.offset() >= size) {
-                    send.test(unavailable(message));
-                    return;
-                }
+                if (size <= 0 || size > MAX_BODY_BYTES || (expectedTotal != 0 && size != expectedTotal) || message.offset() >= size) return;
                 int totalBytes = (int) size;
                 int end = Math.min(totalBytes, message.offset() + WINDOW_BYTES);
                 channel.position(message.offset());
@@ -93,21 +104,28 @@ final class ServerDirectoryCatalog {
                         if (channel.read(buffer) < 0) throw new java.io.EOFException("Directory cache changed during transfer");
                     }
                     int next = offset + bytes.length;
-                    if (next == end) {
-                        // Publish the next cursor before the last part can reach the client.
-                        finishWindow(totalBytes, next < totalBytes ? next : -1);
-                        handedOff = true;
-                    }
+                    // A fast client may request the next window before this send returns.
+                    if (next == end) finishWindow(totalBytes, next < totalBytes ? next : -1);
                     if (!send.test(new S2CCatalogPart(catalog, message.request(), id, totalBytes, offset, bytes))) return;
+                    if (next == end) delivered = true;
                     offset = next;
                 }
             }
         } catch (Exception e) {
             OpenYsmShowcase.LOGGER.debug("Could not stream directory cache {}", message.hash(), e);
-            if (!handedOff && canContinue(live, deadline)) send.test(unavailable(message));
         } finally {
-            if (!handedOff) finishWindow(0, -1);
+            if (!delivered) failWindow(message, acceptedWindow, live, sendStatus);
         }
+    }
+
+    private void failWindow(C2SCatalogRequest message, Object acceptedWindow,
+                            BooleanSupplier live, Consumer<S2CCatalogPart> sendStatus) {
+        synchronized (this) {
+            if (window != acceptedWindow) return;
+            window = null;
+            finishWindow(0, -1);
+        }
+        if (live.getAsBoolean()) sendStatus.accept(unavailable(message));
     }
 
     private synchronized void finishWindow(int total, int offset) {
