@@ -1,6 +1,8 @@
 package org.openysm.showcase;
 
 import org.openysm.showcase.client.model.CrowdGeometrySmoke;
+import org.openysm.showcase.geckolib3.core.util.EulerNlerpScratch;
+import org.openysm.showcase.geckolib3.core.util.MathUtil;
 import org.openysm.showcase.geckolib3.geo.NativeModelRenderer;
 import org.openysm.showcase.geckolib3.geo.render.built.CrowdMeshSimplifier;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoBone;
@@ -10,6 +12,8 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.minecraft.util.LightCoordsUtil;
 import org.joml.Matrix4f;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -88,12 +92,64 @@ public final class NativeSmoke {
         check(!draw(mesh, new Recorder(), matrices, animation, 0), "released cache falls back");
         mesh.freeNativeCache();
         System.out.println(requireNative ? "OpenYSM JNI smoke: native geometry matches Java" : "OpenYSM JNI smoke: disabled, Java geometry verified");
+        rotationBlendGeometry(requireNative);
         reducedGeometry(requireNative);
         CrowdGeometrySmoke.run(requireNative);
         if (args.length > 1 && args[1].equals("pressure")) {
             forwardParents(requireNative);
             pressure(requireNative);
         }
+    }
+
+    private static void rotationBlendGeometry(boolean requireNative) throws ReflectiveOperationException {
+        // Use a long child attachment so a small change in the parent angles cannot
+        // conceal a discontinuity at the +/-90-degree pitch crossing.
+        var mesh = makeMesh();
+        var pose = new PoseStack();
+        var rest = new Vector3f(.15f, -.2f, .25f);
+        var start = new Vector3f();
+        var rotation = new Vector3f();
+        var scratch = new EulerNlerpScratch();
+        var animation = new float[24];
+        Arrays.fill(animation, 6, 9, 1f);
+        Arrays.fill(animation, 18, 21, 1f);
+        animation[15] = -48f;
+        var matrices = new float[48];
+        pose.last().pose().get(matrices, 0);
+        pose.last().normal().get(matrices, 16);
+        new Matrix4f().get(matrices, 32);
+        try {
+            for (float degrees : new float[]{-90f, -35f, 90f}) {
+                float yaw = (float) Math.toRadians(degrees);
+                for (int frame = -16; frame <= 16; frame++) {
+                    // Vary both endpoints and alias the output with the end pose, as in the controller.
+                    float sample = yaw + frame * 5e-8f;
+                    start.set(.35f, sample - 4e-7f, .7f).sub(rest);
+                    rotation.set(.45f, sample + 4e-7f, .8f).sub(rest);
+                    var reference = new Quaternionf().rotateZYX(.7f, sample - 4e-7f, .35f)
+                            .nlerp(new Quaternionf().rotateZYX(.8f, sample + 4e-7f, .45f), .5f);
+                    var expectedPose = new PoseStack();
+                    expectedPose.mulPose(reference);
+                    animation[0] = animation[1] = animation[2] = 0f;
+                    var expected = javaDraw(mesh, expectedPose, animation, 0);
+                    MathUtil.nlerpEulerAngles(.5f, start, rotation, rest, rotation);
+                    rotation.add(rest);
+                    animation[0] = rotation.x;
+                    animation[1] = rotation.y;
+                    animation[2] = rotation.z;
+                    compare(expected, javaDraw(mesh, pose, animation, 0));
+                    if (requireNative) {
+                        var nativeDraw = new Recorder();
+                        check(draw(mesh, nativeDraw, matrices, animation, 0), "blended native attachment draw");
+                        compare(expected, nativeDraw);
+                    }
+                }
+            }
+        } finally {
+            mesh.freeNativeCache();
+        }
+        System.out.printf("Rotation blend geometry (%s): 99 frames near and away from pitch singularities.%n",
+                requireNative ? "JNI and Java" : "Java");
     }
 
     private static void reducedGeometry(boolean requireNative) throws ReflectiveOperationException {

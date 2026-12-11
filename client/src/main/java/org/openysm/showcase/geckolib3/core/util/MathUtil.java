@@ -46,9 +46,22 @@ public class MathUtil {
     }
 
     public static Vector3f getEulerAnglesZYX(Quaternionf quaternionf, Vector3f eulerAngles) {
-        eulerAngles.x = Math.atan2((quaternionf.y * quaternionf.z) + (quaternionf.w * quaternionf.x), (0.5f - (quaternionf.x * quaternionf.x)) - (quaternionf.y * quaternionf.y));
-        eulerAngles.y = Math.safeAsin((-2.0f) * ((quaternionf.x * quaternionf.z) - (quaternionf.w * quaternionf.y)));
-        eulerAngles.z = Math.atan2((quaternionf.x * quaternionf.y) + (quaternionf.w * quaternionf.z), (0.5f - (quaternionf.y * quaternionf.y)) - (quaternionf.z * quaternionf.z));
+        double x = quaternionf.x, y = quaternionf.y, z = quaternionf.z, w = quaternionf.w;
+        double xx = x * x, yy = y * y, zz = z * z, ww = w * w;
+        // Homogeneous matrix terms avoid assuming the float quaternion has exactly unit length.
+        double m00 = ww + xx - yy - zz, m10 = 2.0 * (x * y + w * z);
+        double sinY = 2.0 * (w * y - x * z);
+        double cosY = Math.sqrt(m00 * m00 + m10 * m10);
+        eulerAngles.y = (float) Math.atan2(sinY, cosY);
+        if (cosY <= 1e-6 * (xx + yy + zz + ww)) {
+            // At +/-90 degrees only the coupled X/Z rotation is defined. Recover it from
+            // the well-conditioned matrix terms instead of independently decoding two near-zero pairs.
+            eulerAngles.x = (float) Math.atan2(2.0 * (w * x - y * z), ww - xx + yy - zz);
+            eulerAngles.z = 0.0f;
+        } else {
+            eulerAngles.x = (float) Math.atan2(2.0 * (y * z + w * x), ww - xx - yy + zz);
+            eulerAngles.z = (float) Math.atan2(m10, m00);
+        }
         return eulerAngles;
     }
 
