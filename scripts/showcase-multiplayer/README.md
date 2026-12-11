@@ -182,6 +182,14 @@ changing its threshold during recovery. Per-phase CSV and the policy report
 are separate from the unthrottled timing comparison. This does not exercise
 GUI saves; it changes the running config directly.
 
+For the player boundary, use `--lod-player-smoke --mod "$CLIENT" --server-mod "$SERVER"`
+with a new `--evidence-dir`. Two clients join a fresh isolated dedicated server.
+From the same third-person view the run captures a remote player, the observer's
+own body beyond the near guard, and both the current-player and detached model
+card previews in the real picker. The test compares mesh, texture and animation
+before and after turning on distance-only LOD. An absent animation evaluation is
+reported separately from a recorded reduced-pose reuse.
+
 ## Package-stage benchmark
 
 Compare the released JARs in isolated JDK 25 JVMs. The standalone fixture runs

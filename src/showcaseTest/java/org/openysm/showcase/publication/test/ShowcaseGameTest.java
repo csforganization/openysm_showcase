@@ -217,6 +217,16 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
     private static void apply(MinecraftServer server, String... input) {
         String action = input[0];
         switch (action) {
+            case "lod-player-stage" -> {
+                command(server, "forceload add -8 -16 8 27");
+                command(server, "fill -9 80 -16 9 80 27 minecraft:smooth_stone");
+                command(server, "fill -9 81 -16 9 88 27 minecraft:air");
+                command(server, "gamerule minecraft:spawn_mobs false");
+                command(server, "time set noon");
+                command(server, "tp ViewerA 0.0 81.0 0.0 0 4");
+                command(server, "tp Publisher 1.5 81.0 14.0 180 0");
+                command(server, "attribute ViewerA minecraft:camera_distance base set 12");
+            }
             case "crowd-camera" -> {
                 var level = server.overworld();
                 command(server, "forceload add -8 -4 8 27");

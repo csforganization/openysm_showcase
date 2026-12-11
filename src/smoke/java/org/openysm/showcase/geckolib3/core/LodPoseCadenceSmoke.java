@@ -1,8 +1,19 @@
 package org.openysm.showcase.geckolib3.core;
 
+import org.openysm.showcase.geckolib3.core.util.RateLimiter;
+
 /** Pose scheduling is independent of the rate at which gameplay advances the animation clock. */
 public final class LodPoseCadenceSmoke {
     public static void main(String[] args) {
+        var limiter = new RateLimiter();
+        for (int unavailable : new int[]{0, -1}) {
+            limiter.setRefreshRate(unavailable);
+            limiter.reset();
+            check(limiter.getInterval() == 1.0f / 60 && limiter.request(0) && limiter.request(0.05f),
+                    "unknown display refresh cannot freeze tick-gated poses");
+        }
+        limiter.setRefreshRate(144);
+        check(limiter.getInterval() == 1.0f / 144, "valid display refresh is preserved");
         var cadence = new LodPoseCadence();
         int full = 0, reduced = 0;
         for (int frame = 0; frame < 600; frame++) {

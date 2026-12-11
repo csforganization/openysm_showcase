@@ -133,7 +133,8 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
         files = [file for file in files if file.name in names or file.name.startswith(("CrowdBench", "CrowdCold", "CrowdPolicy"))]
     else:
         files = [file for file in files if not file.name.startswith(("CrowdBench", "CrowdCold", "CrowdPolicy"))
-                 and (mode == "maid" or not file.name.startswith("Maid"))]
+                 and (mode == "maid" or not file.name.startswith("Maid"))
+                 and (mode == "lod-player" or not file.name.startswith("LodPlayer"))]
     if mode == "old-peer":
         files.append(next((SOURCES / "java").rglob("Signals.java")))
     elif mode == "release-smoke":
@@ -178,6 +179,8 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
         mixins["client"] = ["CrowdBenchFrameMixin", "CrowdBenchMaidMixin", "CrowdBenchPoseMixin", "CrowdBenchBackendMixin",
                              "CrowdBenchWarmMixin", "CrowdColdTextureMixin", "CrowdColdNativeCacheMixin",
                              "CrowdColdDirectoryInstallMixin"]
+    if mode == "lod-player":
+        mixins["client"].extend(("LodPlayerFrameMixin", "LodPlayerRendererMixin", "LodPlayerAnimationMixin", "LodPlayerMeshMixin"))
     if mode == "handshake":
         metadata["entrypoints"]["client"][-1] = "org.openysm.showcase.publication.test.HandshakeFixtureClient"
     if mode == "maid":
@@ -185,7 +188,7 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
         mixins["client"].extend(("MaidShowcaseDrawMixin", "MaidNativeDrawMixin", "MaidPacketObservationMixin",
                                  "MaidKeyboardInvoker", "MaidPickingInvoker", "MaidPickerObservationMixin",
                                  "PackObservationMixin", "AudioObservationMixin"))
-    if mode in ("actions", "experience", "restart-policy"):
+    if mode in ("actions", "experience", "restart-policy", "lod-player"):
         mixins["client"].append("ModelMenuTooltipAccessor")
     if mode == "actions":
         mixins["client"].extend(("ActionSeekMixin", "AnimationObservationMixin", "AudioObservationMixin"))
@@ -374,6 +377,8 @@ def main():
     parser.add_argument("--settings-only", action="store_true", help="With --actions, run only the client settings interaction and restart smoke.")
     mode.add_argument("--experience", action="store_true",
                       help="Verify visual continuity during a staged reconnect and the OP inspection UI.")
+    mode.add_argument("--lod-player-smoke", action="store_true",
+                      help="Verify remote player LOD against full third-person self and picker previews in the same session.")
     mode.add_argument("--local-model", type=Path, help="Test an explicitly supplied folder, .ysm, .mxc, .zip or .7z model in isolated clients.")
     mode.add_argument("--staged-upload", action="store_true", help="Exercise disk staging with a generated package larger than 4 MiB.")
     mode.add_argument("--stress-rounds", type=int, nargs="?", const=6, choices=range(2, 13), metavar="2..12",
@@ -428,10 +433,12 @@ def main():
     if args.crowd_bench and (not (args.maid_mod or args.cfs_mods) or not args.server_mod or not args.evidence_dir
                              or any((args.maid_model, args.maid_item_smoke, args.maid_resurrection, args.maid_storage_probe,
                                      args.bind_smoke, args.lan_split, args.appearance_handshake, args.old_peer, args.coinstall,
-                                     args.release_smoke, args.actions, args.experience, args.local_model, args.staged_upload,
+                                     args.release_smoke, args.actions, args.experience, args.lod_player_smoke, args.local_model, args.staged_upload,
                                      args.stress_rounds, args.default_mode, args.restart_policy, args.migrate_policy,
                                      args.player_cache, args.wan))):
         parser.error("--crowd-bench requires split JARs, --evidence-dir and a maid source; do not combine scenarios")
+    if args.lod_player_smoke and (not args.server_mod or not args.evidence_dir or args.evidence_dir.exists()):
+        parser.error("--lod-player-smoke requires split JARs and a new --evidence-dir")
     if args.crowd_verify_motion and not args.crowd_bench:
         parser.error("--crowd-verify-motion requires --crowd-bench")
     if args.crowd_verify_policy and (args.crowd_bench != "both" or args.crowd_verify_motion):
@@ -528,6 +535,8 @@ def export_evidence(work, destination):
     for source in (work / "scenario.txt", work / "cfs-modpack/cfs-modpack.json", *sorted(work.glob("gametest*.xml")),
                    work / "signals/crowd-bench-frames", work / "crowd-report.json", work / "crowd-policy-report.json",
                    *sorted((work / "signals").glob("crowd-policy-*.csv")),
+                   *sorted((work / "signals").glob("lod-player-*.csv")), work / "lod-player-report.json",
+                   work / "signals/lod-player-probe-status",
                    work / "signals/server-io-stats", work / "signals/maid-resurrection", work / "signals/inspection-custom.png",
                    work / "signals/inspection-renderer-version.png", work / "signals/inspection-transfer-limits.png",
                    work / "signals-restarted/inspection-offline.png",
@@ -732,7 +741,7 @@ def run(args, work):
         maid_mods = copy_maid_mods(args.maid_mod, args.maid_config_api, work) if maid else []
         client_extras = server_extras = [api, *maid_mods]
     mode = ("crowd-bench" if args.crowd_bench else "release-smoke" if args.release_smoke else "lan-split" if args.lan_split else "maid" if maid
-            else "smoke" if args.bind_smoke else "actions" if args.actions else "experience" if args.experience
+            else "lod-player" if args.lod_player_smoke else "smoke" if args.bind_smoke else "actions" if args.actions else "experience" if args.experience
             else "handshake" if args.appearance_handshake else "model-motion" if args.model_motion
             else "restart-policy" if restart_policy or args.default_mode else "current")
     env = sanitized_env()
@@ -768,6 +777,16 @@ def run(args, work):
                 embedded_core.write_bytes(core)
                 client_fixture_core = (embedded_core,)
                 compile_sides = (*client_fixture_core, server_mod)
+                if args.lod_player_smoke:
+                    # javac cannot look inside the dependencies used for config and typed mixin probes.
+                    loader, = (path for path in client if path.name == f"fabric-loader-{fabric_versions[0]}.jar")
+                    for outer, prefix in ((embedded_core, "forge-config-api-port-"), (loader, "mixinextras-fabric-")):
+                        with zipfile.ZipFile(outer) as archive:
+                            nested, = (name for name in archive.namelist()
+                                       if name.startswith(f"META-INF/jars/{prefix}") and name.endswith(".jar"))
+                            target = work / Path(nested).name
+                            target.write_bytes(archive.read(nested))
+                        compile_sides += (target,)
         elif args.appearance_handshake:
             with zipfile.ZipFile(server_mod) as server_jar:
                 if json.loads(server_jar.read("fabric.mod.json"))["id"] == "openysm_showcase_server":
@@ -776,7 +795,7 @@ def run(args, work):
     requirements = () if args.appearance_handshake else ("openysm_showcase_core",) if compile_sides else None
     # CFS includes mods that require the normal dedicated lifecycle. Run the
     # same fixture assertions without replacing the server with GameTestServer.
-    regular_dedicated = (bool(cfs) and not args.release_smoke) or bool(args.crowd_bench)
+    regular_dedicated = (bool(cfs) and not args.release_smoke) or bool(args.crowd_bench) or args.lod_player_smoke
     fixture = build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods, compile_sides, requirements,
                             regular_dedicated=regular_dedicated, maid_storage_probe=args.maid_storage_probe)
     if args.release_smoke:
@@ -817,7 +836,8 @@ def run(args, work):
             config.write_text(f"[showcase]\nAllowUploads = false\nMaxPackedBytes = {packed}\n"
                               "MaxUnpackedBytes = 1572864\nUploadsGlobal = 3\nUploadWindow = 2\n"
                               "PullsPerClient = 1\nPullsGlobal = 5\n", encoding="utf-8")
-    roles = ("ViewerA",) if args.crowd_bench else (*ROLES, *STRESS_PUBLISHERS[1:]) if args.stress_rounds else ROLES
+    roles = (("ViewerA",) if args.crowd_bench else ("Publisher", "ViewerA") if args.lod_player_smoke
+             else (*ROLES, *STRESS_PUBLISHERS[1:]) if args.stress_rounds else ROLES)
     client_dirs = {role: work / role for role in roles}
     max_fps = 260 if args.crowd_bench else 20 if args.stress_rounds else 30
     for role, directory in client_dirs.items():
@@ -833,7 +853,7 @@ def run(args, work):
         (directory / "options.txt").write_text(f"renderDistance:{view_distance}\nsimulationDistance:5\n"
                                                f"pauseOnLostFocus:false\nenableVsync:false\nmaxFps:{max_fps}\n"
                                                "soundCategory_master:0.0\n"
-                                               + ("guiScale:1\n" if maid or args.experience or restart_policy or args.default_mode or args.actions and role == "ViewerA" else ""))
+                                               + ("guiScale:1\n" if maid or args.experience or args.lod_player_smoke or restart_policy or args.default_mode or args.actions and role == "ViewerA" else ""))
         if args.bind_smoke and role == "ViewerB":
             with (directory / "options.txt").open("a", encoding="utf-8") as settings:
                 settings.write("version:4903\nonboardAccessibility:false\n")  # Minecraft 26.2 saved profile.
@@ -868,6 +888,9 @@ def run(args, work):
         if args.crowd_bench:
             from crowd_bench import stage_crowd
             crowd_subjects = stage_crowd(serv_dir, client_dirs["ViewerA"], args.crowd_bench, args.crowd_verify_motion)
+        elif args.lod_player_smoke:
+            from lod_player import stage_player_lod
+            stage_player_lod(serv_dir, client_dirs["ViewerA"])
         elif args.maid_resurrection:
             make_model(serv_dir, name="cfs-resurrection", size=32,
                        storage="openysm_showcase_server", source_dir="public-models")
@@ -989,7 +1012,8 @@ def run(args, work):
                 f"-Dshowcase.test.wideMaidTracking={str(bool(args.maid_model)).lower()}",
                  f"-Dshowcase.test.modelMotion={str(args.model_motion).lower()}",
                  f"-Dshowcase.test.crowdMotion={str(args.crowd_verify_motion).lower()}",
-                f"-Dshowcase.test.crowdPolicy={str(args.crowd_verify_policy).lower()}"]
+                f"-Dshowcase.test.crowdPolicy={str(args.crowd_verify_policy).lower()}",
+                f"-Dshowcase.test.lodPlayer={str(args.lod_player_smoke).lower()}"]
 
     with ExitStack() as stack:
         def stop_regular_server(process):
@@ -1165,6 +1189,9 @@ def run(args, work):
         elif args.crowd_bench:
             from crowd_bench import run_crowd
             run_crowd(args, work, signals, watch, marker, wait_for, crowd_subjects)
+        elif args.lod_player_smoke:
+            from lod_player import run_player_lod
+            run_player_lod(args, work, signals, watch, marker, wait_for)
         elif args.actions:
             run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, action_id, available_port)
         elif args.experience:

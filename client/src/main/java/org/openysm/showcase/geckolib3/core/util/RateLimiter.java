@@ -2,6 +2,8 @@ package org.openysm.showcase.geckolib3.core.util;
 
 public class RateLimiter {
 
+    private static final int UNKNOWN_REFRESH_HZ = 60;
+
     private float interval = 0.008333334f;
 
     private float aggregate = 1.0f;
@@ -13,7 +15,8 @@ public class RateLimiter {
      * @param limitPerSec 每秒更新的帧数 (例如: 24, 30, 60)
      */
     public void setRefreshRate(int limitPerSec) {
-        this.interval = 1.0f / limitPerSec;
+        // Displays may report 0 Hz (e.g. virtual screens). Infinity would stop tick-gated animations.
+        this.interval = 1.0f / (limitPerSec > 0 ? limitPerSec : UNKNOWN_REFRESH_HZ);
     }
 
     public boolean request(float time) {
