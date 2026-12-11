@@ -19,6 +19,8 @@ public class GeneralConfig {
 
     public static ModConfigSpec.BooleanValue ENABLE_FIRST_PERSON_APPEARANCE;
 
+    public static ModConfigSpec.BooleanValue HIDE_VANILLA_ELYTRA;
+
     public static ModConfigSpec.BooleanValue DISABLE_PROJECTILE_MODEL;
 
     public static ModConfigSpec.BooleanValue DISABLE_VEHICLE_MODEL;
@@ -144,6 +146,8 @@ public class GeneralConfig {
         DISABLE_SELF_HANDS = builder.define("DisableSelfHands", false);
         builder.comment("Show authored held items and attack effects in your own first-person view.");
         ENABLE_FIRST_PERSON_APPEARANCE = builder.define("EnableFirstPersonAppearance", false);
+        builder.comment("Hide equipped vanilla elytra on player appearances on this client, without affecting flight.");
+        HIDE_VANILLA_ELYTRA = builder.define("HideVanillaElytra", false);
         builder.comment("Prevents rendering of projectile model");
         DISABLE_PROJECTILE_MODEL = builder.define("DisableProjectileModel", false);
         builder.comment("Prevents rendering of vehicle model");

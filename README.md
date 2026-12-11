@@ -73,6 +73,10 @@ OP 从 **Y → 服务器管理** 查看这个世界已保存公开模型的玩�
 
 Minecraft 默认的第一人称手部、换物过渡和原版物品姿势仍负责相机内物品。作者提供对应持物动画和绑定时，模组只从主模型已求值的骨骼层级选出武器网格、使用作者贴图，并通过原版手持绘制位置显示；主模型全身不会进入第一人称视图。攻击动画控制到的独立非身体网格仍用作者材质在世界绘制。`fp.arm` 和专用 `Background` 继续按作者配置绘制。26.2 新长矛使用 `:lance`；三叉戟使用 `:trident` 或旧版 `:spear`。旧包只有 `:spear` 而不支持新长矛时，不把三叉戟动作误套到新长矛，而保留原版长矛。没有作者网格绑定的物品继续用原版贴图和姿势；地图保持原版双手地图界面。 [dev.32 第一人称与箭矢验收](<docs/verification/first-person-appearance-compatibility.md>)
 
+## 隐藏原版鞘翅
+
+**Y → 设置 → 渲染 → 隐藏原版鞘翅**默认关闭。点击「应用」或「保存」后，仅在本客户端隐藏玩家装备的原版鞘翅，原版外观和自定义外观均适用。不影响装备、飞行、其他玩家看到的画面，或模型自带的翅膀。
+
 ## 渲染平台
 
 C++ 库用 x64 SSE2 或 ARM64 NEON 计算模型骨骼和顶点，Blaze3D 负责绘制。完整 JAR 内置 Windows x64、Linux x64 和 ARM64（glibc ≥ 2.28）、macOS Intel 和 Apple Silicon（macOS 11 及更新），以及 Android 8.0 及以上的 ARM64 和 x86_64 渲染库。Android 启动器需提供能运行 Minecraft 26.2 的 64 位 Java 25。日志中 `OpenYSM renderer: openysm.cpp SIMD (android-arm64)` 表示 ARM64 库已加载，`OpenYSM SIMD first geometry submission` 表示游戏已提交原生计算的顶点。

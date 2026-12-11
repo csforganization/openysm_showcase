@@ -29,6 +29,7 @@ import static org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL;
 /** Drives the actual disclaimer, settings and paper-doll screens on the client thread. */
 final class HudFixture {
     private static final String FIRST_PERSON = "enable_first_person_appearance";
+    private static final String HIDE_ELYTRA = "hide_vanilla_elytra";
     private static final String MODEL_MEMORY = "showcase_model_memory";
     private static final String CACHE_EXPIRY = "showcase_cache_expiry";
     private static final String LOD = "lod_optimization";
@@ -108,8 +109,11 @@ final class HudFixture {
             case "apply" -> {
                 screen.draft("general", "disable_self_hands", true);
                 check(Boolean.FALSE.equals(screen.option("rendering", FIRST_PERSON).get()), "First-person appearance must default to off");
-                screen.toggleFirstPerson();
+                screen.toggleRendering(FIRST_PERSON);
                 check(Boolean.TRUE.equals(screen.option("rendering", FIRST_PERSON).get()), "First-person checkbox did not toggle");
+                check(Boolean.FALSE.equals(screen.option("rendering", HIDE_ELYTRA).get()), "Elytra hiding must default to off");
+                screen.toggleRendering(HIDE_ELYTRA);
+                check(Boolean.TRUE.equals(screen.option("rendering", HIDE_ELYTRA).get()), "Elytra checkbox did not toggle");
                 screen.draft("rendering", "disable_player_render_third_person", true);
                 screen.draft("misc", "loading_state_position", LoadingStateConfig.Position.BOTTOM_RIGHT);
                 screen.showPerformance();
@@ -136,8 +140,10 @@ final class HudFixture {
                 clickCenter(screen, widget(screen, "gui.openysm_showcase.config.undo"));
                 check(volume.get().equals(saved) && !volume.isDirty(), "Undo did not reset the settings draft");
                 screen.draft("general", "sound_volume", 19.0);
-                screen.toggleFirstPerson();
+                screen.toggleRendering(FIRST_PERSON);
                 check(Boolean.FALSE.equals(screen.option("rendering", FIRST_PERSON).get()), "First-person checkbox did not toggle off");
+                screen.toggleRendering(HIDE_ELYTRA);
+                check(Boolean.FALSE.equals(screen.option("rendering", HIDE_ELYTRA).get()), "Elytra checkbox did not toggle off");
                 screen.showPerformance();
                 screen.typePerformance(MODEL_MEMORY, "32");
                 screen.checkPerformance(32, 7);
@@ -164,6 +170,7 @@ final class HudFixture {
         client.gui.setScreen(screen);
         check(screen.option("general", "disable_self_hands").get().equals(true), "Apply lost the hands setting");
         check(Boolean.TRUE.equals(screen.option("rendering", FIRST_PERSON).get()), "Saved first-person appearance did not survive reopening or restart");
+        check(Boolean.TRUE.equals(screen.option("rendering", HIDE_ELYTRA).get()), "Saved Elytra visibility did not survive cancelling, reopening or restart");
         check(screen.option("rendering", "disable_player_render_third_person").get().equals(true), "Apply lost HUD third-person visibility");
         check(screen.option("misc", "loading_state_position").get() == LoadingStateConfig.Position.BOTTOM_RIGHT,
                 "Apply lost the enum setting");
@@ -187,9 +194,10 @@ final class HudFixture {
             selectGroup(groups.getFirst());
         }
 
-        void toggleFirstPerson() {
+        void toggleRendering(String key) {
             selectGroup(groups.stream().filter(g -> g.getTranslationKey().equals("rendering")).findFirst().orElseThrow());
-            var row = activeRows.stream().filter(r -> r.getOption() == option("rendering", FIRST_PERSON)).findFirst().orElseThrow();
+            var row = optionRow("rendering", key);
+            check(activeRows.contains(row), "Hidden/inactive rendering row: " + key);
             click(this, row.getX() + row.getWidth() - 12, row.getY() + row.getHeight() / 2.0 - rowScrollDisplay);
         }
 

@@ -66,6 +66,8 @@
   "gui.openysm_showcase.config.disable_self_hands": "阻止渲染玩家自身手臂",
   "gui.openysm_showcase.config.enable_first_person_appearance": "第一人称持物与特效",
   "gui.openysm_showcase.config.enable_first_person_appearance.desc": "默认关闭。开启后，本人的第一人称会显示模型支持的持物材质与攻击特效，不影响手臂、第三人称或射出的投掷物。",
+  "gui.openysm_showcase.config.hide_vanilla_elytra": "隐藏原版鞘翅",
+  "gui.openysm_showcase.config.hide_vanilla_elytra.desc": "仅在本客户端隐藏玩家装备的原版鞘翅。不影响飞行或模型自带的翅膀。",
   "gui.openysm_showcase.config.handshake_timeout": "握手超时",
   "gui.openysm_showcase.config.search_suggestion_count": "搜索建议数量",
   "gui.openysm_showcase.config.force_client_mode": "强制纯客户端模式",

@@ -1,10 +1,8 @@
 package org.openysm.showcase.client.renderer.layer;
 
 import org.openysm.showcase.client.entity.CustomPlayerEntity;
-import net.minecraft.client.renderer.entity.HumanoidMobRenderer;
-import net.minecraft.client.renderer.entity.state.HumanoidRenderState;
-import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
+import org.openysm.showcase.config.GeneralConfig;
 import org.openysm.showcase.internal.compat.cosmeticarmorreworked.CosmeticArmorHelper;
 import org.openysm.showcase.geckolib3.geo.GeoLayerRenderer;
 import org.openysm.showcase.geckolib3.geo.animated.AnimatedGeoModel;
@@ -14,7 +12,6 @@ import net.minecraft.client.model.object.equipment.ElytraModel;
 import net.minecraft.client.model.geom.ModelLayers;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.renderer.SubmitNodeCollector;
-import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.client.renderer.entity.layers.EquipmentLayerRenderer;
@@ -26,6 +23,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.PlayerModelPart;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import com.mojang.math.Axis;
 
 public class CustomPlayerElytraLayer extends GeoLayerRenderer<CustomPlayerEntity> {
@@ -45,6 +43,7 @@ public class CustomPlayerElytraLayer extends GeoLayerRenderer<CustomPlayerEntity
         Identifier cloakTextureLocation;
         LivingEntity entity = entityLivingBaseIn.getEntity();
         ItemStack stack = CosmeticArmorHelper.getElytraItem(entity);
+        if (GeneralConfig.HIDE_VANILLA_ELYTRA.get() && stack.is(Items.ELYTRA)) return;
         AnimatedGeoModel animatedGeoModel = entityLivingBaseIn.getCurrentModel();
         if (!stack.isEmpty() && animatedGeoModel != null && !animatedGeoModel.elytraBones().isEmpty() && (entity instanceof AbstractClientPlayer abstractClientPlayer)) {
             net.minecraft.world.entity.player.PlayerSkin skin = abstractClientPlayer.getSkin();
@@ -62,7 +61,7 @@ public class CustomPlayerElytraLayer extends GeoLayerRenderer<CustomPlayerEntity
             Equippable equipment = stack.get(DataComponents.EQUIPPABLE);
             if (equipment != null && equipment.assetId().isPresent()) {
                 equipmentRenderer.renderLayers(EquipmentClientInfo.LayerType.WINGS, equipment.assetId().get(),
-                        elytraModel, state, stack, poseStack, bufferSource, packedLightIn, cloakTextureLocation, -1, 0);
+                        elytraModel, state, stack, poseStack, bufferSource, packedLightIn, cloakTextureLocation, state.outlineColor, 0);
             } else {
                 bufferSource.submitModel(elytraModel, state, poseStack, RenderTypes.armorCutoutNoCull(cloakTextureLocation),
                         packedLightIn, OverlayTexture.NO_OVERLAY, -1, null);
