@@ -589,8 +589,11 @@ public final class ServerModelManager {
             }
 
             outBuf.writeVarInt(0);  // \0
-            state.advertisedHashes = Set.copyOf(advertisedHashes);
-            if (deferredDirectory) state.directory = new ServerDirectoryCatalog(catalog, advertisedHashes);
+            if (deferredDirectory) {
+                state.directory = new ServerDirectoryCatalog(catalog, advertisedHashes);
+            } else {
+                state.advertisedHashes = Set.copyOf(advertisedHashes);
+            }
 
             YsmCrypt.EncryptedPacket result = YsmCrypt.encrypt(outBuf.toArray(), state.clientNextKey, false);
             sendModelData(uuid, state, ByteBuffer.wrap(result.data()), new PendingTransfer());
