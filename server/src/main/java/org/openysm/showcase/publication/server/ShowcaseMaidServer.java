@@ -64,7 +64,7 @@ final class ShowcaseMaidServer {
     // Only public saved looks can acquire playback. One binding per saved maid, including across reloads.
     private final Map<UUID, MaidPlayback> playback = new HashMap<>();
     private final Map<UUID, PendingRevival> pendingRevivals = new java.util.LinkedHashMap<>();
-    private long nextDeathSweep;
+    private final MaidDeathSweep deathSweep = new MaidDeathSweep();
 
     private record PendingRevival(TamableAnimal maid, MaidDeath death, long retryAt, int attemptsLeft) {}
 
@@ -558,16 +558,12 @@ final class ShowcaseMaidServer {
         }
     }
 
-    void scheduleDeathSweep() { nextDeathSweep = 0; }
+    void scheduleDeathSweep() { deathSweep.reset(); }
 
     void sweepDeaths(MinecraftServer server, long monotonicNow, int days) {
-        if (nextDeathSweep != 0 && monotonicNow - nextDeathSweep < 0) return;
-        nextDeathSweep = monotonicNow + TimeUnit.MINUTES.toNanos(1);
         long now = System.currentTimeMillis();
-        for (UUID id : files.saved.expiredMaids(now, days)) {
-            MaidDeath death = files.saved.maidDeath(id);
-            if (death != null) expire(server, death, now, days);
-        }
+        deathSweep.tick(monotonicNow, days, () -> files.saved.expiredMaids(now, days),
+                death -> expire(server, death, now, days));
     }
 
     @Nullable MaidDeath recordDeath(TamableAnimal maid) {

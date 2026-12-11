@@ -174,10 +174,10 @@ final class ShowcaseSavedLooks {
         return saved == null ? null : saved.maidDeath;
     }
 
-    List<UUID> expiredMaids(long now, int days) {
-        if (days == 0) return List.of();
-        return maids.entrySet().stream().filter(item -> item.getValue().maidDeath != null
-                && item.getValue().maidDeath.expired(now, days)).map(Map.Entry::getKey).toList();
+    List<MaidDeath> expiredMaids(long now, int days) {
+        if (days <= 0) return List.of();
+        return maids.values().stream().map(saved -> saved.maidDeath)
+                .filter(death -> death != null && death.expired(now, days)).toList();
     }
 
     boolean reviveMaid(MaidDeath death, UUID target) {

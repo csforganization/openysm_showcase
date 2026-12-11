@@ -41,8 +41,31 @@ public final class ShowcaseTransferPressureSmoke {
     public static void main(String[] args) throws Exception {
         try (var logging = Configurator.initialize(new DefaultConfiguration())) {
             checkCrowdedMemoryPolicy();
+            checkDeathSweep();
             runPressure();
         }
+    }
+
+    private static void checkDeathSweep() {
+        var sweep = new MaidDeathSweep();
+        var batch = new ArrayList<ShowcaseSavedLooks.MaidDeath>();
+        var attempted = new ArrayList<ShowcaseSavedLooks.MaidDeath>();
+        UUID owner = new UUID(6, 1);
+        for (int i = 0; i < 9; i++) batch.add(new ShowcaseSavedLooks.MaidDeath(new UUID(7, i), owner, new UUID(8, i), 1));
+        sweep.tick(0, 1, () -> batch, attempted::add);
+        check(attempted.size() == 4, "Expiry scans attempt only four records per tick");
+        for (int tick = 1; tick < 4; tick++) sweep.tick(tick, 1, () -> {
+            throw new AssertionError("An active or recently drained sweep must not rescan");
+        }, attempted::add);
+        check(attempted.equals(batch), "Every proof in the batch is visited, even when earlier records remain indexed");
+
+        attempted.clear();
+        sweep.tick(TimeUnit.MINUTES.toNanos(1), 1, () -> batch, attempted::add);
+        check(attempted.size() == 4, "A later scan retries records that remain indexed");
+        sweep.reset();
+        sweep.tick(TimeUnit.MINUTES.toNanos(1) + 1, 2, List::of, attempted::add);
+        check(attempted.size() == 4, "Policy changes discard the old queue before collecting under the new policy");
+        System.out.println("Showcase maid expiry sweep passed: tick cap, progress, later retry and policy reset.");
     }
 
     private static void checkCrowdedMemoryPolicy() {
@@ -810,7 +833,7 @@ public final class ShowcaseTransferPressureSmoke {
             check(death != null && files.saved.recordMaidDeath(dead, owner, deathTime + 500) == death,
                     "repeated death observations cannot reset the clock or proof");
             check(files.saved.expiredMaids(due - 1, 1).isEmpty()
-                            && files.saved.expiredMaids(due, 1).equals(List.of(dead))
+                            && files.saved.expiredMaids(due, 1).equals(List.of(death))
                             && files.saved.expiredMaids(due, 0).isEmpty(),
                     "only the dead maid expires at exactly 24 hours; zero is permanent");
             transfers.close();
