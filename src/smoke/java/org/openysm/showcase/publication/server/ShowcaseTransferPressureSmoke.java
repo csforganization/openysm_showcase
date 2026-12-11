@@ -818,6 +818,26 @@ public final class ShowcaseTransferPressureSmoke {
             reopen();
             var loaded = files.saved.maidDeath(dead);
             check(death.equals(loaded) && files.saved.maidDeath(alive) == null, "death proof and clock survived restart");
+            var pending = files.saved.maidSnapshot(dead);
+            check(pending.awaitingMaidRevival() && !files.saved.maidSnapshot(alive).awaitingMaidRevival(),
+                    "only the death-marked appearance is pending");
+            check(!files.saved.putMaid(dead, entry.withMaidMode(Mode.LOCAL))
+                            && !files.saved.putMaidTexture(dead, pending, "other"),
+                    "mode and texture edits cannot consume the death marker");
+            Path record = files.saved.directory.resolve("maid-" + dead + ".json");
+            Path heldRecord = record.resolveSibling("held-maid-record.tmp");
+            Files.move(record, heldRecord);
+            Files.createDirectory(record);
+            Path occupied = Files.createFile(record.resolve("occupied"));
+            try {
+                check(!files.saved.reviveMaid(loaded, dead) && files.saved.maidSnapshot(dead) == pending
+                                && pending.awaitingMaidRevival(),
+                        "failed same-ID commit leaves the appearance pending");
+            } finally {
+                Files.delete(occupied);
+                Files.delete(record);
+                Files.move(heldRecord, record);
+            }
             check(!files.saved.reviveMaid(loaded, alive) && files.saved.reviveMaid(loaded, revived)
                             && !files.saved.reviveMaid(loaded, dead), "revival cannot overwrite or replay");
             check(entry.equals(files.saved.maidSnapshot(revived).entry()) && files.saved.maidDeath(revived) == null,
@@ -827,6 +847,12 @@ public final class ShowcaseTransferPressureSmoke {
             reopen();
             check(files.saved.maidSnapshot(dead) == null && entry.equals(files.saved.maidSnapshot(revived).entry())
                             && files.saved.maidDeath(revived) == null, "rebound record remains live and single after restart");
+            var secondDeath = files.saved.recordMaidDeath(revived, owner, due);
+            var awaiting = files.saved.maidSnapshot(revived);
+            check(secondDeath != null && files.saved.reviveMaid(secondDeath, revived)
+                            && !files.saved.maidSnapshot(revived).awaitingMaidRevival()
+                            && files.saved.maidSnapshot(revived).revision() > awaiting.revision(),
+                    "successful same-ID revival creates a fresh live revision");
             check(files.saved.recordMaidDeath(revived, owner, due) != null && files.saved.removeMaid(revived),
                     "subsequent death can be retired independently");
             transfers.retireSaved(entry);

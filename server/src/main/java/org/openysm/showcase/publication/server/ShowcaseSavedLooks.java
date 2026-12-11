@@ -40,7 +40,7 @@ final class ShowcaseSavedLooks {
         private final Entry entry;
         private long lastOnlineMillis;
         private boolean activityDirty;
-        private MaidDeath maidDeath;
+        private final MaidDeath maidDeath;
 
         private Snapshot(long revision, Entry entry, long lastOnlineMillis, MaidDeath maidDeath) {
             this.revision = revision;
@@ -51,6 +51,7 @@ final class ShowcaseSavedLooks {
 
         long revision() { return revision; }
         Entry entry() { return entry; }
+        boolean awaitingMaidRevival() { return maidDeath != null; }
         long lastOnlineMillis() { return lastOnlineMillis; }
 
         boolean expired(long now, int days) {
@@ -164,7 +165,7 @@ final class ShowcaseSavedLooks {
         if (saved.maidDeath != null) return saved.maidDeath;
         MaidDeath death = new MaidDeath(subject, owner, UUID.randomUUID(), now);
         if (!writeRecord(subject, saved.entry(), true, 0, death)) return null;
-        saved.maidDeath = death;
+        maids.put(subject, new Snapshot(nextRevision(), saved.entry(), 0, death));
         return death;
     }
 
@@ -185,7 +186,7 @@ final class ShowcaseSavedLooks {
         if (saved == null || saved.maidDeath != death) return false;
         if (subject.equals(target)) {
             if (!writeRecord(subject, saved.entry(), true, 0)) return false;
-            saved.maidDeath = null;
+            maids.put(subject, new Snapshot(nextRevision(), saved.entry(), 0, null));
             return true;
         }
         if (maids.containsKey(target)) return false;
@@ -272,7 +273,7 @@ final class ShowcaseSavedLooks {
 
     private boolean putTexture(UUID subject, Snapshot expected, String texture, boolean maid) {
         var index = maid ? maids : entries;
-        if (expected == null || index.get(subject) != expected) return false;
+        if (expected == null || expected.awaitingMaidRevival() || index.get(subject) != expected) return false;
         Entry old = expected.entry();
         if (old.model().isEmpty() || maid && old.effectiveMaidMode() != LookProtocol.Mode.PUBLIC) return false;
         if (old.texture().equals(texture)) return true;
@@ -286,6 +287,7 @@ final class ShowcaseSavedLooks {
     private boolean put(UUID target, Entry entry, boolean maid) {
         var index = maid ? maids : entries;
         var previous = index.get(target);
+        if (previous != null && previous.awaitingMaidRevival()) return false;
         if (previous != null && entry.equals(previous.entry())) return true;
         if (!entry.valid(maid) || entries.size() + maids.size() >= MAX_RECORDS && previous == null) return false;
         if (previous == null && !complete && !Files.notExists(recordPath(target, maid), NOFOLLOW_LINKS)) return false;

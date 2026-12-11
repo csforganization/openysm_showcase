@@ -91,6 +91,10 @@ final class ShowcaseMaidServer {
             return;
         }
         Snapshot previous = files.saved.maidSnapshot(maid.getUUID());
+        if (previous != null && previous.awaitingMaidRevival()) {
+            result(peer, intent, false, "unavailable");
+            return;
+        }
         switch (request.action()) {
             case DIRECTORY -> directory(peer, maid, request, previous);
             case PLAYER_LOOK -> usePlayerLook(peer, editor, maid, request, previous);
@@ -150,7 +154,7 @@ final class ShowcaseMaidServer {
             return;
         }
         Snapshot previous = files.saved.maidSnapshot(id);
-        if (previous == null || !publicBody(previous.entry())) {
+        if (!publicBody(previous)) {
             result(peer, intent, false, "unavailable");
             return;
         }
@@ -185,7 +189,7 @@ final class ShowcaseMaidServer {
         long intent = -request.requestId();
         if (editor.lastRequestId != request.requestId() || editor.pending != null
                 || loadedMaid(peer, id) != maid || files.saved.maidSnapshot(id) != previous
-                || playback.get(id) != state || !state.matches(maid) || !publicBody(previous.entry())) {
+                || playback.get(id) != state || !state.matches(maid) || !publicBody(previous)) {
             status = "stale";
         } else if (!mayEdit(peer, maid)) {
             status = "denied";
@@ -404,7 +408,7 @@ final class ShowcaseMaidServer {
         if (maid == null || !PlayerLookup.tracking(maid).contains(player)) return "not_tracking";
         if (!visibleTo(maid, player)) return "not_visible";
         Snapshot snapshot = files.saved.maidSnapshot(request.target());
-        if (snapshot == null || snapshot.entry().effectiveMaidMode() != Mode.PUBLIC || snapshot.entry().body() == null) {
+        if (!publicBody(snapshot) || snapshot.entry().body() == null) {
             return "unavailable";
         }
         return binding(maid, snapshot).revision == request.revision() ? null : "stale";
@@ -448,7 +452,7 @@ final class ShowcaseMaidServer {
             Entry entry = snapshot.entry();
             if (entry.effectiveMaidMode() != Mode.PUBLIC || entry.model().isEmpty() || entry.body() != null) continue;
             MaidPlayback current = playback.get(saved.getKey());
-            if (current != null && (!publicBody(entry) || !Objects.equals(current.scope, scope(saved.getKey(), entry)))) {
+            if (current != null && (!publicBody(snapshot) || !Objects.equals(current.scope, scope(saved.getKey(), entry)))) {
                 motion.clearAction(current.scope);
                 current.unbind();
             }
@@ -505,7 +509,7 @@ final class ShowcaseMaidServer {
         TamableAnimal maid = loadedMaid(peer, maidId);
         if (maid == null || !mayEdit(peer, maid)) return null;
         Snapshot snapshot = files.saved.maidSnapshot(maidId);
-        if (snapshot == null || !publicBody(snapshot.entry())) return null;
+        if (!publicBody(snapshot)) return null;
         MaidPlayback state = binding(maid, snapshot);
         return state.revision == revision ? state : null;
     }
@@ -638,7 +642,9 @@ final class ShowcaseMaidServer {
         return ShowcaseServer.directoryTexture(resolved, texture, allowDefault);
     }
 
-    private boolean publicBody(Entry entry) {
+    private boolean publicBody(Snapshot snapshot) {
+        if (snapshot == null || snapshot.awaitingMaidRevival()) return false;
+        Entry entry = snapshot.entry();
         return entry.effectiveMaidMode() == Mode.PUBLIC && !entry.model().isEmpty()
                 && (entry.body() == null ? directoryTexture(entry.model(), entry.texture(), false) != null
                 : files.usableSavedPath(files.saved.packagePath(entry.blob())));
@@ -679,8 +685,12 @@ final class ShowcaseMaidServer {
             return new MaidAppearance(id, maid.getId(), 0, "", "", "", 0, 0,
                     ServerConfig.getShowcaseDefaultMaidMode(), Playback.EMPTY);
         }
+        if (snapshot.awaitingMaidRevival()) {
+            return new MaidAppearance(id, maid.getId(), snapshot.revision(), "", "", "", 0, 0,
+                    Mode.VANILLA, Playback.EMPTY);
+        }
         Entry entry = snapshot.entry();
-        if (!publicBody(entry)) {
+        if (!publicBody(snapshot)) {
             MaidPlayback state = playback.get(id);
             if (state != null && state.matches(maid)) {
                 motion.clearAction(state.scope);
