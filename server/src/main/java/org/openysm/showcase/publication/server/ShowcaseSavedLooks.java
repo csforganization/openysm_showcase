@@ -184,6 +184,10 @@ final class ShowcaseSavedLooks {
         UUID subject = death.subject();
         Snapshot saved = maids.get(subject);
         if (saved == null || saved.maidDeath != death) return false;
+        Path source = recordPath(subject, true);
+        // A missing or externally changed record is not the proof held by the in-memory index.
+        Stored persisted = read(source, true);
+        if (persisted == null || !saved.entry().equals(persisted.entry()) || !death.equals(persisted.maidDeath())) return false;
         if (subject.equals(target)) {
             if (!writeRecord(subject, saved.entry(), true, 0)) return false;
             maids.put(subject, new Snapshot(nextRevision(), saved.entry(), 0, null));
@@ -195,7 +199,7 @@ final class ShowcaseSavedLooks {
         try {
             // The death marker names its original subject. Renaming atomically consumes it: a reload
             // under the new UUID treats the appearance record as live without writing a second record.
-            Files.move(recordPath(subject, true), destination, StandardCopyOption.ATOMIC_MOVE);
+            Files.move(source, destination, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException failure) {
             OpenYsmShowcase.LOGGER.warn("[Showcase] Could not rebind a revived maid appearance", failure);
             return false;
@@ -244,14 +248,12 @@ final class ShowcaseSavedLooks {
                 }
             }
             MaidDeath maidDeath = null;
-            if (maid && record.get("maidDeath") instanceof JsonObject marker) {
-                try {
-                    MaidDeath parsed = GSON.fromJson(marker, MaidDeath.class);
-                    if (parsed != null && parsed.subject() != null && parsed.token() != null && parsed.millis() > 0
-                            && !entry.model().isEmpty() && entry.effectiveMaidMode() == LookProtocol.Mode.PUBLIC) maidDeath = parsed;
-                } catch (JsonParseException ignored) {
-                    // Invalid optional metadata is not evidence that a maid died.
-                }
+            if (maid && record.has("maidDeath")) {
+                // Present but malformed is not a live record. Leave it untouched for operator recovery.
+                if (!(record.get("maidDeath") instanceof JsonObject marker)) return null;
+                maidDeath = GSON.fromJson(marker, MaidDeath.class);
+                if (maidDeath == null || maidDeath.subject() == null || maidDeath.token() == null || maidDeath.millis() <= 0
+                        || entry.model().isEmpty() || entry.effectiveMaidMode() != LookProtocol.Mode.PUBLIC) return null;
             }
             return new Stored(entry, lastOnline, maidDeath);
         } catch (IOException | JsonParseException failure) {

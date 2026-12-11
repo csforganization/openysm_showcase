@@ -830,12 +830,23 @@ public final class ShowcaseTransferPressureSmoke {
             Files.createDirectory(record);
             Path occupied = Files.createFile(record.resolve("occupied"));
             try {
-                check(!files.saved.reviveMaid(loaded, dead) && files.saved.maidSnapshot(dead) == pending
-                                && pending.awaitingMaidRevival(),
-                        "failed same-ID commit leaves the appearance pending");
+                check(!files.saved.reviveMaid(loaded, dead) && !files.saved.reviveMaid(loaded, revived)
+                                && files.saved.maidSnapshot(dead) == pending && files.saved.maidSnapshot(revived) == null
+                                && Files.isDirectory(record),
+                        "a non-record cannot be overwritten or moved during revival");
             } finally {
                 Files.delete(occupied);
                 Files.delete(record);
+                Files.move(heldRecord, record);
+            }
+            Files.move(record, heldRecord);
+            try {
+                Files.writeString(record, "{\"model\":\"replacement\",\"texture\":\"skin0\"}");
+                check(!files.saved.reviveMaid(loaded, revived) && files.saved.maidSnapshot(dead) == pending
+                                && files.saved.maidSnapshot(revived) == null,
+                        "a different valid record cannot be rebound using a stale in-memory proof");
+            } finally {
+                Files.deleteIfExists(record);
                 Files.move(heldRecord, record);
             }
             check(!files.saved.reviveMaid(loaded, alive) && files.saved.reviveMaid(loaded, revived)
@@ -867,8 +878,15 @@ public final class ShowcaseTransferPressureSmoke {
             var scanned = new ShowcaseSavedLooks(files.saved.directory.getParent());
             check(!scanned.complete() && scanned.maidSnapshot(dead) == null,
                     "a death marker cannot make a malformed appearance index entry valid or crash reload");
+            String unreadable = "{\"model\":\"fixture\",\"texture\":\"skin0\",\"maidDeath\":{\"millis\":1}}";
+            Files.writeString(invalid, unreadable);
+            scanned = new ShowcaseSavedLooks(files.saved.directory.getParent());
+            check(!scanned.complete() && scanned.maidSnapshot(dead) == null
+                            && !scanned.putMaid(dead, new ShowcaseSavedLooks.Entry("fixture", "skin0", null, null))
+                            && unreadable.equals(Files.readString(invalid)),
+                    "Malformed death metadata cannot activate an otherwise valid appearance or be silently overwritten");
             Files.delete(invalid);
-            System.out.println("Showcase dead maid retention passed: boundary, permanent, restart, one-shot revival, shared body and malformed record.");
+            System.out.println("Showcase dead maid retention passed: restart, one-shot revival, changed source and malformed death metadata.");
         }
 
         void maidTextures() throws Exception {
