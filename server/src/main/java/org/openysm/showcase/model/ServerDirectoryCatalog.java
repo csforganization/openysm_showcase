@@ -18,7 +18,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
+import java.util.function.LongSupplier;
 
 import static org.openysm.showcase.network.message.S2CCatalogPart.*;
 
@@ -37,6 +37,12 @@ final class ServerDirectoryCatalog {
     private final Set<UUID> hashes;
     private final Path cache;
     private final Executor workers;
+    private final LongSupplier clock;
+
+    @FunctionalInterface
+    interface PartSender {
+        boolean send(S2CCatalogPart part, BooleanSupplier canContinue);
+    }
     private int request;
     private UUID hash;
     private int nextOffset = -1;
@@ -46,20 +52,21 @@ final class ServerDirectoryCatalog {
     private long nextRequest;
 
     ServerDirectoryCatalog(long catalog, Set<UUID> hashes) {
-        this(catalog, hashes, ServerModelManager.CACHE_SERVER, WORKERS);
+        this(catalog, hashes, ServerModelManager.CACHE_SERVER, WORKERS, System::nanoTime);
     }
 
-    ServerDirectoryCatalog(long catalog, Set<UUID> hashes, Path cache, Executor workers) {
+    ServerDirectoryCatalog(long catalog, Set<UUID> hashes, Path cache, Executor workers, LongSupplier clock) {
         this.catalog = catalog;
         this.hashes = Set.copyOf(hashes);
         this.cache = cache;
         this.workers = workers;
+        this.clock = clock;
     }
 
-    synchronized void request(C2SCatalogRequest message, BooleanSupplier live, Predicate<S2CCatalogPart> send,
+    synchronized void request(C2SCatalogRequest message, BooleanSupplier live, PartSender send,
                               Consumer<S2CCatalogPart> sendStatus) {
         if (message.catalog() != catalog || !hashes.contains(message.hash()) || sending || !live.getAsBoolean()) return;
-        long now = System.nanoTime();
+        long now = clock.getAsLong();
         if (message.offset() == 0) {
             if (message.request() <= request || (request != 0 && now - nextRequest < 0)) return;
             request = message.request();
@@ -83,11 +90,13 @@ final class ServerDirectoryCatalog {
     }
 
     private void sendWindow(C2SCatalogRequest message, Object acceptedWindow, int expectedTotal, long deadline,
-                            BooleanSupplier live, Predicate<S2CCatalogPart> send,
+                            BooleanSupplier live, PartSender send,
                             Consumer<S2CCatalogPart> sendStatus) {
+        // Queueing, disk reads and backpressure all spend the same window budget.
+        BooleanSupplier canContinue = () -> clock.getAsLong() - deadline < 0 && live.getAsBoolean();
         boolean delivered = false;
         try {
-            if (!canContinue(live, deadline)) return;
+            if (!canContinue.getAsBoolean()) return;
             UUID id = message.hash();
             Path file = cache.resolve(String.format("%016x%016x", id.getMostSignificantBits(), id.getLeastSignificantBits()));
             try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
@@ -97,7 +106,7 @@ final class ServerDirectoryCatalog {
                 int end = Math.min(totalBytes, message.offset() + WINDOW_BYTES);
                 channel.position(message.offset());
                 for (int offset = message.offset(); offset < end; ) {
-                    if (!canContinue(live, deadline)) return;
+                    if (!canContinue.getAsBoolean()) return;
                     byte[] bytes = new byte[Math.min(PART_BYTES, totalBytes - offset)];
                     ByteBuffer buffer = ByteBuffer.wrap(bytes);
                     while (buffer.hasRemaining()) {
@@ -106,7 +115,7 @@ final class ServerDirectoryCatalog {
                     int next = offset + bytes.length;
                     // A fast client may request the next window before this send returns.
                     if (next == end) finishWindow(totalBytes, next < totalBytes ? next : -1);
-                    if (!send.test(new S2CCatalogPart(catalog, message.request(), id, totalBytes, offset, bytes))) return;
+                    if (!send.send(new S2CCatalogPart(catalog, message.request(), id, totalBytes, offset, bytes), canContinue)) return;
                     if (next == end) delivered = true;
                     offset = next;
                 }
@@ -132,10 +141,6 @@ final class ServerDirectoryCatalog {
         this.total = total;
         nextOffset = offset;
         sending = false;
-    }
-
-    private static boolean canContinue(BooleanSupplier live, long deadline) {
-        return System.nanoTime() - deadline < 0 && live.getAsBoolean();
     }
 
     private S2CCatalogPart unavailable(C2SCatalogRequest message) {

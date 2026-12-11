@@ -610,8 +610,8 @@ public final class ServerModelManager {
         java.util.function.BooleanSupplier live = () -> syncStates.get(uuid) == state && state.directorySnapshot == CACHE_NAME_INFO
                 && NetworkHandler.isConnectionValid(connection) && !shouldHideModelsFrom(uuid);
         var levelServer = sender.level().getServer();
-        directory.request(message, live, part -> live.getAsBoolean()
-                        && sendPacketReliably(connection, NetworkHandler.toClientboundPacket(part), transfer),
+        directory.request(message, live, (part, canContinue) ->
+                        sendPacketReliably(connection, NetworkHandler.toClientboundPacket(part), transfer, canContinue),
                 status -> levelServer.execute(() -> {
                     if (live.getAsBoolean() && NetworkHandler.getPlayerConnection(sender) == connection) {
                         NetworkHandler.sendToClientPlayer(status, sender);
@@ -939,6 +939,12 @@ public final class ServerModelManager {
     }
 
     private static boolean sendPacketReliably(Connection connection, Packet<?> packet, PendingTransfer pendingTransfer) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        return sendPacketReliably(connection, packet, pendingTransfer, () -> System.nanoTime() - deadline < 0);
+    }
+
+    private static boolean sendPacketReliably(Connection connection, Packet<?> packet, PendingTransfer pendingTransfer,
+                                              java.util.function.BooleanSupplier canContinue) {
         Channel channel = ((ConnectionAccessor) connection).openysm_showcase$getChannel();
         if (channel == null || !channel.isActive()) {
             return false;
@@ -958,8 +964,7 @@ public final class ServerModelManager {
         }
 
         final AtomicInteger atomicInteger = new AtomicInteger(0);
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (connection.isConnected() && channel.isActive() && System.nanoTime() < deadline) {
+        while (connection.isConnected() && channel.isActive() && canContinue.getAsBoolean()) {
             ChannelOutboundBuffer outbound = channel.unsafe().outboundBuffer();
             if (outbound == null) {
                 return false;
@@ -974,7 +979,7 @@ public final class ServerModelManager {
                     while (atomicInteger.get() == 0
                             && connection.isConnected()
                             && channel.isActive()
-                            && System.nanoTime() < deadline) {
+                            && canContinue.getAsBoolean()) {
                         if (!YSMThreadPool.awaitTermination(5)) {
                             return false;
                         }
