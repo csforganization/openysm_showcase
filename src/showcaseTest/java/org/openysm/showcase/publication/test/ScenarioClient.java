@@ -312,6 +312,7 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("paritySync=").append(animation == null ? Float.NaN : animation.sync()).append('\n')
                 .append("parityParticle=").append(animation != null && animation.particle()).append('\n')
                 .append("parityRadio=").append(animation == null ? "" : animation.radio()).append('\n')
+                .append("parityOutfit=").append(outfitScale(publisherCapability)).append('\n')
                 .append("paritySounds=").append(WireTap.CUSTOM_SOUNDS.get()).append('\n')
                 .append("parityVehicle=").append(remote != null && remote.getVehicleModels()
                         .containsKey(Identifier.withDefaultNamespace("minecart"))).append('\n')
@@ -441,6 +442,16 @@ public final class ScenarioClient implements ClientModInitializer {
                         && publisher.isModelReady() ? publisher.getCurrentTextureName() : "").append('\n')
                 .append("deathScreen=").append(screen instanceof DeathScreen).append('\n')
                 .append("canRespawn=").append(canRespawn(screen)).append('\n');
+    }
+
+    private static float outfitScale(PlayerCapability capability) {
+        if (capability == null || !capability.isModelReady() || capability.getCurrentModel() == null) return Float.NaN;
+        var model = capability.getCurrentModel();
+        var bones = model.getGeoModel().bakedBones();
+        for (int i = 0; i < bones.size(); i++) {
+            if (bones.get(i).name.equals("fixture_outfit")) return model.getMatrixData()[i * 12 + 6];
+        }
+        return Float.NaN;
     }
 
     private static boolean canRespawn(Screen screen) {
@@ -736,10 +747,21 @@ public final class ScenarioClient implements ClientModInitializer {
                 var capability = PlayerCapability.get(Minecraft.getInstance().player).orElseThrow();
                 var button = capability.getModelAssembly().getModelData().getModelProperties()
                         .getExtraAnimationButtons().get("fixture_palette");
-                var form = (org.openysm.showcase.resource.models.forms.RadioConfig) button.getConfigForms()[0];
+                var forms = button.getConfigForms();
+                int index = forms[0] instanceof org.openysm.showcase.resource.models.forms.RadioConfig ? 0 : 1;
+                var form = (org.openysm.showcase.resource.models.forms.RadioConfig) forms[index];
                 int option = input.length > 1 && input[1].equals("ochre") ? 0 : 1;
-                org.openysm.showcase.internal.gui.molang.MolangOption.executeForm(capability, button.getId(), 0,
+                org.openysm.showcase.internal.gui.molang.MolangOption.executeForm(capability, button.getId(), index,
                         form, option, form.getLabels().getValueAt(option));
+            }
+            case "authored-outfit" -> {
+                var capability = PlayerCapability.get(Minecraft.getInstance().player).orElseThrow();
+                var button = capability.getModelAssembly().getModelData().getModelProperties()
+                        .getExtraAnimationButtons().get("fixture_palette");
+                var form = (org.openysm.showcase.resource.models.forms.CheckboxConfig) button.getConfigForms()[0];
+                int option = Integer.parseInt(input[1]);
+                org.openysm.showcase.internal.gui.molang.MolangOption.executeForm(capability, button.getId(), 0,
+                        form, option, form.getValue() + "=" + option);
             }
             case "model-menu" -> Minecraft.getInstance().gui.setScreen(new PlayerModelScreen());
             case "admin-open" -> {

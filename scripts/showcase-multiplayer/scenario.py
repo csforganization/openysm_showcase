@@ -95,17 +95,25 @@ def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
                     + png_chunk(b"IEND", b""))
     (model / "attached.png").write_bytes(attached_png)
     attached = {"model": "attached.json", "texture": "attached.png"}
+    geometry["minecraft:geometry"][0]["bones"].append({"name": "fixture_outfit", "pivot": [0, 19, 0],
+                                                       "cubes": [{"origin": [-4, 16, -3], "size": [8, 6, 6], "uv": [0, 0]}]})
+    (model / "main.json").write_text(json.dumps(geometry), encoding="utf-8")
+    (model / "main.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": {
+        "parallel7": {"loop": True, "animation_length": 1,
+                      "bones": {"fixture_outfit": {"scale": "v.roaming.fixture_outfit ?? 1"}}},
+    }}), encoding="utf-8")
     (model / "ysm.json").write_text(json.dumps({
         "metadata": {"name": "Generated parity fixture"},
         "properties": {"default_texture": texture_name, "width_scale": 0.625, "height_scale": 0.75,
                        "extra_animation": {"extra0": "Long turn", "extra1": "Short turn"},
                        "extra_animation_buttons": [{"id": "fixture_palette", "name": "Fixture palette",
-                           "config_forms": [{"type": "radio", "title": "Palette",
+                           "config_forms": [{"type": "checkbox", "title": "Outfit", "value": "v.roaming.fixture_outfit"},
+                                             {"type": "radio", "title": "Palette",
                                "value": "v.fixture_radio == 'cobalt' ? 1 : 0",
                                "labels": {"Ochre": "v.fixture_radio = 'ochre';",
                                           "Cobalt": "v.fixture_radio = 'cobalt';"}}]}]},
         "files": {"player": {"model": {"main": "main.json", "arm": "arm.json"}, "texture": f"{texture_name}.png",
-                             "animation": {"extra": "extra.animation.json"},
+                             "animation": {"main": "main.animation.json", "extra": "extra.animation.json"},
                              "animation_controllers": ["parity.controller.json"]},
                   "vehicles": {"minecraft:minecart": attached}, "projectiles": {"minecraft:arrow": attached}},
     }), encoding="utf-8")
@@ -1426,6 +1434,10 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
                 all(state(role).get("paritySync") == "41.0" for role in VIEWERS))
     note("The publisher's imported function called ysm.sync and both observers evaluated their @sync script with 41.")
 
+    if not args.action_source:
+        await_state("unassigned roaming outfit uses the model default on both observers", lambda: all(
+            state(role).get("parityOutfit") == "1.0" for role in VIEWERS))
+        note("Both public observers rendered the authored default for an unassigned roaming outfit.")
     send(PUBLISHER, "authored-radio cobalt off")
     await_state("live authored radio form and scoped string reach both observers with persistence OFF", lambda: all(
         state(role).get("persistActions") == "false" and state(role).get("publisherForm") == "1.0"
@@ -1445,6 +1457,12 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
     send("ViewerB", "admin-close persistence")
     send("ViewerB", "menu-close persistence")
     server("deop enable-persistence")
+    if not args.action_source:
+        for choice in (0, 1):
+            send(PUBLISHER, f"authored-outfit {choice}")
+            await_state(f"outfit checkbox applies {choice} on the editor and both public observers", lambda: all(
+                state(role).get("parityOutfit") == f"{choice}.0" for role in action_roles))
+        note("The authored outfit checkbox propagated explicit zero and one to the owner and both public observers.")
     send(PUBLISHER, "authored-radio ochre on")
     await_state("the ON radio edit changes both observers to ochre", lambda: all(
         state(role).get("parityRadio") == "ochre" for role in VIEWERS))

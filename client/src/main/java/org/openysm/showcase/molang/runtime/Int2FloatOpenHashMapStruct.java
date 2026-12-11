@@ -15,7 +15,7 @@ public class Int2FloatOpenHashMapStruct implements Struct {
 
     @Override
     public Object getProperty(int name) {
-        return this.properties.get(name);
+        return this.properties.containsKey(name) ? this.properties.get(name) : null;
     }
 
     @Override

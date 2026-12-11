@@ -42,7 +42,8 @@ public class RoamingStruct implements Struct {
 
     @Override
     public Object getProperty(int i) {
-        return this.floatVars.get(i);
+        // MoLang's ?? distinguishes an unset field from an explicitly stored zero.
+        return this.floatVars.containsKey(i) ? this.floatVars.get(i) : null;
     }
 
     @Override
@@ -50,7 +51,8 @@ public class RoamingStruct implements Struct {
         float f = ValueConversions.asFloat(value);
         if (!Float.isFinite(f)) return;
         if (this.stateSink != null) this.stateSink.accept(name, f);
-        if (f == this.floatVars.put(name, f)) {
+        boolean present = this.floatVars.containsKey(name);
+        if (f == this.floatVars.put(name, f) && present) {
             return;
         }
         this.varNames.add(name);

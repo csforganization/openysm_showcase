@@ -1,11 +1,15 @@
 package org.openysm.showcase.molang;
 
+import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
+import org.openysm.showcase.client.animation.molang.struct.RoamingStruct;
+import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.geckolib3.core.molang.value.MolangValue;
 import org.openysm.showcase.molang.parser.MolangParser;
 import org.openysm.showcase.molang.parser.ParseException;
-import org.openysm.showcase.molang.parser.ast.Expression;
 import org.openysm.showcase.molang.runtime.ExpressionEvaluatorImpl;
 import org.openysm.showcase.molang.runtime.Function;
+import org.openysm.showcase.molang.runtime.Int2FloatOpenHashMapStruct;
+import org.openysm.showcase.molang.runtime.Variable;
 import org.openysm.showcase.molang.runtime.binding.ObjectBinding;
 import org.openysm.showcase.molang.runtime.binding.StandardBindings;
 
@@ -48,6 +52,34 @@ public final class PublishedMolangSmoke {
                 "nested loop and child share execution budget");
         require(!evaluator.restricted() && !evaluator.isPublishedRoot(), "budget cleared after failure");
         require(published("return 9;", bindings).evalAsFloat(evaluator) == 9, "next published evaluation works");
+        roamingDefaults(evaluator);
+    }
+
+    private static void roamingDefaults(ExpressionEvaluatorImpl<?> evaluator) throws Exception {
+        int outfit = StringPool.computeIfAbsent("outfit");
+        var roaming = new RoamingStruct(1, new Int2FloatOpenHashMap());
+        var received = new Int2FloatOpenHashMapStruct(new Int2FloatOpenHashMap());
+        for (var holder : java.util.List.of(roaming, received)) {
+            ObjectBinding bindings = key -> key.equals("v")
+                    ? (ObjectBinding) name -> name.equals("roaming") ? (Variable) context -> holder : null
+                    : null;
+            var read = published("return v.roaming.outfit ?? 1;", bindings);
+            require(read.evalAsFloat(evaluator) == 1, "missing roaming field uses the author's default");
+            require(published("return v.roaming.outfit + 2;", bindings).evalAsFloat(evaluator) == 2,
+                    "missing roaming field remains zero in arithmetic");
+            holder.putProperty(outfit, 0);
+            require(read.evalAsFloat(evaluator) == 0, "an explicit zero bypasses the default");
+            holder.putProperty(outfit, 1);
+            require(read.evalAsFloat(evaluator) == 1, "an explicit one bypasses the default");
+        }
+        int hidden = StringPool.computeIfAbsent("hide_wings");
+        roaming.consumePendingBoneData();
+        roaming.putProperty(hidden, 0);
+        require(roaming.hasPendingChanges() && roaming.consumePendingBoneData().changedVariables().containsKey(hidden),
+                "first explicit zero must synchronize");
+        roaming.putProperty(hidden, 0);
+        require(!roaming.hasPendingChanges(), "an unchanged zero need not synchronize again");
+        System.out.println("MoLang roaming defaults passed: unset, explicit zero, explicit one, and first zero synchronization.");
     }
 
     private static MolangValue published(String source, ObjectBinding bindings) throws Exception {
