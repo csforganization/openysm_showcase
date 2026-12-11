@@ -30,7 +30,15 @@ public class GeneralConfig {
     private static final int DESKTOP_SHOWCASE_MODEL_MEMORY_MB = 64;
     private static final int ANDROID_SHOWCASE_MODEL_MEMORY_MB = 16;
     public static ModConfigSpec.IntValue SHOWCASE_MODEL_MEMORY_MB;
-    public static ModConfigSpec.BooleanValue CROWD_OPTIMIZATION;
+    public static ModConfigSpec.BooleanValue LOD_OPTIMIZATION;
+    public static ModConfigSpec.BooleanValue LOD_ANIMATION;
+    public static ModConfigSpec.BooleanValue LOD_GEOMETRY;
+    public static ModConfigSpec.BooleanValue LOD_CROWD_TRIGGER;
+    public static ModConfigSpec.BooleanValue LOD_DISTANCE_TRIGGER;
+    public static ModConfigSpec.BooleanValue LOD_FPS_TRIGGER;
+    public static ModConfigSpec.IntValue LOD_CROWD_COUNT;
+    public static ModConfigSpec.IntValue LOD_DISTANCE_BLOCKS;
+    public static ModConfigSpec.IntValue LOD_MIN_FPS;
 
     public static ModConfigSpec.IntValue SHOWCASE_CACHE_EXPIRY_DAYS;
 
@@ -161,8 +169,19 @@ public class GeneralConfig {
         builder.comment("Loading budget for concurrently loaded Showcase player and maid models, in MB. "
                 + "Counts compressed model packages. Visible models are kept loaded; additional models wait when the budget is full.");
         SHOWCASE_MODEL_MEMORY_MB = builder.defineInRange("ShowcaseModelMemoryMB", defaultModelBudgetMb(android), 1, 4096);
-        builder.comment("Use distance-based animation and geometry detail in crowded scenes.");
-        CROWD_OPTIMIZATION = builder.define("CrowdOptimization", android);
+        builder.comment("Allow the enabled LOD effects when any enabled trigger is active. Does not affect local player or previews.");
+        LOD_OPTIMIZATION = builder.define("LodOptimization", android);
+        LOD_ANIMATION = builder.define("LodAnimation", true);
+        LOD_GEOMETRY = builder.define("LodGeometry", true);
+        LOD_CROWD_TRIGGER = builder.define("LodCrowdTrigger", true);
+        LOD_DISTANCE_TRIGGER = builder.define("LodDistanceTrigger", true);
+        LOD_FPS_TRIGGER = builder.define("LodFpsTrigger", true);
+        builder.comment("Number of visible custom bodies at which crowd LOD starts.");
+        LOD_CROWD_COUNT = builder.defineInRange("LodCrowdCount", 8, 2, 128);
+        builder.comment("Camera distance in blocks at which distance LOD starts.");
+        LOD_DISTANCE_BLOCKS = builder.defineInRange("LodDistanceBlocks", 20, 8, 256);
+        builder.comment("Sustained frame rate below which FPS LOD starts.");
+        LOD_MIN_FPS = builder.defineInRange("LodMinFps", 30, 10, 240);
         builder.comment("Remove encrypted model bodies after this many days without being viewed. Set to 0 to keep them permanently.");
         SHOWCASE_CACHE_EXPIRY_DAYS = builder.defineInRange("ShowcaseCacheExpiryDays", 14, 0, Integer.MAX_VALUE);
         builder.comment("The amount of volume when the animation is played.");

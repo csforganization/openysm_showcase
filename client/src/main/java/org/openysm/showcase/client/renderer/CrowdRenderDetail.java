@@ -17,7 +17,7 @@ public final class CrowdRenderDetail {
     private CrowdRenderDetail() {}
 
     public static void beginWorldFrame(Minecraft client, boolean panoramic) {
-        var optimization = GeneralConfig.CROWD_OPTIMIZATION;
+        var optimization = GeneralConfig.LOD_OPTIMIZATION;
         FRAMES.begin(client.level, !panoramic && client.player != null && optimization != null && optimization.get());
     }
 
