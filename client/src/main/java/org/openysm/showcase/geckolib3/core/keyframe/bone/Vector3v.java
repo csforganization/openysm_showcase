@@ -66,6 +66,14 @@ public class Vector3v {
         );
     }
 
+    boolean canSkipEvaluation() {
+        if (expressions == null) return true;
+        for (IValue expression : expressions) {
+            if (expression != null && !expression.canSkipPoseEvaluation()) return false;
+        }
+        return true;
+    }
+
     boolean sameConstant(Vector3v other) {
         return expressions == null && other.expressions == null && x == other.x && y == other.y && z == other.z;
     }

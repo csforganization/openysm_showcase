@@ -36,7 +36,7 @@ abstract class CrowdBenchMaidMixin {
         if (CrowdBenchProbe.isMeasuring() && state instanceof EntityMaidRenderState maidState
                 && (Object) maidState.maid instanceof MaidRenderAttachment attachment) {
             var animated = attachment.openysm_showcase$getAnimatable().getCurrentModel();
-            CrowdBenchProbe.submittedBody(state.distanceToCameraSq, animated.getGeoModel(), mesh);
+            CrowdBenchProbe.submittedBody(maidState.maid.getId(), state.distanceToCameraSq, animated.getGeoModel(), mesh, animation);
         }
     }
 }

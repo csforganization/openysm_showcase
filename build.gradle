@@ -257,6 +257,7 @@ def showcaseSmokeTasks = [
     'crowdConfigSmokeTest': 'org.openysm.showcase.config.CrowdConfigSmoke',
     'crowdRenderDetailSmokeTest': 'org.openysm.showcase.client.renderer.CrowdRenderDetailSmoke',
     'lodPoseCadenceSmokeTest': 'org.openysm.showcase.geckolib3.core.LodPoseCadenceSmoke',
+    'poseExpressionSafetySmokeTest': 'org.openysm.showcase.molang.PoseExpressionSafetySmoke',
     'publishedMolangSmokeTest': 'org.openysm.showcase.molang.PublishedMolangSmoke',
     'modelImportSmokeTest': 'org.openysm.showcase.resource.ModelImportSmoke',
     'mxcImportSmokeTest': 'org.openysm.showcase.resource.mxc.MxcImportSmoke',

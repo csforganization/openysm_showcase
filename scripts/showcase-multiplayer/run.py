@@ -388,6 +388,8 @@ def main():
     parser.add_argument("--maid-model", type=Path, metavar="YSM", help="With --maid-mod, replay sitting and standing using a supplied .ysm in an isolated client.")
     parser.add_argument("--crowd-bench", choices=("off", "animation", "geometry", "both"),
                         help="With --maid-mod or --cfs-mods, measure one fixed 24-maid scene in a fresh JVM.")
+    parser.add_argument("--crowd-verify-motion", action="store_true",
+                        help="Use timeline and effectful bone expressions to verify animation LOD in the crowd scene.")
     parser.add_argument("--maid-item-smoke", action="store_true", help="With --maid-mod or --cfs-mods, verify the dedicated server received a creative-inventory mod item.")
     parser.add_argument("--maid-resurrection", action="store_true",
                         help="With --cfs-mods --maid-item-smoke, verify native death-film altar revival with and without look expiry.")
@@ -428,6 +430,8 @@ def main():
                                      args.stress_rounds, args.default_mode, args.restart_policy, args.migrate_policy,
                                      args.player_cache, args.wan))):
         parser.error("--crowd-bench requires split JARs, --evidence-dir and a maid source; do not combine scenarios")
+    if args.crowd_verify_motion and not args.crowd_bench:
+        parser.error("--crowd-verify-motion requires --crowd-bench")
     if args.crowd_bench and args.evidence_dir.exists():
         parser.error("--crowd-bench requires a new evidence directory")
     if args.cfs_mods:
@@ -858,7 +862,7 @@ def run(args, work):
                 raise RuntimeError(f"Invalid cached audio asset {asset}")
         if args.crowd_bench:
             from crowd_bench import stage_crowd
-            crowd_subjects = stage_crowd(serv_dir, client_dirs["ViewerA"], args.crowd_bench)
+            crowd_subjects = stage_crowd(serv_dir, client_dirs["ViewerA"], args.crowd_bench, args.crowd_verify_motion)
         elif args.maid_resurrection:
             make_model(serv_dir, name="cfs-resurrection", size=32,
                        storage="openysm_showcase_server", source_dir="public-models")
@@ -978,7 +982,8 @@ def run(args, work):
                 f"-Dshowcase.test.roles={','.join(roles)}", f"-Dshowcase.test.actionModel={action_id}",
                 f"-Dshowcase.test.experience={str(args.experience).lower()}",
                 f"-Dshowcase.test.wideMaidTracking={str(bool(args.maid_model)).lower()}",
-                 f"-Dshowcase.test.modelMotion={str(args.model_motion).lower()}"]
+                 f"-Dshowcase.test.modelMotion={str(args.model_motion).lower()}",
+                 f"-Dshowcase.test.crowdMotion={str(args.crowd_verify_motion).lower()}"]
 
     with ExitStack() as stack:
         def stop_regular_server(process):

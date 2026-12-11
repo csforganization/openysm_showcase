@@ -29,6 +29,12 @@ public class CatmullRomKeyFrame extends BoneKeyFrame {
     }
 
     @Override
+    public boolean canSkipEvaluation() {
+        return leftPoint.canSkipEvaluation() && beginPoint.canSkipEvaluation() && endPoint.canSkipEvaluation()
+                && rightPoint.canSkipEvaluation() && postPoint.canSkipEvaluation();
+    }
+
+    @Override
     public int zeroAxes() {
         return leftPoint.zeroAxes() & beginPoint.zeroAxes() & endPoint.zeroAxes() & rightPoint.zeroAxes() & postPoint.zeroAxes();
     }

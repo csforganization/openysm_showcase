@@ -236,7 +236,16 @@ public abstract class GeoEntity<T extends Entity> extends AnimatableEntity<T> {
         submitAsyncUpdate(partialTick, false);
     }
 
-    public void submitAsyncUpdate(float partialTick, boolean reducedPose) {
+    public final boolean canReduceWorldPose() {
+        var model = getCurrentModel();
+        var assembly = this.modelAssembly;
+        if (model == null || assembly == null) return false;
+        var bundle = assembly.getAnimationBundle();
+        return model.getGeoModel() == bundle.getMainModel() && bundle.canReduceWorldPose();
+    }
+
+    public void submitAsyncUpdate(float partialTick, boolean requestReducedPose) {
+        boolean reducedPose = requestReducedPose && canReduceWorldPose();
         this.reducedModelFuture = reducedPose;
         UnsafeUtil.getUnsafe().storeFence();
         this.modelFuture = YSMThreadPool.submitCallable(() -> {

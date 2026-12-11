@@ -22,4 +22,13 @@ abstract class CrowdBenchPoseMixin {
             CrowdBenchProbe.poseSample(dispatcher.distanceToSqr(maid.getEntity()));
         }
     }
+
+    @Inject(method = "tickAnimation(Lorg/openysm/showcase/geckolib3/core/event/predicate/AnimationEvent;"
+            + "Lorg/openysm/showcase/geckolib3/core/molang/context/AnimationContext;ZZZ)V", at = @At("RETURN"))
+    private void showcase$crowdBenchTimeline(AnimationEvent<?> event, AnimationContext<?> context,
+                                             boolean tick, boolean additional, boolean samplePose, CallbackInfo ignored) {
+        if (context.geoInstance() instanceof ShowcaseMaidAnimatable maid) {
+            CrowdBenchProbe.evaluated(maid, context, tick, samplePose);
+        }
+    }
 }

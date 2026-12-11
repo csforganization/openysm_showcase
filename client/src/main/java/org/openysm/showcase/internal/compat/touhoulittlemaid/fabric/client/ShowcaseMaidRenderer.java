@@ -61,7 +61,7 @@ public final class ShowcaseMaidRenderer {
         var animated = animatable.getCurrentModel();
 
         int detail = CrowdRenderDetail.effects(maid, state);
-        animatable.animate(state, access, (detail & CrowdRenderDetail.ANIMATION) != 0);
+        animatable.animate(state, access, (detail & CrowdRenderDetail.ANIMATION) != 0 && animatable.canReduceWorldPose());
         animatable.resetAnimationState();
         var texture = animatable.getTextureLocation();
         var layer = geometry.isTranslucentTexture(animatable.getTextureIndex())

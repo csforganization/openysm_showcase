@@ -13,7 +13,7 @@ STEADY_FRAMES = 80
 RESOURCE_STAGES = ("texture", "native_cache", "directory_install")
 
 
-def stage_crowd(server, client, mode):
+def stage_crowd(server, client, mode, verify_motion=False):
     subjects = [uuid.uuid5(uuid.NAMESPACE_OID, f"openysm-showcase-crowd-{i}") for i in range(BODIES)]
     for i in range(MODELS):
         name = f"crowd-{i}"
@@ -23,6 +23,8 @@ def stage_crowd(server, client, mode):
         path = folder / "main.json"
         geometry = json.loads(path.read_text(encoding="utf-8"))
         bones = geometry["minecraft:geometry"][0]["bones"]
+        # This procedural fixture has its own animation tracks, not the default model's behavior-bearing head tracks.
+        bones[0]["name"] = "crowd_crown"
         # Same geometry on every entity; distinct textures keep directory/texture preparation genuinely cold.
         # Each 4x5x4 limb has one dominant cube plus eight one-pixel details that can be removed safely.
         pose = {}
@@ -35,10 +37,14 @@ def stage_crowd(server, client, mode):
                       for j in range(8)]
             bones.append({"name": bone, "pivot": [x + 2, y + 2, 0], "cubes": cubes})
             pose[bone] = {"rotation": [f"math.sin(q.anim_time * 220 + {index * 6}) * 9", 0, 0]}
+        idle = {"loop": True, "animation_length": 4, "bones": pose}
+        if verify_motion:
+            if i == 1:
+                idle["timeline"] = {str(tick / 20): ["v.crowd_events = (v.crowd_events ?? 0) + 1;"] for tick in range(1, 80)}
+            if i == MODELS - 1:
+                pose["strand_0"]["rotation"][2] = "v.crowd_bone_writes = (v.crowd_bone_writes ?? 0) + 1; return 0;"
         path.write_text(json.dumps(geometry), encoding="utf-8")
-        (folder / "main.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": {
-            "idle": {"loop": True, "animation_length": 4, "bones": pose},
-        }}), encoding="utf-8")
+        (folder / "main.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": {"idle": idle}}), encoding="utf-8")
     records = server / "world/openysm_showcase_server/saved-looks"
     records.mkdir(parents=True)
     for index, subject in enumerate(subjects):
@@ -154,5 +160,15 @@ def run_crowd(args, work, signals, watch, marker, wait_for, subjects):
               "steady_far_pose_samples_per_second": round(far_pose_samples / (sum(row["interval_ns"] for row in steady) / 1e9), 2),
               "steady_mesh_vertices_per_frame": sum(row["mesh_vertices"] for row in steady) / STEADY_FRAMES,
               "steady_reduced_bodies_per_frame": expected_reduced}
+    if args.crowd_verify_motion:
+        observations = {key: sum(row[key] for row in steady) for key in (
+            "timeline_on_reuse", "moving_pose", "changed_on_reuse", "bone_checks", "bone_misses")}
+        require(observations["bone_checks"] == STEADY_FRAMES and observations["bone_misses"] == 0,
+                f"Unsafe bone expression did not retain full sampling and writes: {observations}")
+        require(observations["moving_pose"] > 1 and observations["changed_on_reuse"] == 0,
+                f"Submitted pose did not move only when sampled: {observations}")
+        if args.crowd_bench in ("both", "animation"):
+            require(observations["timeline_on_reuse"] > 0, f"No timeline events advanced during pose reuse: {observations}")
+        output["motion"] = observations
     (work / "crowd-report.json").write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(output), flush=True)

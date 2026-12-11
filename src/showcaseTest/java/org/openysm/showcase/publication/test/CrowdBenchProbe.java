@@ -3,6 +3,8 @@ package org.openysm.showcase.publication.test;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import it.unimi.dsi.fastutil.objects.Reference2LongOpenHashMap;
 import net.minecraft.client.Minecraft;
+import org.openysm.showcase.geckolib3.core.molang.context.AnimationContext;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidAnimatable;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoModel;
 
 /** One render-thread capture per ViewerA process, including the cold frames before any body is submitted. */
@@ -96,7 +98,12 @@ public final class CrowdBenchProbe {
         current.coldNanos[stage][current.frame] += nanos;
     }
 
-    public static void submittedBody(double distanceSquared, GeoModel original, GeoModel selected) {
+    public static void evaluated(ShowcaseMaidAnimatable maid, AnimationContext<?> context, boolean tick, boolean sampled) {
+        var current = activeFrame;
+        if (current != null && current.motion != null) current.motion.evaluated(current.frame, maid, context, tick, sampled);
+    }
+
+    public static void submittedBody(int id, double distanceSquared, GeoModel original, GeoModel selected, float[] transform) {
         var current = activeFrame;
         if (current == null) return;
         int index = current.frame;
@@ -108,6 +115,7 @@ public final class CrowdBenchProbe {
             if (near) current.nearReducedBodies[index]++;
         }
         current.meshVertices[index] += current.submittedMeshVertices(selected);
+        if (current.motion != null) current.motion.submitted(index, id, selected, transform);
     }
 
     public static void poseSample(double distanceSquared) {
@@ -138,6 +146,7 @@ public final class CrowdBenchProbe {
         final long[][] coldNanos = new long[COLD_STAGES][FRAME_COUNT];
         final int[] nativeDraws = new int[FRAME_COUNT];
         final int[] javaDraws = new int[FRAME_COUNT];
+        final CrowdBenchMotion motion = Boolean.getBoolean("showcase.test.crowdMotion") ? new CrowdBenchMotion(FRAME_COUNT) : null;
         final Reference2LongOpenHashMap<GeoModel> meshVertexCounts = new Reference2LongOpenHashMap<>(32);
         int frame;
         int revealFrame = -1;
@@ -160,7 +169,9 @@ public final class CrowdBenchProbe {
         String csv() {
             var csv = new StringBuilder(FRAME_COUNT * 100);
             csv.append("frame,interval_ns,near_bodies,far_bodies,reduced_bodies,mesh_vertices,pose_samples,near_reduced_bodies,native_draws,java_draws,near_pose_samples")
-                    .append(",revealed,texture_count,texture_ns,native_cache_count,native_cache_ns,directory_install_count,directory_install_ns\n");
+                    .append(",revealed,texture_count,texture_ns,native_cache_count,native_cache_ns,directory_install_count,directory_install_ns");
+            if (motion != null) csv.append(CrowdBenchMotion.COLUMNS);
+            csv.append('\n');
             for (int i = 0; i < FRAME_COUNT; i++) {
                 csv.append(i + 1).append(',').append(intervals[i]).append(',')
                         .append(nearBodies[i]).append(',').append(farBodies[i]).append(',').append(reducedBodies[i]).append(',')
@@ -171,6 +182,7 @@ public final class CrowdBenchProbe {
                 for (int stage = 0; stage < COLD_STAGES; stage++) {
                     csv.append(',').append(coldCounts[stage][i]).append(',').append(coldNanos[stage][i]);
                 }
+                if (motion != null) motion.append(csv, i);
                 csv.append('\n');
             }
             return csv.toString();

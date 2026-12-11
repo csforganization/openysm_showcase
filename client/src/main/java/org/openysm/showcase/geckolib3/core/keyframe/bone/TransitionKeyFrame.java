@@ -18,6 +18,11 @@ public class TransitionKeyFrame extends BoneKeyFrame {
     }
 
     @Override
+    public boolean canSkipEvaluation() {
+        return beginPoint.canSkipEvaluation() && postPoint.canSkipEvaluation();
+    }
+
+    @Override
     public int zeroAxes() {
         return beginPoint.zeroAxes() & postPoint.zeroAxes();
     }

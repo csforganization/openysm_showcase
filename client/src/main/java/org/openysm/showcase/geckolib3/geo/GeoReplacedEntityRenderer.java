@@ -120,7 +120,7 @@ public abstract class GeoReplacedEntityRenderer<TEntity extends Player, T extend
         int detail = entity != null && t.isModelReady() ? CrowdRenderDetail.effects(entity, state) : 0;
         AnimationEvent<?> event;
         try {
-            event = (detail & CrowdRenderDetail.ANIMATION) != 0
+            event = (detail & CrowdRenderDetail.ANIMATION) != 0 && t.canReduceWorldPose()
                     ? t.processReducedWorldPose(partialTick) : t.processAnimation(partialTick);
         } finally {
             if (syncRotationsForPreview) {

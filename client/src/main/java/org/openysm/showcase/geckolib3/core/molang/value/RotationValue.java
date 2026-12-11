@@ -2,7 +2,7 @@ package org.openysm.showcase.geckolib3.core.molang.value;
 
 import org.openysm.showcase.molang.runtime.ExpressionEvaluator;
 
-public class RotationValue implements IValue {
+public final class RotationValue implements IValue {
 
     private final IValue inner;
 
@@ -19,6 +19,11 @@ public class RotationValue implements IValue {
             return -radians;
         }
         return radians;
+    }
+
+    @Override
+    public boolean canSkipPoseEvaluation() {
+        return this.inner.canSkipPoseEvaluation();
     }
 
     @Override

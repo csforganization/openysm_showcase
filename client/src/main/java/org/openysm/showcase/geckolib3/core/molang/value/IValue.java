@@ -7,6 +7,11 @@ import org.openysm.showcase.molang.runtime.binding.ValueConversions;
 public interface IValue {
     Object evalUnsafe(ExpressionEvaluator<?> evaluator);
 
+    /** Whether a pose sample may omit this evaluation without dropping effects. Its result need not be constant. */
+    default boolean canSkipPoseEvaluation() {
+        return false;
+    }
+
     default float evalAsFloat(ExpressionEvaluator<?> evaluator) {
         return ValueConversions.asFloat(evalSafe(evaluator));
     }
