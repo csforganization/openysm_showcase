@@ -9,6 +9,6 @@ public record C2SCompleteFeedbackPacket(FeedbackData feedbackData) {
     }
 
     public static C2SCompleteFeedbackPacket decode(FriendlyByteBuf buf) {
-        return new C2SCompleteFeedbackPacket(FeedbackData.readFromBuf(buf, false));
+        return new C2SCompleteFeedbackPacket(FeedbackData.readFromBuf(buf));
     }
 }

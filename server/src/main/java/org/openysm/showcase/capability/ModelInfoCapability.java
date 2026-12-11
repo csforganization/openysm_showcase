@@ -146,15 +146,24 @@ public class ModelInfoCapability {
         });
     }
 
-    public void applyFeedback(ServerPlayer serverPlayer, FeedbackData feedbackData) {
-        this.molangStorage.compute(feedbackData.entityId(), (num, object2FloatOpenHashMap) -> {
-            if (object2FloatOpenHashMap != null) {
-                object2FloatOpenHashMap.putAll(feedbackData.stringValues());
-                return object2FloatOpenHashMap;
+    public boolean applyFeedback(ServerPlayer serverPlayer, FeedbackData feedbackData) {
+        var model = ServerModelManager.getModelDefinition(modelId).orElse(null);
+        int hash = feedbackData.entityId();
+        if (model == null || model.getLoadedModelData().getHashId() != hash
+                || feedbackData.stringValues().isEmpty()) return false;
+        var stored = molangStorage.computeIfAbsent(hash, ignored -> new Object2FloatOpenHashMap<>());
+        var accepted = new it.unimi.dsi.fastutil.objects.Object2FloatArrayMap<String>();
+        for (var entry : feedbackData.stringValues().object2FloatEntrySet()) {
+            String key = entry.getKey();
+            float value = entry.getFloatValue();
+            if (FeedbackData.validValue(key, value) && (stored.containsKey(key) || stored.size() < FeedbackData.MAX_VALUES)) {
+                stored.put(key, value);
+                accepted.put(key, value);
             }
-            return new Object2FloatOpenHashMap(feedbackData.stringValues());
-        });
-        this.animSync.syncMolangVars(serverPlayer, !this.dirty, feedbackData.entityId(), feedbackData.stringValues());
+        }
+        if (accepted.isEmpty()) return false;
+        this.animSync.syncMolangVars(serverPlayer, !this.dirty, hash, accepted);
+        return true;
     }
 
     public void retainAnimationKeys(IntSet intSet) {

@@ -147,7 +147,7 @@ public final class ServerDirectoryPackets {
     private static void applyFeedback(C2SCompleteFeedbackPacket message, ServerPlayer sender) {
         if (message.feedbackData().flags() != sender.getId()) return;
         ModelInfoCapability.get(sender).ifPresent(cap -> {
-            cap.applyFeedback(sender, message.feedbackData());
+            if (!cap.applyFeedback(sender, message.feedbackData())) return;
             if (sender.getVehicle() != null && sender.getVehicle().getFirstPassenger() == sender) {
                 VehicleModelCapability.get(sender.getVehicle()).ifPresent(vehicleCap ->
                         cap.getMolangVars().ifPresent(map -> vehicleCap.setModel(cap.getModelId(), map)));

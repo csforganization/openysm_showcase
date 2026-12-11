@@ -31,7 +31,6 @@ import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ReferenceOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2FloatArrayMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayFIFOQueue;
-import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
@@ -221,23 +220,19 @@ public final class PlayerCapability extends CustomPlayerEntity {
                         if (!values.isEmpty()) ShowcaseClient.sendValues(values);
                         return;
                     }
-                    String[] strArr = new String[syncBatch.changedVariables().size()];
-                    float[] fArr = new float[syncBatch.changedVariables().size()];
-                    int i = 0;
-                    ObjectIterator it = Int2FloatMaps.fastIterable(syncBatch.changedVariables()).iterator();
-                    while (it.hasNext()) {
-                        Int2FloatMap.Entry entry = (Int2FloatMap.Entry) it.next();
-                        String str = StringPool.getString(entry.getIntKey());
-                        if (str.length() <= RoamingStruct.MAX_VAR_NAME_LENGTH) {
-                            strArr[i] = str;
-                            fArr[i] = entry.getFloatValue();
-                        } else {
-                            strArr[i] = StringPool.EMPTY;
-                            fArr[i] = 0.0f;
+                    var values = new Object2FloatArrayMap<String>();
+                    for (var entry : Int2FloatMaps.fastIterable(syncBatch.changedVariables())) {
+                        String key = StringPool.getString(entry.getIntKey());
+                        float value = entry.getFloatValue();
+                        if (FeedbackData.validValue(key, value)) {
+                            values.put(key, value);
+                            if (values.size() == FeedbackData.MAX_VALUES) break;
                         }
-                        i++;
                     }
-                    YSMChannelClientImpl.sendToServer(new C2SCompleteFeedbackPacket(new FeedbackData(this.currentModelHashId, new Object2FloatArrayMap(strArr, fArr), null, this.entity.getId())));
+                    if (!values.isEmpty()) {
+                        YSMChannelClientImpl.sendToServer(new C2SCompleteFeedbackPacket(
+                                new FeedbackData(syncBatch.modelHashId(), values, this.entity.getId())));
+                    }
                 }
             }
         }

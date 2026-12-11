@@ -1,48 +1,42 @@
 package org.openysm.showcase.network.message;
 
-import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
-import it.unimi.dsi.fastutil.ints.Int2FloatArrayMap;
+import io.netty.handler.codec.DecoderException;
 import it.unimi.dsi.fastutil.objects.Object2FloatArrayMap;
 import net.minecraft.network.FriendlyByteBuf;
 
-public record FeedbackData(int entityId, Object2FloatArrayMap<String> stringValues,
-                           Int2FloatArrayMap intValues, int flags) {
+/** A bounded roaming-variable delta for one directory model on the sending player. */
+public record FeedbackData(int entityId, Object2FloatArrayMap<String> stringValues, int flags) {
+    public static final int MAX_VALUES = 64;
+    public static final int MAX_KEY_LENGTH = 32;
+
+    public static boolean validValue(String key, float value) {
+        return key != null && !key.isEmpty() && key.length() <= MAX_KEY_LENGTH && Float.isFinite(value);
+    }
 
     public static void writeToBuf(FeedbackData message, FriendlyByteBuf buf) {
+        if (message.stringValues.size() > MAX_VALUES) throw new IllegalArgumentException("Too many feedback values");
         buf.writeInt(message.entityId);
         buf.writeVarInt(message.flags);
         buf.writeByte(message.stringValues.size());
         message.stringValues.object2FloatEntrySet().fastForEach(entry -> {
-            buf.writeUtf(entry.getKey());
+            if (!validValue(entry.getKey(), entry.getFloatValue())) throw new IllegalArgumentException("Invalid feedback value");
+            buf.writeUtf(entry.getKey(), MAX_KEY_LENGTH);
             buf.writeFloat(entry.getFloatValue());
         });
     }
 
-    public static FeedbackData readFromBuf(FriendlyByteBuf buf, boolean useInternedKeys) {
-        Object2FloatArrayMap object2FloatArrayMap;
-        Int2FloatArrayMap int2FloatArrayMap;
-        int entityId = buf.readInt();
-        int varInt = buf.readVarInt();
-        int entryCount = buf.readByte();
-        if (useInternedKeys) {
-            int[] iArr = new int[entryCount];
-            float[] fArr = new float[entryCount];
-            for (int i = 0; i < entryCount; i++) {
-                iArr[i] = StringPool.computeIfAbsent(buf.readUtf());
-                fArr[i] = buf.readFloat();
-            }
-            int2FloatArrayMap = new Int2FloatArrayMap(iArr, fArr);
-            object2FloatArrayMap = null;
-        } else {
-            String[] strArr = new String[entryCount];
-            float[] fArr2 = new float[entryCount];
-            for (int i = 0; i < entryCount; i++) {
-                strArr[i] = buf.readUtf();
-                fArr2[i] = buf.readFloat();
-            }
-            object2FloatArrayMap = new Object2FloatArrayMap<>(strArr, fArr2);
-            int2FloatArrayMap = null;
+    public static FeedbackData readFromBuf(FriendlyByteBuf buf) {
+        int modelHash = buf.readInt();
+        int playerId = buf.readVarInt();
+        int count = buf.readUnsignedByte();
+        if (count > MAX_VALUES) throw new DecoderException("Too many feedback values");
+        var values = new Object2FloatArrayMap<String>(count);
+        for (int i = 0; i < count; i++) {
+            String key = buf.readUtf(MAX_KEY_LENGTH);
+            float value = buf.readFloat();
+            if (!validValue(key, value) || values.containsKey(key)) throw new DecoderException("Invalid feedback value");
+            values.put(key, value);
         }
-        return new FeedbackData(entityId, object2FloatArrayMap, int2FloatArrayMap, varInt);
+        return new FeedbackData(modelHash, values, playerId);
     }
 }
