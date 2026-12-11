@@ -2,7 +2,7 @@
 
 OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环境为 **Minecraft 26.2** 和 **Java 25**。客户端包 ID 为 `openysm_showcase_client`，服务端包 ID 为 `openysm_showcase_server`；两包各自带一份内嵌核心，无需安装第三个包。共享核心提供协议、模型格式与两端都用到的依赖；渲染加载器、渲染库、外观磁盘缓存和内存预算仅在客户端包内。
 
-[源码在哪](<docs/SOURCE-LAYOUT.md>) · [安装](#安装按运行角色选包) · [版本与 CFS 升级](#当前-cfs-与待验收发布候选) · [玩家上手](#玩家上手) · [车万女仆](#车万女仆) · [公开外观](#公开外观) · [源码构建](#从源码构建) · [发布与回退](<docs/verification/showcase-release-runbook.md>) · [历史档案](<docs/archive/README.md>)
+[源码在哪](<docs/SOURCE-LAYOUT.md>) · [安装](#安装按运行角色选包) · [版本与 CFS 升级](#正式版与-cfs-升级) · [玩家上手](#玩家上手) · [车万女仆](#车万女仆) · [公开外观](#公开外观) · [源码构建](#从源码构建) · [发布与回退](<docs/verification/showcase-release-runbook.md>) · [历史档案](<docs/archive/README.md>)
 
 ## 安装：按运行角色选包
 
@@ -16,15 +16,14 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 
 同一实例不要混装旧 Showcase 单体或 Yes Steve Model，也不要安装多份同侧 JAR。保留旧实例数据；双包不会自动导入旧单体的数据。渲染库支持的平台与专服包目标不同，见[渲染平台](#渲染平台)。
 
-## 当前 CFS 与待验收发布候选
+## 正式版与 CFS 升级
 
-- **上次验收的 CFS 局域网实例：**`192.168.3.4:25565`，Linux x64、离线模式、独立新世界。部署时已用对应 CFS 客户端实测登录和 OP4；此记录不代表实例当前在线。仅供可信局域网实机测试，不是公开服务器。
-- **当前预发布组合：**客户端 `1.2.0-dev.59-geometry-rc1+mc26.2`、服务端 `1.2.0-dev.65+mc26.2`、共享核心 `1.0.0-dev.15`。参见 [GitHub Releases](https://github.com/csforganization/openysm_showcase/releases)，并以对应发布页标明的签发和验证状态为准。预发布不等同于稳定版或 CFS 已上线。另见[三模块基线](<docs/verification/showcase-compile-time-modules.md>)和[历史女仆保留策略](<docs/verification/showcase-maid-death-expiry.md>)。
-- **当前协议：**公开外观 `appearance_v17`，正文 LOOK v5，服务端模型目录 `directory_v2`。两端外包独立定版；版本号相同不是协议检查的替代品。缺少匹配的公开频道时不能公开，仍可用本地外观；频道已匹配但尚未收到回复时，客户端会低频重试。[历史协议与安装实测](<docs/verification/showcase-split-compatibility.md>)只证明其中列出的组合。若日志报 Zstandard 加载故障，查看首条 Showcase 异常的 `Caused by`，区分缺失本地库与接口版本冲突。
+- **客户端 `1.2.0-dev.59-geometry-rc1+mc26.2` → `1.2.0+mc26.2`**：修复 Tweakeroo 自由相机下本体不显示、骨骼层混合时的旋转跳位，以及部分有效模型因无效目标轨道或可见边界数值越界而无法公开。玩家换通用客户端 JAR，移除旧 Showcase 客户端包；不安装专服包。
+- **服务端 `1.2.0-dev.65+mc26.2` → `1.2.0+mc26.2`**：外包转为正式版本号，服务端逻辑不变。服主升级正式版时按 Java 进程平台替换专服 JAR；无需换世界或另装共享核心。共享核心仍为 `1.0.0-dev.15`；同 JVM 共装仍须同核心。
+- **当前协议不变：**公开外观 `appearance_v17`，正文 LOOK v5，服务端模型目录 `directory_v2`。版本号相同不是协议检查的替代品。缺少匹配的公开频道时不能公开，仍可用本地外观；频道已匹配但尚未收到回复时，客户端会低频重试。若日志报 Zstandard 加载故障，查看首条 Showcase 异常的 `Caused by`，区分缺失本地库与接口版本冲突。
+- **CFS 测试服地址：**`192.168.3.4:25565`，仅供可信局域网测试。GitHub [正式版发布页](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-1.2.0)记录签发和各平台验证范围；发布状态不代表测试服实时状态。部署按[发布与回退手册](<docs/verification/showcase-release-runbook.md>)执行。
 
-上次双端基线仅更新服务端 **dev.64 → dev.65**：女仆复活首次写入失败后，短时重试可以跨维度接续。该次客户端 **dev.57**、共享核心和联机协议不变。同 JVM 共装必须使用同核心。正式切换前按[发布与回退手册](<docs/verification/showcase-release-runbook.md>)隔离验收。
-
-本次预发布只更新客户端：**Y → 设置 → 性能 → LOD 优化**保留几何简化，移除了按 LOD 降低动画姿态求值频率的路径。拥挤、距离和低帧率仍可独立触发几何简化；近景、自身和模型预览保持原细节。新 Android 配置默认开、模型加载额度 16 MB，其他平台默认关、64 MB；保留现有几何设置。符合条件的公开世界大贴图会在后台解码，渲染线程仍负责上传，此优化不依赖 LOD 开关。体验本次改动只需换客户端 JAR，已经使用 **dev.65** 的服主不需要换服务端 JAR。
+**Y → 设置 → 性能 → LOD 优化**只简化远景几何，不降低动画姿态求值频率。拥挤、距离和低帧率仍可独立触发几何简化；近景、自身和模型预览保持原细节。新 Android 配置默认开、模型加载额度 16 MB，其他平台默认关、64 MB；既有设置不覆盖。符合条件的公开世界大贴图会在后台解码，渲染线程仍负责上传，此优化不依赖 LOD 开关。
 
 ## 玩家上手
 
