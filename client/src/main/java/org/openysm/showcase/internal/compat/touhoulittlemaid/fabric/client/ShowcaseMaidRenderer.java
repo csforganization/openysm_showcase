@@ -9,6 +9,7 @@ import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.util.ARGB;
 import net.minecraft.world.entity.Pose;
+import org.openysm.showcase.client.renderer.CrowdRenderDetail;
 import org.openysm.showcase.client.renderer.CustomEntityTranslucentRenderType;
 import org.openysm.showcase.geckolib3.geo.NativeModelRenderer;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoModel;
@@ -44,7 +45,8 @@ public final class ShowcaseMaidRenderer {
             attachment.openysm_showcase$setAnimatable(null);
             return false;
         }
-        var geometry = look.assembly().getAnimationBundle().getMainModel();
+        var bundle = look.assembly().getAnimationBundle();
+        var geometry = bundle.getMainModel();
         if (geometry.bakedBones().isEmpty()
                 || (!geometry.hasSurfaceKind(GeoModel.CULLABLE) && !geometry.hasSurfaceKind(GeoModel.TWO_SIDED))) {
             attachment.openysm_showcase$setAnimatable(null);
@@ -92,13 +94,14 @@ public final class ShowcaseMaidRenderer {
             int overlay = LivingEntityRenderer.getOverlayCoords(state, 0.0f);
             boolean layersFirst = animatable.isRenderLayersFirst();
             if (layersFirst) access.submitGear(nativeRenderer, state, poses, collector, animated);
-            NativeModelRenderer.submitMesh(collector, poses, layer, texture, geometry,
+            var bodyMesh = CrowdRenderDetail.useReducedBody(maid, state) ? bundle.requestCrowdMesh() : geometry;
+            NativeModelRenderer.submitMesh(collector, poses, layer, texture, bodyMesh,
                     animated.getMatrixData(), animated.getAbsPivotData(), 0,
                     state.lightCoords, overlay, 1, 1, 1, 1);
             int outline = state.outlineColor;
             if (outline != 0) {
                 // The outline RenderType routes custom geometry to the outline target and samples texture alpha.
-                NativeModelRenderer.submitMesh(collector, poses, RenderTypes.outline(texture), texture, geometry,
+                NativeModelRenderer.submitMesh(collector, poses, RenderTypes.outline(texture), texture, bodyMesh,
                         animated.getMatrixData(), null, 0, state.lightCoords, overlay,
                         ARGB.redFloat(outline), ARGB.greenFloat(outline), ARGB.blueFloat(outline), ARGB.alphaFloat(outline));
             }

@@ -2,6 +2,7 @@ package org.openysm.showcase.geckolib3.geo;
 
 import org.openysm.showcase.capability.VehicleCapability;
 import org.openysm.showcase.client.entity.LivingAnimatable;
+import org.openysm.showcase.client.renderer.CrowdRenderDetail;
 import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
 import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
 import org.openysm.showcase.geckolib3.core.util.Color;
@@ -149,7 +150,14 @@ public abstract class GeoReplacedEntityRenderer<TEntity extends Player, T extend
                 render(t, state, partialTick, poseStack, multiBufferSource, packedLight, event, modelData);
             }
             if (renderType != null) {
-                renderWithBoneAndRenderType(animatedGeoModel, t, partialTick, renderType, identifier == null ? t.getTextureLocation() : identifier, poseStack, multiBufferSource, textureIndex, null, packedLight, packOverlayCoords(entity, getHurtOverlayProgress(entity, partialTick)), color.getRed() / 255.0f, color.getGreen() / 255.0f, color.getBlue() / 255.0f, color.getAlpha() / 255.0f);
+                var bundle = t.getModelAssembly().getAnimationBundle();
+                var geometry = animatedGeoModel.getGeoModel();
+                if (t.isModelReady() && geometry == bundle.getMainModel() && CrowdRenderDetail.useReducedBody(entity, state)) {
+                    geometry = bundle.requestCrowdMesh();
+                }
+                renderBodyMesh(animatedGeoModel, geometry, t, renderType, identifier == null ? t.getTextureLocation() : identifier,
+                        poseStack, multiBufferSource, packedLight, packOverlayCoords(entity, getHurtOverlayProgress(entity, partialTick)),
+                        color.getRed() / 255.0f, color.getGreen() / 255.0f, color.getBlue() / 255.0f, color.getAlpha() / 255.0f);
             }
             if (!useExtraPlayer && !entity.isSpectator()) {
                 render(t, state, partialTick, poseStack, multiBufferSource, packedLight, event, modelData);

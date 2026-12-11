@@ -255,6 +255,7 @@ def showcaseSmokeTasks = [
     'encryptedLookCacheSmokeTest': 'org.openysm.showcase.publication.EncryptedLookCacheSmoke',
     'showcaseDemandSmokeTest': 'org.openysm.showcase.publication.client.ShowcaseDemandSmoke',
     'crowdConfigSmokeTest': 'org.openysm.showcase.config.CrowdConfigSmoke',
+    'crowdRenderDetailSmokeTest': 'org.openysm.showcase.client.renderer.CrowdRenderDetailSmoke',
     'publishedMolangSmokeTest': 'org.openysm.showcase.molang.PublishedMolangSmoke',
     'modelImportSmokeTest': 'org.openysm.showcase.resource.ModelImportSmoke',
     'mxcImportSmokeTest': 'org.openysm.showcase.resource.mxc.MxcImportSmoke',

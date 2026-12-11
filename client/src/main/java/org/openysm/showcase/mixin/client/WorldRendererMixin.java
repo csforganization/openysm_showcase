@@ -8,6 +8,7 @@ import org.openysm.showcase.internal.compat.firstperson.FirstPersonCompat;
 import org.openysm.showcase.internal.compat.gun.swarfare.SWarfareCompat;
 import org.openysm.showcase.internal.compat.realcamera.RealCameraCompat;
 import org.openysm.showcase.publication.client.ShowcaseClient;
+import org.openysm.showcase.client.renderer.CrowdRenderDetail;
 import org.openysm.showcase.client.renderer.RendererManager;
 import org.openysm.showcase.publication.client.ShowcaseModels;
 import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
@@ -32,10 +33,12 @@ public class WorldRendererMixin {
         if (OpenYsmShowcase.isAvailable()) RendererManager.getHandRenderer().beginWorldFrame();
         ModelPreviewRenderer.setFirstPersonMode(true);
         try {
+            CrowdRenderDetail.beginWorldFrame(client, state.cameraRenderState.isPanoramicMode);
             EntityRenderCache.tick(partialTick);
             original.call(poses, state, collector);
             openysm_showcase$submitOwnEffects(client, state, poses, collector, partialTick);
         } finally {
+            CrowdRenderDetail.endWorldFrame();
             EntityRenderCache.clear();
             ModelPreviewRenderer.setFirstPersonMode(false);
         }
