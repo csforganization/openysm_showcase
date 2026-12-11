@@ -735,7 +735,8 @@ final class ShowcaseMaidServer {
 
     private long liveRevision(UUID id, @Nullable Snapshot snapshot) {
         MaidPlayback current = playback.get(id);
-        return current != null ? current.revision : snapshot == null ? 0 : snapshot.revision();
+        // Pairing may have sent a newer death-marked snapshot while an old playback binding remains.
+        return Math.max(current == null ? 0 : current.revision, snapshot == null ? 0 : snapshot.revision());
     }
 
     private MaidAppearance appearance(TamableAnimal maid, @Nullable Snapshot snapshot) {

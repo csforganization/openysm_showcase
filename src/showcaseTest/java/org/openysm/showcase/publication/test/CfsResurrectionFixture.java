@@ -119,6 +119,12 @@ final class CfsResurrectionFixture {
                 "Death did not persist proof for the original maid and owner");
         long recorded = marker.get("millis").getAsLong();
         require(recorded >= beforeDeath && recorded <= System.currentTimeMillis(), "Death did not record wall-clock time");
+        Object pending = snapshot.invoke(saved, old);
+        var pendingLook = (MaidAppearance) appearance.invoke(maids, maid, pending);
+        Method removalRevision = method(maids.getClass(), "liveRevision", UUID.class, original.getClass());
+        require(pendingLook.mode() == Mode.VANILLA && pendingLook.revision() > (long) method(original.getClass(), "revision").invoke(original)
+                        && (long) removalRevision.invoke(maids, old, pending) >= pendingLook.revision(),
+                "Retirement must cover the death-marked revision even if the old playback binding remains");
         UUID token = UUID.fromString(marker.get("token").getAsString());
         var custom = film.get(DataComponents.CUSTOM_DATA);
         require(custom != null && custom.copyTag().getStringOr("openysm_showcase:maid_death", "").equals(old + "/" + token),
