@@ -12,6 +12,7 @@ import org.openysm.showcase.geckolib3.model.provider.data.EntityModelData;
 import org.openysm.showcase.geckolib3.util.EModelRenderCycle;
 import org.openysm.showcase.geckolib3.util.IRenderCycle;
 import org.openysm.showcase.mixin.client.LivingEntityAccessor;
+import org.openysm.showcase.util.CameraUtil;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
@@ -145,9 +146,10 @@ public abstract class GeoReplacedEntityRenderer<TEntity extends Player, T extend
             int textureIndex = identifier == null ? t.getTextureIndex() : 0;
             RenderType renderType = getRenderType(identifier == null ? t.getTextureLocation() : identifier, isBodyVisible(state) && !entity.isInvisibleTo(minecraft.player), minecraft.shouldEntityAppearGlowing(entity), t.getCurrentModel().getGeoModel().isTranslucentTexture(textureIndex));
             boolean useExtraPlayer = t.isRenderLayersFirst();
+            boolean spectator = CameraUtil.isBodySpectator(entity);
             Color color = getRenderColor(t, partialTick, poseStack, multiBufferSource, null, packedLight);
             renderWithBone(animatedGeoModel, t, partialTick, poseStack, multiBufferSource, null, packedLight, packOverlayCoords(entity, getHurtOverlayProgress(entity, partialTick)), color.getRed() / 255.0f, color.getGreen() / 255.0f, color.getBlue() / 255.0f, color.getAlpha() / 255.0f);
-            if (useExtraPlayer && !entity.isSpectator()) {
+            if (useExtraPlayer && !spectator) {
                 render(t, state, partialTick, poseStack, multiBufferSource, packedLight, event, modelData);
             }
             if (renderType != null) {
@@ -161,7 +163,7 @@ public abstract class GeoReplacedEntityRenderer<TEntity extends Player, T extend
                         poseStack, multiBufferSource, packedLight, packOverlayCoords(entity, getHurtOverlayProgress(entity, partialTick)),
                         color.getRed() / 255.0f, color.getGreen() / 255.0f, color.getBlue() / 255.0f, color.getAlpha() / 255.0f);
             }
-            if (!useExtraPlayer && !entity.isSpectator()) {
+            if (!useExtraPlayer && !spectator) {
                 render(t, state, partialTick, poseStack, multiBufferSource, packedLight, event, modelData);
             }
             poseStack.popPose();

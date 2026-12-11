@@ -5,6 +5,7 @@ import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.capability.PlayerCapability;
 import org.openysm.showcase.client.renderer.RendererManager;
 import org.openysm.showcase.config.GeneralConfig;
+import org.openysm.showcase.util.CameraUtil;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
@@ -18,7 +19,9 @@ public class ReplacePlayerHandRenderEvent {
     private ReplacePlayerHandRenderEvent() {}
 
     static @Nullable PlayerCapability activeCapability(Player player) {
+        var client = Minecraft.getInstance();
         if (!OpenYsmShowcase.isAvailable() || !(player instanceof LocalPlayer localPlayer)
+                || localPlayer != client.player || !CameraUtil.isLocalFirstPerson(client)
                 || ShowcaseClient.isLocalVanilla() || GeneralConfig.DISABLE_SELF_MODEL.get() || GeneralConfig.DISABLE_SELF_HANDS.get()) {
             return null;
         }

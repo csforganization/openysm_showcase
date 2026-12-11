@@ -24,6 +24,8 @@ Use the CFS instance `mods` directory as a read-only input. Each run copies the 
 ```sh
 CFS="$HOME/.local/share/SJMCL/.minecraft/versions/CFS创造服/mods"
 python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$CFS" --mod "$CLIENT" --server-mod "$SERVER" --native --release-smoke
+# Also toggle the real Tweakeroo free camera, look back at the Showcase body, then restore first person.
+python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$CFS" --mod "$CLIENT" --server-mod "$SERVER" --native --release-smoke --free-camera-smoke
 python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$CFS" --mod "$CLIENT" --server-mod "$SERVER" --native --maid-item-smoke
 python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$CFS" --mod "$CLIENT" --server-mod "$SERVER" --native --experience --bundled-models --model-motion
 ```

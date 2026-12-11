@@ -3,6 +3,7 @@ package org.openysm.showcase.geckolib3.core.processor;
 import org.openysm.showcase.audio.AudioPlayerManager;
 import org.openysm.showcase.capability.PlayerCapability;
 import org.openysm.showcase.config.GeneralConfig;
+import org.openysm.showcase.util.CameraUtil;
 import net.minecraft.client.Minecraft;
 import org.openysm.showcase.geckolib3.core.manager.AnimationData;
 import org.openysm.showcase.geckolib3.core.controller.IAnimationController;
@@ -99,7 +100,7 @@ public class AnimationProcessor<TEntity extends Entity> {
         this.currentSeekTime = seekTime;
         PlayerCapability local = animatable instanceof PlayerCapability cap && cap.isLocalPlayerModel()
                 && GeneralConfig.ENABLE_FIRST_PERSON_APPEARANCE.get()
-                && Minecraft.getInstance().options.getCameraType().isFirstPerson() ? cap : null;
+                && CameraUtil.isLocalFirstPerson(Minecraft.getInstance()) ? cap : null;
         if (local != null) {
             if (firstPersonVisibility == null) {
                 firstPersonVisibility = new FirstPersonVisibility(local.getCurrentModel().getGeoModel(),

@@ -12,6 +12,7 @@ import org.openysm.showcase.client.renderer.CrowdRenderDetail;
 import org.openysm.showcase.client.renderer.RendererManager;
 import org.openysm.showcase.publication.client.ShowcaseModels;
 import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
+import org.openysm.showcase.util.CameraUtil;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.mojang.blaze3d.vertex.PoseStack;
@@ -49,8 +50,7 @@ public class WorldRendererMixin {
                                                          SubmitNodeCollector collector, float partialTick) {
         var player = client.player;
         if (!OpenYsmShowcase.isAvailable() || !GeneralConfig.ENABLE_FIRST_PERSON_APPEARANCE.get()
-                || player == null || client.getCameraEntity() != player
-                || !client.options.getCameraType().isFirstPerson() || state.cameraRenderState.isPanoramicMode
+                || player == null || !CameraUtil.isLocalFirstPerson(client) || state.cameraRenderState.isPanoramicMode
                 || player.isSpectator() || player.isInvisible() || player.isSleeping()
                 || ShowcaseClient.isLocalVanilla() || GeneralConfig.DISABLE_SELF_MODEL.get()
                 || FirstPersonCompat.isFirstPersonActive() || RealCameraCompat.isActive() || SWarfareCompat.isPlayerAiming(player)) return;

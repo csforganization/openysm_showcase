@@ -115,7 +115,7 @@ def classpath(paths):
 
 
 def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), compile_sides=(), requirements=None,
-                  regular_dedicated=False, maid_storage_probe=False):
+                  regular_dedicated=False, maid_storage_probe=False, free_camera_smoke=False):
     api_jars = []
     with zipfile.ZipFile(api) as archive:
         for entry in archive.namelist():
@@ -134,11 +134,13 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
     else:
         files = [file for file in files if not file.name.startswith(("CrowdBench", "CrowdCold", "CrowdPolicy"))
                  and (mode == "maid" or not file.name.startswith("Maid"))
-                 and (mode == "lod-player" or not file.name.startswith("LodPlayer"))]
+                 and (mode == "lod-player" or not file.name.startswith("LodPlayer"))
+                 and (free_camera_smoke or not file.name.startswith("FreeCamera"))]
     if mode == "old-peer":
         files.append(next((SOURCES / "java").rglob("Signals.java")))
     elif mode == "release-smoke":
-        files = [file for file in files if file.name in ("ReleaseProbeClient.java", "Signals.java")]
+        files = [file for file in files if file.name in ("ReleaseProbeClient.java", "Signals.java")
+                 or file.name.startswith("FreeCamera")]
     elif mode in ("smoke", "handshake"):
         names = {"ShowcaseGameTest.java", "CfsResurrectionFixture.java", "CfsMaidStorageFixture.java",
                  "FixtureClient.java", "Signals.java", "GameTestServerMixin.java"}
@@ -166,7 +168,13 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
     if mode == "release-smoke":
         metadata["environment"] = "client"
         metadata["entrypoints"] = {"client": ["org.openysm.showcase.publication.test.ReleaseProbeClient"]}
-        metadata.pop("mixins")
+        if free_camera_smoke:
+            metadata["entrypoints"]["client"].append("org.openysm.showcase.publication.test.FreeCameraProbe")
+            mixins.pop("mixins", None)
+            mixins.pop("server", None)
+            mixins["client"] = ["FreeCameraRenderProbe"]
+        else:
+            metadata.pop("mixins")
     if mode == "lan-split":
         metadata["entrypoints"] = {"client": ["org.openysm.showcase.publication.test.LanSplitFixture"]}
         mixins.pop("mixins", None)
@@ -369,6 +377,8 @@ def main():
     mode.add_argument("--lan-split", action="store_true", help="Verify the client-only and co-installed integrated LAN host paths.")
     mode.add_argument("--release-smoke", action="store_true",
                       help="Verify an offline-mode dedicated server's isolated TCP 25565, same-build client and OP4.")
+    parser.add_argument("--free-camera-smoke", action="store_true",
+                        help="With --release-smoke and --cfs-mods, replay Tweakeroo free camera and vanilla F5.")
     mode.add_argument("--appearance-handshake", choices=("late-policy", "older-server"),
                       help="Verify automatic retry on a late policy or the message for an older appearance channel.")
     mode.add_argument("--old-peer", type=Path, help="Run ViewerA with the historical .2 JAR and verify isolation.")
@@ -432,6 +442,8 @@ def main():
     parser.add_argument("--evidence-dir", type=Path, help="Save the scenario, GameTest XML and I/O counters outside the temporary instance.")
     parser.add_argument("--keep-work", action="store_true", help="Retain the isolated instance and full logs for debugging.")
     args = parser.parse_args()
+    if args.free_camera_smoke and not (args.release_smoke and args.cfs_mods):
+        parser.error("--free-camera-smoke requires --release-smoke and --cfs-mods")
     if args.settings_only and not args.actions:
         parser.error("--settings-only requires --actions")
     if (args.lan_split or args.release_smoke) and not args.server_mod:
@@ -554,7 +566,8 @@ def export_evidence(work, destination):
     if destination.is_relative_to(work):
         raise RuntimeError("Evidence directory must be outside the isolated instance")
     destination.mkdir(parents=True, exist_ok=False)
-    for source in (work / "scenario.txt", work / "cfs-modpack/cfs-modpack.json", *sorted(work.glob("gametest*.xml")),
+    for source in (work / "scenario.txt", work / "signals/free-camera-report", work / "cfs-modpack/cfs-modpack.json",
+                   *sorted(work.glob("gametest*.xml")),
                    work / "signals/crowd-bench-frames", work / "crowd-report.json", work / "crowd-policy-report.json",
                    *sorted((work / "signals").glob("crowd-policy-*.csv")),
                    *sorted((work / "signals").glob("lod-player-*.csv")), work / "lod-player-report.json",
@@ -588,6 +601,10 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
         "enable-rcon=false\nenable-query=false\nlevel-type=minecraft:flat\nlevel-seed=249670925\n"
         "generate-structures=false\nview-distance=3\nsimulation-distance=3\n")
     (visitor / "options.txt").write_text("renderDistance:3\npauseOnLostFocus:false\nmaxFps:30\nsoundCategory_master:0.0\n")
+    if args.free_camera_smoke:
+        config = visitor / "config/openysm_showcase_client-client.toml"
+        config.parent.mkdir(exist_ok=True)
+        config.write_text("[general]\nEnableFirstPersonAppearance = true\n", encoding="utf-8")
 
     def settings(instance):
         return [*java_options, "-Djava.net.preferIPv4Stack=true", "-Xms256m",
@@ -629,6 +646,11 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
                 raise RuntimeError("The isolated server did not persist exactly the expected offline OP4 profile")
             if (signals / "observed-op").read_text() != str(profile) or not has_log(f"Made {account} a server operator"):
                 raise RuntimeError("The same connected player did not receive administrator commands")
+            free_camera = ""
+            if args.free_camera_smoke:
+                proof = signals / "free-camera-report"
+                wait_for("Tweakeroo free camera, world body and restored first person", proof.is_file, watch, args.timeout)
+                free_camera = proof.read_text(encoding="utf-8")
             marker(signals, "permit-stop")
             if server_process.wait(timeout=40) != 0 or not has_log(f"[{account}: Stopping the server]") or not has_log("All dimensions are saved"):
                 raise RuntimeError("The OP client did not stop and save the isolated server normally")
@@ -639,7 +661,7 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
                       f"{account} entered PLAY and negotiated Showcase with offline UUID {profile}.\n"
                       "Owner commands were absent as non-OP. Console granted OP4; the same client saved and stopped the server.\n"
                       "ops.json level 4 matched the connected account; both JVMs exited 0 and all dimensions were saved.\n"
-                      "FABRIC RELEASE SMOKE PASS.\n")
+                      f"{free_camera}FABRIC RELEASE SMOKE PASS.\n")
             (work / "scenario.txt").write_text(report, encoding="utf-8")
             print(report, end="", flush=True)
         finally:
@@ -818,8 +840,11 @@ def run(args, work):
     # CFS includes mods that require the normal dedicated lifecycle. Run the
     # same fixture assertions without replacing the server with GameTestServer.
     regular_dedicated = (bool(cfs) and not args.release_smoke) or bool(args.crowd_bench) or args.lod_player_smoke
+    if args.free_camera_smoke and "tweakeroo" not in cfs["client"]:
+        raise RuntimeError("The CFS free camera smoke requires Tweakeroo")
     fixture = build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods, compile_sides, requirements,
-                            regular_dedicated=regular_dedicated, maid_storage_probe=args.maid_storage_probe)
+                            regular_dedicated=regular_dedicated, maid_storage_probe=args.maid_storage_probe,
+                            free_camera_smoke=args.free_camera_smoke)
     if args.release_smoke:
         if not compile_sides:
             raise RuntimeError("--release-smoke requires split client and server JARs")

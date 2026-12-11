@@ -33,7 +33,7 @@ public class ReplacePlayerRenderEvent {
         if (entity.equals(localPlayer) && GeneralConfig.DISABLE_SELF_MODEL.get().booleanValue()) {
             return false;
         }
-        if ((!entity.equals(localPlayer) && GeneralConfig.DISABLE_OTHER_MODEL.get().booleanValue()) || entity.isSpectator()) {
+        if ((!entity.equals(localPlayer) && GeneralConfig.DISABLE_OTHER_MODEL.get().booleanValue()) || CameraUtil.isBodySpectator(entity)) {
             return false;
         }
         if (entity == localPlayer && ShowcaseClient.isLocalVanilla()) return false;

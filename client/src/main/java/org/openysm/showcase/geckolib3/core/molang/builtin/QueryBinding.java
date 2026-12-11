@@ -80,7 +80,7 @@ public class QueryBinding extends ContextBinding {
         entityVar("is_on_ground", ctx -> ctx.entity().onGround());
         entityVar("is_riding", ctx -> ctx.entity().isPassenger());
         entityVar("is_sneaking", ctx -> ctx.entity().onGround() && ctx.entity().getPose() == Pose.CROUCHING);
-        entityVar("is_spectator", ctx -> ctx.entity().isSpectator());
+        entityVar("is_spectator", ctx -> CameraUtil.isBodySpectator(ctx.entity()));
         entityVar("is_sprinting", ctx -> ctx.entity().isSprinting());
         entityVar("is_swimming", ctx -> ctx.entity().isSwimming());
 
