@@ -11,6 +11,12 @@ public final class ZstdUtil {
 
     private ZstdUtil() {}
 
+    public static final class OutputLimitException extends MalformedInputException {
+        private OutputLimitException() {
+            super(0, "Zstd output exceeds limit");
+        }
+    }
+
     public static byte[] compress(byte[] input, int level) {
         return compress(input, 0, input.length, level);
     }
@@ -56,7 +62,7 @@ public final class ZstdUtil {
         ZstdDecompressor decompressor = new ZstdDecompressor();
         long size = decompressor.getDecompressedSize(input, offset, length);
         if (size >= 0) {
-            if (size > maxOutputBytes) throw new MalformedInputException(0, "Zstd output exceeds limit");
+            if (size > maxOutputBytes) throw new OutputLimitException();
             byte[] output = new byte[(int) size];
             if (decompressor.decompress(input, offset, length, output, 0, output.length) != output.length) {
                 throw new MalformedInputException(0, "Zstd output does not match frame length");
@@ -81,8 +87,8 @@ public final class ZstdUtil {
             super(size);
         }
 
-        void appendBounded(byte[] bytes, int length, int maxOutputBytes) throws IOException {
-            if (length > maxOutputBytes - count) throw new IOException("Zstd output exceeds limit");
+        void appendBounded(byte[] bytes, int length, int maxOutputBytes) {
+            if (length > maxOutputBytes - count) throw new OutputLimitException();
             int required = count + length;
             if (required > buf.length) {
                 int capacity = (int) Math.min(maxOutputBytes, Math.max(required, 2L * buf.length));

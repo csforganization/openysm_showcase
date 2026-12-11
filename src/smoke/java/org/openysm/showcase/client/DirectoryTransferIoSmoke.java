@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public final class DirectoryTransferIoSmoke {
     public static void main(String[] args) throws Exception {
+        checkRetries();
         int capacity = 8;
         var io = new DirectoryTransferIo(capacity);
         var root = Files.createTempDirectory("showcase-directory-cleanup-");
@@ -74,6 +75,23 @@ public final class DirectoryTransferIoSmoke {
             Files.deleteIfExists(partial);
             Files.delete(root);
         }
+    }
+
+    private static void checkRetries() {
+        var retry = new DirectoryRetryPolicy();
+        long now = 10;
+        long delay = TimeUnit.SECONDS.toNanos(5);
+        retry.failed("temporary", now, false);
+        if (retry.allows("temporary", now + delay - 1) || !retry.allows("temporary", now + delay)) {
+            throw new AssertionError("Temporary failure must recover after cooldown");
+        }
+        retry.failed("too-large", now, true);
+        retry.failed("too-large", now + delay, false);
+        if (retry.allows("too-large", now + delay * 10) || !retry.allows("other", now)
+                || !new DirectoryRetryPolicy().allows("too-large", now)) {
+            throw new AssertionError("Definite over-limit result must affect only the current catalog entry");
+        }
+        System.out.println("Directory retry passed: cooldown, per-entry suppression and catalog reset");
     }
 
     private static void requireRejected(java.nio.file.Path path, int expected) throws IOException {

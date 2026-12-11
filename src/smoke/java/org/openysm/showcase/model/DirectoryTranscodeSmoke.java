@@ -53,8 +53,7 @@ public final class DirectoryTranscodeSmoke {
     private static void requireOutputLimit(Decode decode) throws Exception {
         try {
             decode.run();
-        } catch (org.openysm.showcase.internal.zstd.MalformedInputException rejected) {
-            require(rejected.getMessage().contains("Zstd output exceeds limit"), "Valid fixture failed for an unrelated reason");
+        } catch (org.openysm.showcase.internal.zstd.ZstdUtil.OutputLimitException rejected) {
             return;
         }
         throw new AssertionError("Decode exceeded its configured output limit");

@@ -11,6 +11,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.network.Connection;
 import org.openysm.showcase.internal.security.YSMClientCache;
 import org.openysm.showcase.internal.security.YsmCrypt;
+import org.openysm.showcase.internal.zstd.ZstdUtil.OutputLimitException;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -26,7 +27,6 @@ final class DeferredDirectoryCatalog {
     private static final int MAX_PENDING = 8;
     private static final int MAX_DECODED_CACHE_BYTES = 256 * 1024 * 1024;
     private static final long TIMEOUT = TimeUnit.SECONDS.toNanos(25);
-    private static final long RETRY_DELAY = TimeUnit.SECONDS.toNanos(5);
     private static final long REQUEST_INTERVAL = TimeUnit.MILLISECONDS.toNanos(350);
     private static final DirectoryTransferIo IO = new DirectoryTransferIo(8);
 
@@ -38,7 +38,7 @@ final class DeferredDirectoryCatalog {
     private final Map<String, ClientModelManager.ServerModelContext> entries;
     private final Set<String> ready = new HashSet<>();
     private final SequencedSet<String> pending = new LinkedHashSet<>();
-    private final Map<String, Long> retryAt = new HashMap<>();
+    private final DirectoryRetryPolicy retry = new DirectoryRetryPolicy();
     private int nextRequest;
     private long nextNetworkRequest = System.nanoTime();
     private Transfer active;
@@ -61,9 +61,8 @@ final class DeferredDirectoryCatalog {
 
     boolean request(String id) {
         if (!deferred(id)) return false;
-        Long retry = retryAt.get(id);
         if ((active == null || !active.entry.modelId.equals(id)) && pending.size() < MAX_PENDING
-                && (retry == null || System.nanoTime() - retry >= 0)) {
+                && retry.allows(id, System.nanoTime())) {
             pending.add(id);
             startNext();
         }
@@ -167,6 +166,7 @@ final class DeferredDirectoryCatalog {
     private void writeWindow(Transfer t, List<byte[]> chunks, boolean done) {
         ModelAssembly loaded = null;
         boolean awaitingNext = false;
+        boolean overLimit = false;
         try {
             if (t.cancelled) return;
             if (t.written == 0) Files.createDirectories(cache);
@@ -199,13 +199,18 @@ final class DeferredDirectoryCatalog {
                     OpenYsmShowcase.LOGGER.debug("Could not commit encrypted directory cache for {}", t.entry.modelId, e);
                 }
             }
+        } catch (OutputLimitException limit) {
+            // Only a checked download can make this decision; a local cache miss still falls back to the server.
+            overLimit = true;
+            OpenYsmShowcase.LOGGER.debug("Directory model {} exceeds the decoded cache limit", t.entry.modelId);
         } catch (Exception e) {
             OpenYsmShowcase.LOGGER.debug("Could not prepare directory model {}", t.entry.modelId, e);
         } finally {
             if (!awaitingNext || t.cancelled) deleteTemporary(t);
         }
         ModelAssembly result = loaded;
-        Minecraft.getInstance().execute(() -> finish(t, result));
+        boolean decodeLimitExceeded = overLimit;
+        Minecraft.getInstance().execute(() -> finish(t, result, decodeLimitExceeded));
     }
 
     private ModelAssembly build(Transfer t, byte[] clientBytes) throws Exception {
@@ -216,6 +221,10 @@ final class DeferredDirectoryCatalog {
     }
 
     private void finish(Transfer t, ModelAssembly loaded) {
+        finish(t, loaded, false);
+    }
+
+    private void finish(Transfer t, ModelAssembly loaded, boolean decodeLimitExceeded) {
         if (active != t) {
             if (loaded != null) ClientModelManager.releaseModelAssembly(loaded);
             return;
@@ -227,9 +236,9 @@ final class DeferredDirectoryCatalog {
             pending.clear();
             return;
         }
-        if (loaded == null) retryAt.put(t.entry.modelId, System.nanoTime() + RETRY_DELAY);
+        if (loaded == null) retry.failed(t.entry.modelId, System.nanoTime(), decodeLimitExceeded);
         else {
-            retryAt.remove(t.entry.modelId);
+            retry.loaded(t.entry.modelId);
             ready.add(t.entry.modelId);
             ClientModelManager.installDirectoryAssembly(this, t.entry.modelId, loaded);
         }
