@@ -1,6 +1,7 @@
 package org.openysm.showcase;
 
 import org.openysm.showcase.geckolib3.geo.NativeModelRenderer;
+import org.openysm.showcase.geckolib3.geo.render.built.CrowdMeshSimplifier;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoBone;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoModel;
 import org.openysm.showcase.resource.models.GeometryDescription;
@@ -86,10 +87,71 @@ public final class NativeSmoke {
         check(!draw(mesh, new Recorder(), matrices, animation, 0), "released cache falls back");
         mesh.freeNativeCache();
         System.out.println(requireNative ? "OpenYSM JNI smoke: native geometry matches Java" : "OpenYSM JNI smoke: disabled, Java geometry verified");
+        reducedGeometry(requireNative);
         if (args.length > 1 && args[1].equals("pressure")) {
             forwardParents(requireNative);
             pressure(requireNative);
         }
+    }
+
+    private static void reducedGeometry(boolean requireNative) throws ReflectiveOperationException {
+        var root = square(-1, 1, false);
+        var child = square(0, 2, true);
+        for (int i = 0; i < 32; i++) {
+            var detail = square(-1, 1, false).cubes.getFirst();
+            var points = detail.quads.getFirst().positions;
+            for (int axis = 0; axis < points.length; axis++) points[axis] *= .1f;
+            root.cubes.add(detail);
+        }
+        var translucent = square(-1, 1, false).cubes.getFirst();
+        translucent.quads.getFirst().isTranslucent = true;
+        root.cubes.add(translucent);
+        // Most detail belongs to one bone; just dropping whole bones cannot optimize this model safely.
+        GeoModel full = makeMesh(List.of(root, child));
+        GeoModel reduced = CrowdMeshSimplifier.simplify(full);
+        check(reduced != full && full.bakedBones().getFirst().cubes.size() == 34,
+                "far mesh does not mutate the original");
+        check(reduced.bakedBones().getFirst().cubes.equals(List.of(root.cubes.getFirst(), translucent))
+                        && reduced.bakedBones().get(1).parentIdx == 0 && reduced.bakedBones().get(1).glow,
+                "far mesh preserves authored material, order, hierarchy and glow");
+        var small = makeMesh();
+        check(CrowdMeshSimplifier.simplify(small) == small, "small meshes reuse their original geometry");
+        float[] animation = new float[24];
+        Arrays.fill(animation, 6, 9, 1f);
+        Arrays.fill(animation, 18, 21, 1f);
+        animation[3] = -16;
+        animation[16] = 16;
+        PoseStack pose = new PoseStack();
+        pose.translate(3, 2, 1);
+        float[] matrices = new float[48];
+        pose.last().pose().get(matrices, 0);
+        pose.last().normal().get(matrices, 16);
+        new Matrix4f().get(matrices, 32);
+        Recorder near = javaDraw(full, pose, animation, 0);
+        Recorder far = javaDraw(reduced, pose, animation, 0);
+        check(near.out.size() == 140 && far.out.size() == 12, "far mesh emits fewer vertices");
+        Recorder expected = new Recorder();
+        expected.out.addAll(near.out.subList(0, 4));
+        expected.out.addAll(near.out.subList(132, 140));
+        compare(expected, far);
+        compare(near, javaDraw(full, pose, animation, 0));
+        if (requireNative) {
+            try {
+                for (GeoModel mesh : List.of(full, reduced)) {
+                    mesh.buildNativeCache();
+                    for (int mask : new int[]{0, GeoModel.CULLABLE, GeoModel.TWO_SIDED}) {
+                        Recorder nativeDraw = new Recorder();
+                        check(draw(mesh, nativeDraw, matrices, animation, mask), "native subset draw");
+                        compare(javaDraw(mesh, pose, animation, mask), nativeDraw);
+                    }
+                }
+            } finally {
+                reduced.freeNativeCache();
+                full.freeNativeCache();
+            }
+        }
+        System.out.printf("Crowd geometry smoke (%s): %d -> %d vertices, retained surfaces unchanged.%n",
+                requireNative ? "JNI and Java" : "Java", near.out.size(), far.out.size());
     }
 
     private static void forwardParents(boolean requireNative) throws ReflectiveOperationException {

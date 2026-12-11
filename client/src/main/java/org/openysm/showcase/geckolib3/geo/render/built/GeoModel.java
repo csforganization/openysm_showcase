@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.List;
+import java.util.function.IntFunction;
 
 /**
  * Bedrock的.geo模型文件
@@ -138,13 +139,20 @@ public class GeoModel {
 
     /** Creates a render-only mesh with the original bone indices and selected surfaces. */
     public GeoModel geometrySubset(BitSet selection) {
+        return geometrySubset(index -> selection.get(index) || bakedBones.get(index).cubes.isEmpty()
+                ? null : List.of());
+    }
+
+    /** A null selection shares the baked bone; an empty list keeps only its transform. */
+    GeoModel geometrySubset(IntFunction<List<BakedCube>> surfaces) {
         String[][] noLocators = new String[35][];
         Arrays.fill(noLocators, new String[0]);
         var mesh = new GeoModel(bones.toArray(GeoBone[]::new), noLocators, new boolean[3], properties, translucentTexture);
         var selected = new ArrayList<BakedBone>(bakedBones.size());
         for (int i = 0; i < bakedBones.size(); i++) {
             var bone = bakedBones.get(i);
-            if (selection.get(i) || bone.cubes.isEmpty()) {
+            List<BakedCube> cubes = surfaces.apply(i);
+            if (cubes == null) {
                 selected.add(bone);
             } else {
                 var transform = new BakedBone();
@@ -157,10 +165,21 @@ public class GeoModel {
                 transform.rotY = bone.rotY;
                 transform.rotZ = bone.rotZ;
                 transform.partMask = bone.partMask;
+                transform.glow = bone.glow;
+                transform.cubes = cubes;
                 selected.add(transform);
             }
         }
-        mesh.setBakedBones(selected);
+        // The source already validated the hierarchy and resolved inherited masks. Reusing its
+        // order avoids touching shared baked bones when the subset is prepared on a worker.
+        mesh.evaluationOrder = evaluationOrder;
+        mesh.firstPersonBackground = firstPersonBackground;
+        mesh.bakedBones = List.copyOf(selected);
+        for (BakedBone bone : mesh.bakedBones) {
+            for (BakedCube cube : bone.cubes) {
+                if (!cube.quads.isEmpty()) mesh.surfaceKinds |= cube.cullable ? CULLABLE : TWO_SIDED;
+            }
+        }
         return mesh;
     }
 
