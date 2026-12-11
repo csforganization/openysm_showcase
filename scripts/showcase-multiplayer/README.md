@@ -141,10 +141,10 @@ Launch one fresh dedicated server and one fresh viewer per mode. The viewer sees
 24 real Tsumugi maids sharing six opaque, deterministic public directory models.
 Only the crowd trigger is enabled in LOD modes. The near body remains full; the
 fixture requires all 24 body submissions and detects draws for their selected
-meshes on the requested backend in the steady window. It checks that the near
-maid samples a pose each frame and only animation LOD reduces far pose samples.
-The source mod directory is read-only and the server binds only to the isolated
-loopback namespace.
+meshes on the requested backend in the steady window. It checks the requested
+pose detail separately from actual samples: the near maid stays full-detail and
+still follows the normal refresh limiter. The source mod directory is read-only
+and the server binds only to the isolated loopback namespace.
 
 ```sh
 for mode in off animation geometry both; do
@@ -161,11 +161,24 @@ wall time between consecutive render completions (software OpenGL at 640×480), 
 GPU-only time. The client draws an ordinary maid for 40 frames, then turns away
 while the server spawns the crowd. The cold window starts when it turns back, with
 all maids already tracked and no public crowd model installed. It includes any
-public directory transfer and background model construction, but only synchronous
-texture decode/upload, directory installation and full native-cache packing are
-separately timed. The steady window is the last 80 of 360 capture frames; its p99
-is also its maximum. Mesh vertices are counted from the selected body meshes, not
-from compositor pixels or driver output.
+public directory transfer and background model construction. The render-thread
+texture duration and its nested GPU upload are timed separately, along with directory
+installation and native-cache packing (the latter excludes time waiting for its lock).
+The steady window is the last 80 captured frames; its p99 is also its maximum. Mesh
+vertices are counted from the selected body meshes, not from driver output.
+
+Use `--crowd-texture-size 2048` to change only the textures or
+`--crowd-mesh-details 64` to increase the grid to 1,041 cubes per model with the
+standard 256×256 textures. Both large workloads continue through 160 consecutive
+frames with all bodies at the requested mesh detail, up to the capture limit.
+For a client candidate that moves large texture decoding off the render thread,
+add `--crowd-expect-worker-textures` to the texture run. It checks that all six
+large uploads use images decoded off-thread and none come from the synchronous
+path. It does not count worker elapsed time as render time. Add
+`--crowd-test-worker-retry` to inject a single worker failure in a separate run;
+all 24 bodies must still become drawable without reconnecting. The 1024×1024
+player and maid LOOK replacement scenarios separately exercise cutover after a
+delayed pull.
 
 Add `--crowd-verify-motion` to exercise ordinary timeline events during pose reuse,
 actual submitted pose motion, and full sampling where a model reads a bone or

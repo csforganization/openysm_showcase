@@ -12,6 +12,7 @@ import org.openysm.showcase.publication.LookProtocol.Playback;
 import java.util.function.Consumer;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.client.model.ModelAssemblyFactory;
+import org.openysm.showcase.client.upload.UploadManager;
 import org.openysm.showcase.geckolib3.core.AnimatableEntity;
 import org.openysm.showcase.geckolib3.core.builder.ILoopType;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
@@ -190,12 +191,21 @@ public final class ShowcaseModels {
         var previous = APPLIED.get(cap);
         boolean modelChanged = cap.getModelAssembly() != assembly || !cap.isModelReady() || !cap.isModelInitialized()
                 || !model.equals(cap.getModelId()) || cap.hasTransientModel() != transientBody;
+        boolean textureChanged = look != previous && !look.texture().isEmpty() && !look.texture().equals(cap.currentTextureName);
+        if (cap.getEntity() != Minecraft.getInstance().player && (modelChanged || textureChanged)
+                && !worldTextureReady(assembly, look.texture(), true)) {
+            // A new skin in the same revision must not stall updates to the animation already playing.
+            if (!modelChanged && previous != null && previous.revision() == look.revision()) {
+                applyState(cap, look.revision(), playback(look));
+            }
+            return false;
+        }
         if (modelChanged || look != previous) cap.awaitAsyncResult();
         if (modelChanged) {
             cap.clearModelSwitch();
             if (transientBody) cap.initTransientWithTexture(model, assembly, look.texture());
             else cap.initModelWithTexture(model, look.texture());
-        } else if (look != previous && !look.texture().isEmpty() && !look.texture().equals(cap.currentTextureName)) {
+        } else if (textureChanged) {
             cap.setCurrentTexture(look.texture());
         }
         cap.setForceDisabled(false);
@@ -203,6 +213,10 @@ public final class ShowcaseModels {
         applyState(cap, look.revision(), playback(look));
         APPLIED.put(cap, look);
         return true;
+    }
+
+    static boolean worldTextureReady(ModelAssembly assembly, String texture, boolean request) {
+        return UploadManager.prepareWorldTexture(assembly.getAnimationBundle().textureForRender(texture), request);
     }
 
     /** Called only at a real world submit seam, after the normal player visibility check. */
@@ -220,13 +234,18 @@ public final class ShowcaseModels {
         PlayerCapability cap = PlayerCapability.get(player).orElse(null);
         if (cap == null) return false;
         if (assembly != null && bind(cap, look, assembly, custom ? "showcase:" + look.sha256() : look.model(), custom)) return true;
-        if (replacement(look) && applied(player) != null) return true;
+        var shown = applied(player);
+        if (shown != null && (replacement(look) || (shown.kind() == look.kind() && shown.revision() == look.revision()
+                && shown.model().equals(look.model()) && (assembly != null || ClientModelManager.isDirectoryModelDeferred(look.model()))))) {
+            return true;
+        }
         var policy = ShowcaseClient.policy();
         String model = policy == null ? "default" : policy.defaultModel();
         String texture = policy == null ? "" : policy.defaultTexture();
         var fallback = directoryAssembly(model);
         if (fallback == null) return false;
-        if (!cap.isModelReady() || !model.equals(cap.getModelId()) || cap.hasTransientModel()) {
+        if (!cap.isModelReady() || cap.getModelAssembly() != fallback || !model.equals(cap.getModelId()) || cap.hasTransientModel()) {
+            if (!worldTextureReady(fallback, texture, true)) return false;
             cap.awaitAsyncResult();
             cap.clearModelSwitch();
             cap.initModelWithTexture(model, texture);

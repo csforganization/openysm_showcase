@@ -181,6 +181,12 @@ public class PlayerModelBundle {
         return this.defaultTexture;
     }
 
+    /** Match LivingAnimatable's displayed texture when no authored name was selected. */
+    public AbstractTexture textureForRender(String name) {
+        var selected = textures.get(name);
+        return selected != null ? selected : textures.getValueAt(0);
+    }
+
     public Consumer<CustomPlayerEntity> getPlayerControllerInstaller() {
         return this.playerControllerInstaller;
     }

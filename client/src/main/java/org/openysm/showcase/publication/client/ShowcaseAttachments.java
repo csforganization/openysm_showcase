@@ -83,7 +83,7 @@ public final class ShowcaseAttachments {
                     || (maid.isInvisibleTo(client.player) && !client.shouldEntityAppearGlowing(maid))) {
                 return clear(capability);
             }
-            var look = observe ? ShowcaseMaidClient.renderLook(maid) : ShowcaseMaidClient.peekLook(maid);
+            var look = ShowcaseMaidClient.attachmentLook(maid, observe);
             if (look == null) return clear(capability);
             return bind(capability, maid, look.revision(), look.assembly(), ShowcaseMaidClient.playback(maid).values(), observe);
         }

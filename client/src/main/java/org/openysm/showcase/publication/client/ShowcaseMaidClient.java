@@ -257,23 +257,36 @@ public final class ShowcaseMaidClient {
 
     public static @Nullable RenderLook renderLook(TamableAnimal maid) {
         var session = ShowcaseClient.maids();
-        return session == null ? null : session.observe(maid);
+        return session == null ? null : session.observe(maid, true);
     }
 
     public static @Nullable RenderLook peekLook(TamableAnimal maid) {
+        return peekLook(maid, true);
+    }
+
+    static @Nullable RenderLook attachmentLook(TamableAnimal maid, boolean observe) {
+        if (!observe) return peekLook(maid, false);
+        var session = ShowcaseClient.maids();
+        return session == null ? null : session.observe(maid, false);
+    }
+
+    private static @Nullable RenderLook peekLook(TamableAnimal maid, boolean body) {
         var session = ShowcaseClient.maids();
         if (session == null || !MaidIntegration.isMaid(maid) || session.client.player == null
                 || session.client.level != maid.level() || maid.isRemoved()
                 || session.client.level.getEntity(maid.getId()) != maid) return null;
-        return session.visibleLook(maid, session.ref(maid), false);
+        return session.visibleLook(maid, session.ref(maid), false, body);
     }
 
     public static void submitted(TamableAnimal maid, RenderLook rendered) {
         var session = ShowcaseClient.maids();
         var ref = session == null ? null : session.ref(maid);
         if (ref != null && hasBody(ref.look) && ref.look.revision() == rendered.revision()) {
-            ref.shown = ref.look;
-            ref.shownPlayback = ref.playback;
+            var requested = renderLook(rendered.model(), ref.look.texture(), rendered.assembly(), rendered.revision());
+            if (requested != null && requested.texture().equals(rendered.texture())) {
+                ref.shown = ref.look;
+                ref.shownPlayback = ref.playback;
+            }
         }
     }
 
@@ -683,7 +696,7 @@ public final class ShowcaseMaidClient {
                 && client.level.getEntity(maid.getId()) == maid ? ref : null;
     }
 
-    private @Nullable RenderLook observe(TamableAnimal maid) {
+    private @Nullable RenderLook observe(TamableAnimal maid, boolean body) {
         if (client.level != maid.level() || client.player == null || maid.isRemoved()
                 || client.level.getEntity(maid.getId()) != maid) return null;
         Ref ref = ref(maid);
@@ -691,14 +704,31 @@ public final class ShowcaseMaidClient {
             ref.entity = maid;
             ref.seen = connection.tickNow();
         }
-        return visibleLook(maid, ref, true);
+        return visibleLook(maid, ref, true, body);
     }
 
-    private @Nullable RenderLook visibleLook(TamableAnimal maid, @Nullable Ref ref, boolean requestDirectory) {
+    private @Nullable RenderLook visibleLook(TamableAnimal maid, @Nullable Ref ref, boolean requestDirectory, boolean body) {
         if (client.player == null || maid.isInvisibleTo(client.player)) return null;
         var ready = resolveWorld(maid, ref == null ? null : ref.look, requestDirectory);
+        if (body && ref != null && hasBody(ref.look) && mode(maid.getUUID(), ref.look) == Mode.PUBLIC) {
+            boolean waitingForTexture = ready != null
+                    && !ShowcaseModels.worldTextureReady(ready.assembly(), ready.texture(), requestDirectory);
+            boolean waitingForDirectory = ready == null && ref.look.sha256().isEmpty()
+                    && ClientModelManager.isDirectoryModelDeferred(ref.look.model());
+            if (waitingForTexture || waitingForDirectory) {
+                // A directory refresh or a skin edit can be pending without a new publication revision.
+                String pendingModel = ready == null ? ref.look.model() : ready.model();
+                if (ref.shown != null && samePublication(ref.shown, ref.look) && maid instanceof MaidRenderAttachment attachment) {
+                    var current = attachment.openysm_showcase$getAnimatable();
+                    if (current != null && current.isModelReady() && pendingModel.equals(current.getModelId())) {
+                        return new RenderLook(pendingModel, current.getCurrentTextureName(), current.getModelAssembly(), ref.shown.revision());
+                    }
+                }
+                ready = null;
+            }
+        }
         if (ready != null || ref == null || ref.shown == null || !hasBody(ref.look)
-                || ref.shown.revision() == ref.look.revision()) return ready;
+                || (ref.shown.revision() == ref.look.revision() && ref.shown.texture().equals(ref.look.texture()))) return ready;
         return resolve(maid.getUUID(), ref.shown, false);
     }
 

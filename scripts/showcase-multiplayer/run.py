@@ -176,7 +176,7 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
         metadata["entrypoints"]["client"].pop()
     if mode == "crowd-bench":
         metadata["entrypoints"]["client"].pop()
-        mixins["client"] = ["CrowdBenchFrameMixin", "CrowdBenchMaidMixin", "CrowdBenchPoseMixin", "CrowdBenchBackendMixin",
+        mixins["client"] = ["CrowdBenchFrameMixin", "CrowdBenchMaidMixin", "CrowdBenchPoseMixin", "CrowdBenchTierMixin", "CrowdBenchBackendMixin",
                              "CrowdBenchWarmMixin", "CrowdColdTextureMixin", "CrowdColdNativeCacheMixin",
                              "CrowdColdDirectoryInstallMixin"]
     if mode == "lod-player":
@@ -393,6 +393,14 @@ def main():
     parser.add_argument("--maid-model", type=Path, metavar="YSM", help="With --maid-mod, replay sitting and standing using a supplied .ysm in an isolated client.")
     parser.add_argument("--crowd-bench", choices=("off", "animation", "geometry", "both"),
                         help="With --maid-mod or --cfs-mods, measure one fixed 24-maid scene in a fresh JVM.")
+    parser.add_argument("--crowd-texture-size", type=int, choices=(256, 1024, 2048), default=256,
+                        help="Square fixture texture size; the crowd geometry and camera are unchanged.")
+    parser.add_argument("--crowd-mesh-details", type=int, choices=(8, 64), default=8,
+                        help="Detail cubes per fixture strand; the texture size and camera are unchanged.")
+    parser.add_argument("--crowd-expect-worker-textures", action="store_true",
+                        help="Require every uploaded large crowd texture to have been decoded off the render thread.")
+    parser.add_argument("--crowd-test-worker-retry", action="store_true",
+                        help="Fail one background texture decode and require the visible crowd to recover without a reload.")
     parser.add_argument("--crowd-verify-motion", action="store_true",
                         help="Use timeline and effectful bone expressions to verify animation LOD in the crowd scene.")
     parser.add_argument("--crowd-verify-policy", action="store_true",
@@ -439,6 +447,14 @@ def main():
         parser.error("--crowd-bench requires split JARs, --evidence-dir and a maid source; do not combine scenarios")
     if args.lod_player_smoke and (not args.server_mod or not args.evidence_dir or args.evidence_dir.exists()):
         parser.error("--lod-player-smoke requires split JARs and a new --evidence-dir")
+    if args.crowd_texture_size != 256 and not args.crowd_bench:
+        parser.error("--crowd-texture-size requires --crowd-bench")
+    if args.crowd_mesh_details != 8 and not args.crowd_bench:
+        parser.error("--crowd-mesh-details requires --crowd-bench")
+    if args.crowd_expect_worker_textures and (not args.crowd_bench or args.crowd_texture_size == 256):
+        parser.error("--crowd-expect-worker-textures requires --crowd-bench and --crowd-texture-size 1024 or 2048")
+    if args.crowd_test_worker_retry and not args.crowd_expect_worker_textures:
+        parser.error("--crowd-test-worker-retry requires --crowd-expect-worker-textures")
     if args.crowd_verify_motion and not args.crowd_bench:
         parser.error("--crowd-verify-motion requires --crowd-bench")
     if args.crowd_verify_policy and (args.crowd_bench != "both" or args.crowd_verify_motion):
@@ -887,7 +903,8 @@ def run(args, work):
                 raise RuntimeError(f"Invalid cached audio asset {asset}")
         if args.crowd_bench:
             from crowd_bench import stage_crowd
-            crowd_subjects = stage_crowd(serv_dir, client_dirs["ViewerA"], args.crowd_bench, args.crowd_verify_motion)
+            crowd_subjects = stage_crowd(serv_dir, client_dirs["ViewerA"], args.crowd_bench,
+                                         args.crowd_verify_motion, args.crowd_texture_size, args.crowd_mesh_details)
         elif args.lod_player_smoke:
             from lod_player import stage_player_lod
             stage_player_lod(serv_dir, client_dirs["ViewerA"])
@@ -921,7 +938,8 @@ def run(args, work):
         elif maid:
             from scenario import make_maid_models
             make_maid_models(client_dirs["Publisher"], sound)
-            make_model(client_dirs["Publisher"], name="maid-cutover", size=32, seed=1210)
+            # Large enough to exercise the deferred decode after the LOOK download barrier is released.
+            make_model(client_dirs["Publisher"], name="maid-cutover", size=1024, seed=1210, opaque_texture=True)
             legacy = client_dirs["Publisher"] / "config/openysm_showcase"
             legacy.mkdir(parents=True, exist_ok=True)
             custom = client_dirs["Publisher"] / "config/openysm_showcase_client/models/custom"
@@ -938,7 +956,7 @@ def run(args, work):
             (legacy / "legacy-model-note.txt").write_bytes(b"fixture user file\n")
         elif args.experience:
             make_model(client_dirs["Publisher"], with_action=True, size=1152, alternate_texture=True)
-            make_model(client_dirs["Publisher"], name="replacement-fixture", size=32, seed=1208)
+            make_model(client_dirs["Publisher"], name="replacement-fixture", size=1024, seed=1208, opaque_texture=True)
             make_model(client_dirs["ViewerA"], name="private-fixture", size=32, alternate_texture=True)
             make_model(serv_dir, name="directory-fixture", size=32, alternate_texture=True, storage="openysm_showcase_server", source_dir="public-models")
             make_model(serv_dir, name="server-private-fixture", size=32, storage="openysm_showcase", source_dir="custom")
@@ -1013,6 +1031,10 @@ def run(args, work):
                  f"-Dshowcase.test.modelMotion={str(args.model_motion).lower()}",
                  f"-Dshowcase.test.crowdMotion={str(args.crowd_verify_motion).lower()}",
                 f"-Dshowcase.test.crowdPolicy={str(args.crowd_verify_policy).lower()}",
+                f"-Dshowcase.test.crowdTextureSize={args.crowd_texture_size}",
+                f"-Dshowcase.test.crowdWorkerRetry={str(args.crowd_test_worker_retry).lower()}",
+                f"-Dshowcase.test.crowdMeshDetails={args.crowd_mesh_details}",
+                f"-Dshowcase.test.crowdReducedGeometry={str(args.crowd_bench in ('geometry', 'both')).lower()}",
                 f"-Dshowcase.test.lodPlayer={str(args.lod_player_smoke).lower()}"]
 
     with ExitStack() as stack:

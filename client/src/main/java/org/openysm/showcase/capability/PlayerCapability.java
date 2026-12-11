@@ -63,6 +63,12 @@ public final class PlayerCapability extends CustomPlayerEntity {
     }
 
     @Override
+    public void tickModel() {
+        // ShowcaseModels applies a remote publication only after its selected texture is ready.
+        if (entity instanceof LocalPlayer || ShowcaseClient.appearance(entity.getUUID()) == null) super.tickModel();
+    }
+
+    @Override
     public PlayerEntityFrameState createPositionTracker(Player player) {
         return new PlayerEntityFrameState(player, player instanceof LocalPlayer);
     }

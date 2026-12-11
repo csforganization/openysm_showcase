@@ -13,7 +13,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class CrowdColdNativeCacheMixin {
     @Unique private long showcase$coldNativeStarted;
 
-    // The synchronized method has already passed the native-available, cache-attempted and empty-mesh guards.
+    // This measures render-thread packing/JNI after the guards and lock acquisition, not any
+    // wait to enter the synchronized renderNative/buildNativeCache methods or work done on a worker.
     @Inject(method = "buildNativeCache()V", at = @At(value = "INVOKE",
             target = "Lorg/openysm/showcase/geckolib3/geo/render/built/GeoModel;packedNativeCacheBytes()J"))
     private void showcase$beginColdNative(CallbackInfo ignored) {

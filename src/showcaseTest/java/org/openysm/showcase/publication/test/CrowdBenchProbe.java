@@ -12,9 +12,19 @@ public final class CrowdBenchProbe {
     private static final int FRAME_COUNT = 360;
     private static final int PREWARM_FRAMES = 40;
     private static final int TRACKED_MAIDS = 25; // one ordinary prewarm and 24 cold custom looks
-    private static final int COLD_STAGES = 3;
+    public static final int COLD_TEXTURE = 0;
+    private static final int COLD_TEXTURE_UPLOAD = 3;
+    private static final int COLD_STAGES = 4;
+    private static final int EXTENDED_MAX_FRAMES = 5_400;
+    private static final int EXTENDED_COMPLETE_FRAMES = 160;
+    private static final int TEXTURE_SIZE = Integer.getInteger("showcase.test.crowdTextureSize", 256);
+    private static final boolean EXTENDED = TEXTURE_SIZE > 256 || Integer.getInteger("showcase.test.crowdMeshDetails", 8) > 8;
+    private static final int EXPECTED_REDUCED_BODIES = Boolean.getBoolean("showcase.test.crowdReducedGeometry")
+            ? TRACKED_MAIDS - 2 : 0;
     private static final double NEAR_DISTANCE_SQUARED = 64.0;
     private static final boolean VIEWER = "ViewerA".equals(System.getProperty("showcase.test.role"));
+    private static final boolean TEST_WORKER_RETRY = Boolean.getBoolean("showcase.test.crowdWorkerRetry");
+    private static boolean injectedWorkerFailure; // only read and written on the single texture worker
 
     private static int pollFrame;
     private static int warmFrames;
@@ -26,6 +36,13 @@ public final class CrowdBenchProbe {
     private static Capture activeFrame;
 
     private CrowdBenchProbe() {}
+
+    public static boolean failFirstWorkerDecode() {
+        if (!VIEWER || !TEST_WORKER_RETRY || injectedWorkerFailure) return false;
+        injectedWorkerFailure = true;
+        Signals.write("crowd-worker-retry", "one worker decode failed before upload");
+        return true;
+    }
 
     public static void beginFrame() {
         if (!VIEWER) return;
@@ -61,8 +78,9 @@ public final class CrowdBenchProbe {
         int maids = 0;
         for (var entity : client.level.entitiesForRendering()) if (entity instanceof EntityMaid) maids++;
         if (maids != TRACKED_MAIDS) return;
-        activeFrame = capture = new Capture(FRAME_COUNT, "crowd-bench-frames", Boolean.getBoolean("showcase.test.crowdMotion"));
-        Signals.write("crowd-bench-started", Integer.toString(FRAME_COUNT));
+        int limit = EXTENDED ? EXTENDED_MAX_FRAMES : FRAME_COUNT;
+        activeFrame = capture = new Capture(limit, "crowd-bench-frames", Boolean.getBoolean("showcase.test.crowdMotion"));
+        Signals.write("crowd-bench-started", Integer.toString(limit));
     }
 
     public static void endFrame() {
@@ -81,7 +99,12 @@ public final class CrowdBenchProbe {
         // End-to-end render cadence, assigned to the frame just completed; first row has no preceding sample.
         current.intervals[index] = index == 0 ? 0 : now - current.previousEnd;
         current.previousEnd = now;
-        if (current.frame == current.length) {
+        if (current.length == EXTENDED_MAX_FRAMES) {
+            boolean ready = current.nearBodies[index] == 1 && current.farBodies[index] == TRACKED_MAIDS - 2
+                    && current.reducedBodies[index] == EXPECTED_REDUCED_BODIES && current.nearReducedBodies[index] == 0;
+            current.readyFrames = ready ? current.readyFrames + 1 : 0;
+        }
+        if (current.frame == current.length || current.readyFrames == EXTENDED_COMPLETE_FRAMES) {
             finished = true;
             capture = null;
             Signals.write(current.filename, current.csv());
@@ -109,6 +132,22 @@ public final class CrowdBenchProbe {
         current.coldNanos[stage][current.frame] += nanos;
     }
 
+    public static boolean isLargeTexture(int width, int height) {
+        return TEXTURE_SIZE > 256 && width == TEXTURE_SIZE && height == TEXTURE_SIZE;
+    }
+
+    public static void coldTextureUpload(long nanos, boolean large, boolean synchronous, boolean worker) {
+        var current = capture;
+        if (current == null) return;
+        coldStage(COLD_TEXTURE_UPLOAD, nanos);
+        if (large) {
+            int index = current.frame;
+            current.largeUploads[index]++;
+            if (synchronous) current.largeSync[index]++;
+            else if (worker) current.largeWorker[index]++;
+        }
+    }
+
     public static void evaluated(ShowcaseMaidAnimatable maid, AnimationContext<?> context, boolean tick, boolean sampled) {
         var current = activeFrame;
         if (current != null && current.motion != null) current.motion.evaluated(current.frame, maid, context, tick, sampled);
@@ -130,6 +169,14 @@ public final class CrowdBenchProbe {
         if (current.motion != null) current.motion.submitted(index, id, selected, transform, rootOffset);
     }
 
+    public static void poseTier(double distanceSquared, boolean reduced) {
+        var current = activeFrame;
+        if (current != null && reduced) {
+            current.reducedPoses[current.frame]++;
+            if (distanceSquared < NEAR_DISTANCE_SQUARED) current.nearReducedPoses[current.frame]++;
+        }
+    }
+
     public static void poseSample(double distanceSquared) {
         var current = activeFrame;
         if (current != null) {
@@ -146,30 +193,43 @@ public final class CrowdBenchProbe {
     }
 
     private static final class Capture {
-        final long[] intervals = new long[FRAME_COUNT];
-        final int[] nearBodies = new int[FRAME_COUNT];
-        final int[] farBodies = new int[FRAME_COUNT];
-        final int[] reducedBodies = new int[FRAME_COUNT];
-        final int[] nearReducedBodies = new int[FRAME_COUNT];
-        final long[] meshVertices = new long[FRAME_COUNT];
-        final int[] poseSamples = new int[FRAME_COUNT];
-        final int[] nearPoseSamples = new int[FRAME_COUNT];
-        final int[][] coldCounts = new int[COLD_STAGES][FRAME_COUNT];
-        final long[][] coldNanos = new long[COLD_STAGES][FRAME_COUNT];
-        final int[] nativeDraws = new int[FRAME_COUNT];
-        final int[] javaDraws = new int[FRAME_COUNT];
+        final long[] intervals;
+        final int[] nearBodies, farBodies, reducedBodies, nearReducedBodies;
+        final long[] meshVertices;
+        final int[] poseSamples, nearPoseSamples, reducedPoses, nearReducedPoses, nativeDraws, javaDraws;
+        final int[][] coldCounts;
+        final long[][] coldNanos;
+        final int[] largeUploads, largeSync, largeWorker;
         final CrowdBenchMotion motion;
         final Reference2LongOpenHashMap<GeoModel> meshVertexCounts = new Reference2LongOpenHashMap<>(32);
         final int length;
         final String filename;
         int frame;
+        int readyFrames;
         int revealFrame = -1;
         long previousEnd;
 
         Capture(int length, String filename, boolean motion) {
-            if (length < 1 || length > FRAME_COUNT) throw new IllegalArgumentException("Invalid capture length " + length);
+            if (length < 1 || length > EXTENDED_MAX_FRAMES) throw new IllegalArgumentException("Invalid capture length " + length);
             this.length = length;
             this.filename = filename;
+            intervals = new long[length];
+            nearBodies = new int[length];
+            farBodies = new int[length];
+            reducedBodies = new int[length];
+            nearReducedBodies = new int[length];
+            meshVertices = new long[length];
+            poseSamples = new int[length];
+            nearPoseSamples = new int[length];
+            reducedPoses = new int[length];
+            nearReducedPoses = new int[length];
+            nativeDraws = new int[length];
+            javaDraws = new int[length];
+            coldCounts = new int[COLD_STAGES][length];
+            coldNanos = new long[COLD_STAGES][length];
+            largeUploads = new int[length];
+            largeSync = new int[length];
+            largeWorker = new int[length];
             this.motion = motion ? new CrowdBenchMotion(length) : null;
         }
 
@@ -188,12 +248,14 @@ public final class CrowdBenchProbe {
         }
 
         String csv() {
-            var csv = new StringBuilder(length * 100);
+            var csv = new StringBuilder(frame * 110);
             csv.append("frame,interval_ns,near_bodies,far_bodies,reduced_bodies,mesh_vertices,pose_samples,near_reduced_bodies,native_draws,java_draws,near_pose_samples")
-                    .append(",revealed,texture_count,texture_ns,native_cache_count,native_cache_ns,directory_install_count,directory_install_ns");
+                    .append(",revealed,texture_count,texture_ns,native_cache_count,native_cache_ns,directory_install_count,directory_install_ns")
+                    .append(",texture_upload_count,texture_upload_ns,reduced_pose_bodies,near_reduced_pose_bodies")
+                    .append(",texture_large_upload_count,texture_large_sync_count,texture_large_worker_count");
             if (motion != null) csv.append(CrowdBenchMotion.COLUMNS);
             csv.append('\n');
-            for (int i = 0; i < length; i++) {
+            for (int i = 0; i < frame; i++) {
                 csv.append(i + 1).append(',').append(intervals[i]).append(',')
                         .append(nearBodies[i]).append(',').append(farBodies[i]).append(',').append(reducedBodies[i]).append(',')
                         .append(meshVertices[i]).append(',').append(poseSamples[i]).append(',')
@@ -203,6 +265,8 @@ public final class CrowdBenchProbe {
                 for (int stage = 0; stage < COLD_STAGES; stage++) {
                     csv.append(',').append(coldCounts[stage][i]).append(',').append(coldNanos[stage][i]);
                 }
+                csv.append(',').append(reducedPoses[i]).append(',').append(nearReducedPoses[i])
+                        .append(',').append(largeUploads[i]).append(',').append(largeSync[i]).append(',').append(largeWorker[i]);
                 if (motion != null) motion.append(csv, i);
                 csv.append('\n');
             }

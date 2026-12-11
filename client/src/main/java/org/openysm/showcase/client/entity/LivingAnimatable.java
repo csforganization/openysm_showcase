@@ -264,8 +264,8 @@ public abstract class LivingAnimatable<T extends LivingEntity> extends GeoEntity
 
         public TexturedModelWrapper(ModelAssembly modelAssembly, boolean isActive, boolean collectAllTextures, boolean registerImmediately, int textureResolution) {
             super(modelAssembly, isActive);
-            AbstractTexture abstractTexture = modelAssembly.getAnimationBundle().getTextures().get(LivingAnimatable.this.currentTextureName);
-            this.currentTexture = UploadManager.getOrCreateLocatableWithSize(abstractTexture != null ? abstractTexture : modelAssembly.getAnimationBundle().getDefaultTexture(), registerImmediately, textureResolution);
+            AbstractTexture selected = modelAssembly.getAnimationBundle().textureForRender(LivingAnimatable.this.currentTextureName);
+            this.currentTexture = UploadManager.getOrCreateLocatableWithSize(selected, registerImmediately, textureResolution);
             this.textureResolution = textureResolution;
             if (collectAllTextures) {
                 this.allTextures = new ArrayList();
