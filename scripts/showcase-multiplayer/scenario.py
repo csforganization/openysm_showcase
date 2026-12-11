@@ -19,7 +19,7 @@ LOW_UPLOAD_BYTES = 1 << 17
 
 
 def make_model(instance, name="showcase-fixture", with_action=False, storage="openysm_showcase_client", sound=None,
-               size=256, seed=1206, alternate_texture=False, source_dir="custom"):
+               size=256, seed=1206, alternate_texture=False, source_dir="custom", opaque_texture=False):
     """Generate a legacy folder model with a small multi-window runtime texture."""
     root = instance / "config" / storage
     if storage == "openysm_showcase_client":
@@ -39,7 +39,13 @@ def make_model(instance, name="showcase-fixture", with_action=False, storage="op
     for name in ("main.json", "arm.json"):
         (model / name).write_text(json.dumps(geometry), encoding="utf-8")
     rng = random.Random(seed)
-    pixels = b"".join(b"\0" + rng.randbytes(size * 4) for _ in range(size))
+    def row():
+        rgba = bytearray(rng.randbytes(size * 4))
+        if opaque_texture:
+            rgba[3::4] = b"\xff" * size
+        return b"\0" + rgba
+
+    pixels = b"".join(row() for _ in range(size))
 
     def png_chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))

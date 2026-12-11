@@ -135,6 +135,34 @@ The maid variant uses the real Tsumugi server and clients. The real picker shows
 
 The harness runs on Linux loopback clients. Sound observations verify that the model audio player accepted and queued the stream and that Tsumugi's sound instance returned the expected eligibility.
 
+## World-render LOD benchmark
+
+Launch one fresh dedicated server and one fresh viewer per mode. The viewer sees
+24 real Tsumugi maids sharing six opaque, deterministic public directory models.
+Only the crowd trigger is enabled in LOD modes. The near body remains full; the
+fixture requires all 24 body submissions and detects draws for their selected
+meshes on the requested backend in the steady window. The source mod directory
+is read-only and the server binds only to the
+isolated loopback namespace.
+
+```sh
+for mode in off animation geometry both; do
+  python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" \
+    --maid-mod "$TSUMUGI" --maid-config-api "$FORGE_CONFIG_API" --native \
+    --crowd-bench "$mode" --evidence-dir "evidence/lod-native-$mode" || break
+done
+```
+
+Repeat without `--native` for Java. Run comparisons sequentially on the same host;
+repeat in reversed order before making strong timing claims. Each evidence directory
+contains per-frame CSV (`crowd-bench-frames`) and `crowd-report.json`. The metric is
+wall time between consecutive render completions (software OpenGL at 640×480), not
+GPU-only time. The cold window starts before spawning the real bodies and includes
+Tsumugi initialization, tracking and public directory transfer, not just Showcase
+texture or mesh preparation. The steady window is the final 80 of 240 capture
+frames. Its p99 is also its maximum. Mesh vertices are counted from the actual
+selected body meshes, not from compositor pixels or driver output.
+
 ## Package-stage benchmark
 
 Compare the released JARs in isolated JDK 25 JVMs. The standalone fixture runs

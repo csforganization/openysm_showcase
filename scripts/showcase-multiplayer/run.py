@@ -127,8 +127,13 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
     classes = work / f"fixture-classes-{mode}"
     source = SOURCES / "oldPeer" if mode == "old-peer" else SOURCES
     files = sorted((source / "java").rglob("*.java"))
-    if mode != "maid":
-        files = [file for file in files if not file.name.startswith("Maid")]
+    if mode == "crowd-bench":
+        names = {"ShowcaseGameTest.java", "CfsResurrectionFixture.java", "CfsMaidStorageFixture.java",
+                 "FixtureClient.java", "Signals.java"}
+        files = [file for file in files if file.name in names or file.name.startswith("CrowdBench")]
+    else:
+        files = [file for file in files if not file.name.startswith("CrowdBench")
+                 and (mode == "maid" or not file.name.startswith("Maid"))]
     if mode == "old-peer":
         files.append(next((SOURCES / "java").rglob("Signals.java")))
     elif mode == "release-smoke":
@@ -168,6 +173,9 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
     if mode == "smoke":
         del mixins["client"]
         metadata["entrypoints"]["client"].pop()
+    if mode == "crowd-bench":
+        metadata["entrypoints"]["client"].pop()
+        mixins["client"] = ["CrowdBenchFrameMixin", "CrowdBenchMaidMixin", "CrowdBenchPoseMixin", "CrowdBenchBackendMixin"]
     if mode == "handshake":
         metadata["entrypoints"]["client"][-1] = "org.openysm.showcase.publication.test.HandshakeFixtureClient"
     if mode == "maid":
@@ -376,6 +384,8 @@ def main():
     mode.add_argument("--maid-mod", type=Path, metavar="PATH",
                       help="Verify real per-maid appearance with the Tsumugi 1.0.24+mc26.2 JAR.")
     parser.add_argument("--maid-model", type=Path, metavar="YSM", help="With --maid-mod, replay sitting and standing using a supplied .ysm in an isolated client.")
+    parser.add_argument("--crowd-bench", choices=("off", "animation", "geometry", "both"),
+                        help="With --maid-mod or --cfs-mods, measure one fixed 24-maid scene in a fresh JVM.")
     parser.add_argument("--maid-item-smoke", action="store_true", help="With --maid-mod or --cfs-mods, verify the dedicated server received a creative-inventory mod item.")
     parser.add_argument("--maid-resurrection", action="store_true",
                         help="With --cfs-mods --maid-item-smoke, verify native death-film altar revival with and without look expiry.")
@@ -409,10 +419,19 @@ def main():
         parser.error("--appearance-handshake older-server requires --server-mod with an older protocol")
     if args.maid_model and (not args.maid_mod or args.maid_model.suffix.lower() != ".ysm"):
         parser.error("--maid-model requires --maid-mod and a .ysm file")
+    if args.crowd_bench and (not (args.maid_mod or args.cfs_mods) or not args.server_mod or not args.evidence_dir
+                             or any((args.maid_model, args.maid_item_smoke, args.maid_resurrection, args.maid_storage_probe,
+                                     args.bind_smoke, args.lan_split, args.appearance_handshake, args.old_peer, args.coinstall,
+                                     args.release_smoke, args.actions, args.experience, args.local_model, args.staged_upload,
+                                     args.stress_rounds, args.default_mode, args.restart_policy, args.migrate_policy,
+                                     args.player_cache, args.wan))):
+        parser.error("--crowd-bench requires split JARs, --evidence-dir and a maid source; do not combine scenarios")
+    if args.crowd_bench and args.evidence_dir.exists():
+        parser.error("--crowd-bench requires a new evidence directory")
     if args.cfs_mods:
         bundled_motion = args.experience and args.bundled_models and args.model_motion
-        if not args.server_mod or not (args.maid_item_smoke or args.release_smoke or bundled_motion):
-            parser.error("--cfs-mods requires split JARs and the maid-item, release, or bundled model-motion smoke")
+        if not args.server_mod or not (args.maid_item_smoke or args.release_smoke or bundled_motion or args.crowd_bench):
+            parser.error("--cfs-mods requires split JARs and the maid-item, release, bundled motion or crowd benchmark scenario")
         if args.maid_mod or args.maid_config_api or args.minimum_fabric:
             parser.error("--cfs-mods supplies Tsumugi and its dependencies; do not use --maid-mod, --maid-config-api or --minimum-fabric")
         if args.maid_item_smoke and any((args.bind_smoke, args.lan_split, args.appearance_handshake, args.old_peer,
@@ -497,6 +516,7 @@ def export_evidence(work, destination):
         raise RuntimeError("Evidence directory must be outside the isolated instance")
     destination.mkdir(parents=True, exist_ok=False)
     for source in (work / "scenario.txt", work / "cfs-modpack/cfs-modpack.json", *sorted(work.glob("gametest*.xml")),
+                   work / "signals/crowd-bench-frames", work / "crowd-report.json",
                    work / "signals/server-io-stats", work / "signals/maid-resurrection", work / "signals/inspection-custom.png",
                    work / "signals/inspection-renderer-version.png", work / "signals/inspection-transfer-limits.png",
                    work / "signals-restarted/inspection-offline.png",
@@ -688,7 +708,7 @@ def run(args, work):
     java = str(Path(java_home).resolve() / "bin/java") if java_home else "java"
     javac = str(Path(java_home).resolve() / "bin/javac") if java_home else "javac"
     fabric_versions = MINIMUM_FABRIC if args.minimum_fabric else (LOADER, API, GAMETEST)
-    maid = args.maid_mod is not None or (args.cfs_mods is not None and args.maid_item_smoke)
+    maid = args.maid_mod is not None or (args.cfs_mods is not None and (args.maid_item_smoke or args.crowd_bench))
     if cfs:
         fabric_versions = (cfs_modpack.LOADER, cfs_modpack.API, GAMETEST)
     print(f"Fabric Loader {fabric_versions[0]}, Fabric API {fabric_versions[1]}, GameTest {fabric_versions[2]}.", flush=True)
@@ -700,7 +720,7 @@ def run(args, work):
     else:
         maid_mods = copy_maid_mods(args.maid_mod, args.maid_config_api, work) if maid else []
         client_extras = server_extras = [api, *maid_mods]
-    mode = ("release-smoke" if args.release_smoke else "lan-split" if args.lan_split else "maid" if maid
+    mode = ("crowd-bench" if args.crowd_bench else "release-smoke" if args.release_smoke else "lan-split" if args.lan_split else "maid" if maid
             else "smoke" if args.bind_smoke else "actions" if args.actions else "experience" if args.experience
             else "handshake" if args.appearance_handshake else "model-motion" if args.model_motion
             else "restart-policy" if restart_policy or args.default_mode else "current")
@@ -745,7 +765,7 @@ def run(args, work):
     requirements = () if args.appearance_handshake else ("openysm_showcase_core",) if compile_sides else None
     # CFS includes mods that require the normal dedicated lifecycle. Run the
     # same fixture assertions without replacing the server with GameTestServer.
-    regular_dedicated = bool(cfs) and not args.release_smoke
+    regular_dedicated = (bool(cfs) and not args.release_smoke) or bool(args.crowd_bench)
     fixture = build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods, compile_sides, requirements,
                             regular_dedicated=regular_dedicated, maid_storage_probe=args.maid_storage_probe)
     if args.release_smoke:
@@ -786,9 +806,9 @@ def run(args, work):
             config.write_text(f"[showcase]\nAllowUploads = false\nMaxPackedBytes = {packed}\n"
                               "MaxUnpackedBytes = 1572864\nUploadsGlobal = 3\nUploadWindow = 2\n"
                               "PullsPerClient = 1\nPullsGlobal = 5\n", encoding="utf-8")
-    roles = (*ROLES, *STRESS_PUBLISHERS[1:]) if args.stress_rounds else ROLES
+    roles = ("ViewerA",) if args.crowd_bench else (*ROLES, *STRESS_PUBLISHERS[1:]) if args.stress_rounds else ROLES
     client_dirs = {role: work / role for role in roles}
-    max_fps = 20 if args.stress_rounds else 30
+    max_fps = 260 if args.crowd_bench else 20 if args.stress_rounds else 30
     for role, directory in client_dirs.items():
         if args.old_peer and role == "ViewerA":
             setup_instance(directory, [old_mod, api, old_fixture])
@@ -827,14 +847,17 @@ def run(args, work):
         from scenario import (make_model, run_scenario, run_old_peer_scenario, run_actions_scenario,
                               run_experience, run_local_model)
         sound = None
-        if maid and not args.maid_item_smoke or args.actions and not args.action_source:
+        if maid and not args.maid_item_smoke and not args.crowd_bench or args.actions and not args.action_source:
             asset = "minecraft/sounds/random/pop.ogg"
             index = json.loads((assets / "indexes" / f"{asset_index}.json").read_text())
             digest = index["objects"][asset]["hash"]
             sound = (assets / "objects" / digest[:2] / digest).read_bytes()
             if hashlib.sha1(sound).hexdigest() != digest:
                 raise RuntimeError(f"Invalid cached audio asset {asset}")
-        if args.maid_resurrection:
+        if args.crowd_bench:
+            from crowd_bench import stage_crowd
+            crowd_subjects = stage_crowd(serv_dir, client_dirs["ViewerA"], args.crowd_bench)
+        elif args.maid_resurrection:
             make_model(serv_dir, name="cfs-resurrection", size=32,
                        storage="openysm_showcase_server", source_dir="public-models")
             maid_subjects = [uuid.uuid4() for _ in range(2 if args.maid_crash_recovery else 3)]
@@ -1126,6 +1149,9 @@ def run(args, work):
             print(message, flush=True)
         elif args.old_peer:
             run_old_peer_scenario(args, work, signals, watch, marker, wait_for)
+        elif args.crowd_bench:
+            from crowd_bench import run_crowd
+            run_crowd(args, work, signals, watch, marker, wait_for, crowd_subjects)
         elif args.actions:
             run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, action_id, available_port)
         elif args.experience:
