@@ -383,7 +383,7 @@ final class ShowcaseClientTransfers {
         Path file = Files.createTempFile("openysm-showcase-", ".pack");
         boolean keep = false;
         try {
-            var descriptor = LookPackage.pack(source, file, transfer.limits.packedLimit(), MAX_UNPACKED);
+            var descriptor = ShowcaseLookProjection.pack(source, file, transfer.limits.packedLimit(), MAX_UNPACKED);
             if (transfer.cancelled) return null;
             keep = true;
             return new Packed(file, descriptor);
