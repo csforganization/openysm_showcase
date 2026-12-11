@@ -129,8 +129,9 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
                 if (helper != null || !Boolean.getBoolean("showcase.test.maidStorage")) {
                     throw new IllegalStateException("Storage probe requires its isolated dedicated fixture");
                 }
-                if (action.equals("maid-storage-prepare")) CfsMaidStorageFixture.prepare(server);
-                else if (action.startsWith("maid-storage-check ")) {
+                if (action.equals("maid-storage-prepare")) {
+                    if (!CfsMaidStorageFixture.prepare(server)) return false;
+                } else if (action.startsWith("maid-storage-check ")) {
                     if (!CfsMaidStorageFixture.checkReload(server, action.split(" "))) return false;
                 } else throw new IllegalStateException("Unknown storage probe action");
             } else if (action.startsWith("maid-pace ")) {

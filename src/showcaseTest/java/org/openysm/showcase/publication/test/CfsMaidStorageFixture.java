@@ -25,6 +25,8 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.portal.TeleportTransition;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
@@ -46,6 +48,7 @@ public final class CfsMaidStorageFixture {
     private static final InteractionHand HAND = InteractionHand.MAIN_HAND;
     private static final Identifier MAID = id("maid");
     private static final Identifier MINECART = Identifier.parse("minecraft:minecart");
+    private static final String TRANSFER = "dimension-transfer";
 
     private CfsMaidStorageFixture() {}
 
@@ -55,8 +58,11 @@ public final class CfsMaidStorageFixture {
         require(version.equals("1.0.24+mc26.2"), "Storage fixture requires Tsumugi 1.0.24+mc26.2");
     }
 
-    static void prepare(MinecraftServer server) {
+    static boolean prepare(MinecraftServer server) {
         var level = server.overworld();
+        var nether = nether(server);
+        nether.setChunkForced(0, 0, true);
+        if (!nether.areEntitiesLoaded(ChunkPos.ZERO.pack())) return false;
         var owner = owner(server);
 
         var photo = spawn(level, owner, new BlockPos(8, 81, 9), "photo");
@@ -89,14 +95,17 @@ public final class CfsMaidStorageFixture {
                 .equals(id("smart_slab_has_maid")), "The native empty slab did not capture its target");
         var fromSlab = release(level, owner, slab, owner.getItemInHand(HAND), new BlockPos(10, 80, 11), "slab");
 
+        var transferred = teleport(level, nether, owner);
         Signals.write("maid-storage-prepared", String.join(" ", idOf(control), idOf(fromSlab), idOf(fromPhoto),
-                idOf(mounted), cart.getUUID().toString()));
+                idOf(mounted), cart.getUUID().toString(), idOf(transferred)));
+        return true;
     }
 
     static boolean checkReload(MinecraftServer server, String[] ids) {
         var level = server.overworld();
-        // All test maids are placed in this one chunk, loaded by the fixture players.
-        if (!level.areEntitiesLoaded(ChunkPos.ZERO.pack())) return false;
+        var nether = nether(server);
+        // Wait for the players' overworld chunk and the forced Nether chunk to finish loading entities.
+        if (!level.areEntitiesLoaded(ChunkPos.ZERO.pack()) || !nether.areEntitiesLoaded(ChunkPos.ZERO.pack())) return false;
         var owner = owner(server);
         var report = new StringBuilder("CFS Tsumugi 1.0.24+mc26.2; normal stop and world reload.\n");
         var paths = List.of("control", "slab", "photo", "mounted");
@@ -123,8 +132,48 @@ public final class CfsMaidStorageFixture {
                             : mounted ? " retained both markers in its original minecart passenger record.\n"
                             : " retained both markers on direct world reload.\n");
         }
+        checkDestination(level, nether, owner, UUID.fromString(ids[6]), report);
         Signals.write("maid-storage-report", report.toString());
         return true;
+    }
+
+    private static TamableAnimal teleport(ServerLevel source, ServerLevel destination, ServerPlayer owner) {
+        TamableAnimal original = spawn(source, owner, new BlockPos(5, 81, 5), TRANSFER);
+        original.setNoGravity(true);
+        Entity teleported = original.teleport(new TeleportTransition(destination,
+                new Vec3(5.5, 140, 8.5), Vec3.ZERO, 0, 0, TeleportTransition.DO_NOTHING));
+        if (!(teleported instanceof TamableAnimal moved) || !original.isRemoved() || moved == original
+                || moved.level() != destination || destination.getEntity(moved.getUUID()) != moved
+                || !original.getUUID().equals(moved.getUUID()) || !sameOwner(moved, owner)) {
+            throw new IllegalStateException("The native dimension transfer did not replace the same owned maid");
+        }
+        // Fabric transfers both attachments across dimensions without involving item serialization.
+        require(TRANSFER.equals(marker(moved)) && TRANSFER.equals(((AttachmentTarget) moved).getAttached(WRITE_PROOF))
+                        && !((EntityLoadData) moved).isLoadedFromDisk(),
+                "Expected both attachments on Fabric's new entity before saving the destination");
+        return moved;
+    }
+
+    private static void checkDestination(ServerLevel source, ServerLevel destination, ServerPlayer owner, UUID uuid,
+                                         StringBuilder report) {
+        if (!(destination.getEntity(uuid) instanceof TamableAnimal maid) || !maid.isAlive() || !sameOwner(maid, owner)
+                || !((EntityLoadData) maid).isLoadedFromDisk() || !TRANSFER.equals(marker(maid)) || source.getEntity(uuid) != null) {
+            throw new IllegalStateException("The transferred maid did not return only in its destination: " + uuid);
+        }
+        require(TRANSFER.equals(READ_PROOFS.get(uuid)), "The destination record did not retain the world-only marker");
+        report.append(TRANSFER).append(": ").append(uuid)
+                .append(" retained the world-only marker after Fabric's automatic handoff and Nether reload.\n");
+    }
+
+    private static boolean sameOwner(TamableAnimal maid, ServerPlayer player) {
+        var owner = maid.getOwnerReference();
+        return owner != null && owner.getUUID().equals(player.getUUID());
+    }
+
+    private static ServerLevel nether(MinecraftServer server) {
+        var level = server.getLevel(Level.NETHER);
+        require(level != null, "Missing Nether for the isolated dimension transfer");
+        return level;
     }
 
     private static TamableAnimal spawn(ServerLevel level, ServerPlayer owner, BlockPos pos, String proof) {
