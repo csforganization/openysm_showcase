@@ -532,7 +532,7 @@ final class ShowcaseMaidServer {
     }
 
     void tick(long now, int expiryDays) {
-        retryRevivals(now, expiryDays);
+        retryRevivals(now, expiryDays, false);
         for (var editor : editors.entrySet()) {
             Peer peer = editor.getKey();
             PendingUpload pending = editor.getValue().pending;
@@ -579,7 +579,7 @@ final class ShowcaseMaidServer {
             return;
         }
         if (pendingRevivals.containsKey(subject) || conflictingRevivalTarget(maid, death)) return;
-        if (!commitRevival(maid, death) && pendingRevivals.size() < MAX_PENDING_REVIVALS) {
+        if (!commitRevival(maid, death, true) && pendingRevivals.size() < MAX_PENDING_REVIVALS) {
             pendingRevivals.put(subject, new PendingRevival(maid, death, System.nanoTime() + REVIVAL_RETRY_DELAY, REVIVAL_RETRIES));
         }
     }
@@ -589,17 +589,22 @@ final class ShowcaseMaidServer {
         return !target.equals(death.subject()) && files.saved.maidSnapshot(target) != null;
     }
 
-    private boolean commitRevival(TamableAnimal maid, MaidDeath death) {
+    private boolean commitRevival(TamableAnimal maid, MaidDeath death, boolean publish) {
         UUID subject = death.subject();
         Snapshot previous = files.saved.maidSnapshot(subject);
         UUID target = maid.getUUID();
         if (!files.saved.reviveMaid(death, target)) return false;
         committed(subject, previous, null);
-        broadcast(maid, appearance(maid, files.saved.maidSnapshot(target)), null, false);
+        if (publish) broadcast(maid, appearance(maid, files.saved.maidSnapshot(target)), null, false);
         return true;
     }
 
-    private void retryRevivals(long now, int days) {
+    void flushRevivalRetriesOnStop(int days) {
+        retryRevivals(System.nanoTime(), days, true);
+        pendingRevivals.clear();
+    }
+
+    private void retryRevivals(long now, int days, boolean stopping) {
         if (pendingRevivals.isEmpty()) return;
         long wallTime = System.currentTimeMillis();
         int attempted = 0;
@@ -617,9 +622,9 @@ final class ShowcaseMaidServer {
                 iterator.remove();
                 continue;
             }
-            if (now - pending.retryAt() < 0) continue;
+            if (!stopping && now - pending.retryAt() < 0) continue;
             attempted++;
-            if (commitRevival(maid, death) || pending.attemptsLeft() == 1) iterator.remove();
+            if (commitRevival(maid, death, !stopping) || stopping || pending.attemptsLeft() == 1) iterator.remove();
             else entry.setValue(new PendingRevival(maid, death, now + REVIVAL_RETRY_DELAY, pending.attemptsLeft() - 1));
         }
     }

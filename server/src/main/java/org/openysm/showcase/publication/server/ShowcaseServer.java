@@ -107,6 +107,7 @@ public final class ShowcaseServer {
             ShowcaseServer state = SERVERS.remove(server);
             if (state != null) {
                 state.refreshSettings();
+                state.maids.flushRevivalRetriesOnStop(state.maidDeathLookExpiryDays);
                 state.checkpointMotion();
                 state.checkpointOnlineLooks();
                 state.transfers.close();
