@@ -17,9 +17,6 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.*;
 import java.util.*;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import static org.openysm.showcase.network.message.S2CCatalogPart.*;
@@ -30,12 +27,7 @@ final class DeferredDirectoryCatalog {
     private static final long TIMEOUT = TimeUnit.SECONDS.toNanos(25);
     private static final long RETRY_DELAY = TimeUnit.SECONDS.toNanos(5);
     private static final long REQUEST_INTERVAL = TimeUnit.MILLISECONDS.toNanos(350);
-    private static final ThreadPoolExecutor IO = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(16), job -> {
-                Thread thread = new Thread(job, "YSM-Directory-Load");
-                thread.setDaemon(true);
-                return thread;
-            });
+    private static final DirectoryTransferIo IO = new DirectoryTransferIo(8);
 
     private final Connection connection;
     private final long token;
@@ -79,7 +71,10 @@ final class DeferredDirectoryCatalog {
 
     void tick() {
         var transfer = active;
-        if (transfer == null) return;
+        if (transfer == null) {
+            startNext();
+            return;
+        }
         long now = System.nanoTime();
         if (now - transfer.deadline >= 0) finish(transfer, null);
         else if (transfer.waitingToSend && now - nextNetworkRequest >= 0) sendWindow(transfer);
@@ -100,15 +95,18 @@ final class DeferredDirectoryCatalog {
 
     private void startNext() {
         if (active != null || pending.isEmpty() || !live()) return;
+        if (nextRequest == Integer.MAX_VALUE) return;
+        var lease = IO.tryAcquire();
+        if (lease == null) return;
         String id = pending.removeFirst();
         var entry = entries.get(id);
-        int request = ++nextRequest;
-        if (request <= 0) return;
         Path cachedFile = cache.resolve(YSMClientCache.generateCacheFileName(entry.hash1, entry.hash2, clientKey));
-        Transfer transfer = new Transfer(entry, request, cachedFile, cache.resolve(".directory-" + UUID.randomUUID() + ".part"));
+        var temporary = cache.resolve(".directory-" + UUID.randomUUID() + ".part");
+        Transfer transfer = new Transfer(entry, ++nextRequest, cachedFile, temporary, lease);
         active = transfer;
         touch(transfer);
-        submit(transfer, () -> {
+        lease.execute(() -> {
+            if (transfer.cancelled) return;
             ModelAssembly assembly = null;
             try {
                 if (Files.isRegularFile(cachedFile, LinkOption.NOFOLLOW_LINKS)) {
@@ -162,16 +160,18 @@ final class DeferredDirectoryCatalog {
         t.receiving = false;
         var chunks = List.copyOf(t.window);
         t.window.clear();
-        submit(t, () -> writeWindow(t, chunks, done));
+        t.lease.execute(() -> writeWindow(t, chunks, done));
     }
 
     private void writeWindow(Transfer t, List<byte[]> chunks, boolean done) {
         ModelAssembly loaded = null;
+        boolean awaitingNext = false;
         try {
             if (t.cancelled) return;
             if (t.written == 0) Files.createDirectories(cache);
             OpenOption mode = t.written == 0 ? StandardOpenOption.CREATE_NEW : StandardOpenOption.APPEND;
             try (FileChannel channel = FileChannel.open(t.temporary, StandardOpenOption.WRITE, mode, LinkOption.NOFOLLOW_LINKS)) {
+                t.ownsTemporary = true;
                 for (byte[] chunk : chunks) {
                     ByteBuffer buf = ByteBuffer.wrap(chunk);
                     while (buf.hasRemaining()) channel.write(buf);
@@ -180,6 +180,7 @@ final class DeferredDirectoryCatalog {
             }
             if (!done) {
                 Minecraft.getInstance().execute(() -> sendWindow(t));
+                awaitingNext = true;
                 return;
             }
             if (t.cancelled) return;
@@ -192,6 +193,7 @@ final class DeferredDirectoryCatalog {
             if (loaded != null && !t.cancelled) {
                 try {
                     Files.move(t.temporary, t.cachedFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                    t.ownsTemporary = false;
                 } catch (IOException e) {
                     OpenYsmShowcase.LOGGER.debug("Could not commit encrypted directory cache for {}", t.entry.modelId, e);
                 }
@@ -199,7 +201,7 @@ final class DeferredDirectoryCatalog {
         } catch (Exception e) {
             OpenYsmShowcase.LOGGER.debug("Could not prepare directory model {}", t.entry.modelId, e);
         } finally {
-            if (done || t.cancelled) deleteTemporary(t);
+            if (!awaitingNext || t.cancelled) deleteTemporary(t);
         }
         ModelAssembly result = loaded;
         Minecraft.getInstance().execute(() -> finish(t, result));
@@ -246,27 +248,17 @@ final class DeferredDirectoryCatalog {
         t.deadline = System.nanoTime() + TIMEOUT;
     }
 
-    private void submit(Transfer t, Runnable task) {
-        try {
-            IO.execute(task);
-        } catch (RejectedExecutionException e) {
-            finish(t, null);
-        }
-    }
-
     private static void cancel(Transfer t) {
         t.cancelled = true;
         t.window.clear();
-        try {
-            IO.execute(() -> deleteTemporary(t));
-        } catch (RejectedExecutionException e) {
-            OpenYsmShowcase.LOGGER.debug("Could not queue cleanup of directory cache temporary file", e);
-        }
+        t.lease.close(() -> deleteTemporary(t));
     }
 
     private static void deleteTemporary(Transfer t) {
+        if (!t.ownsTemporary) return;
         try {
             Files.deleteIfExists(t.temporary);
+            t.ownsTemporary = false;
         } catch (IOException e) {
             OpenYsmShowcase.LOGGER.debug("Could not clean up directory cache temporary file", e);
         }
@@ -277,20 +269,24 @@ final class DeferredDirectoryCatalog {
         final int request;
         final Path cachedFile;
         final Path temporary;
+        final DirectoryTransferIo.Lease lease;
         final List<byte[]> window = new ArrayList<>(WINDOW_BYTES / PART_BYTES);
         int received;
         int total;
         int written;
+        boolean ownsTemporary; // IO worker only
         long deadline;
         boolean receiving;
         boolean waitingToSend;
         volatile boolean cancelled;
 
-        Transfer(ClientModelManager.ServerModelContext entry, int request, Path cachedFile, Path temporary) {
+        Transfer(ClientModelManager.ServerModelContext entry, int request, Path cachedFile, Path temporary,
+                 DirectoryTransferIo.Lease lease) {
             this.entry = entry;
             this.request = request;
             this.cachedFile = cachedFile;
             this.temporary = temporary;
+            this.lease = lease;
         }
     }
 }
