@@ -185,9 +185,7 @@ final class ShowcaseSavedLooks {
         Snapshot saved = maids.get(subject);
         if (saved == null || saved.maidDeath != death) return false;
         Path source = recordPath(subject, true);
-        // A missing or externally changed record is not the proof held by the in-memory index.
-        Stored persisted = read(source, true);
-        if (persisted == null || !saved.entry().equals(persisted.entry()) || !death.equals(persisted.maidDeath())) return false;
+        if (!matchesPersistedDeath(source, saved, death)) return false;
         if (subject.equals(target)) {
             if (!writeRecord(subject, saved.entry(), true, 0)) return false;
             maids.put(subject, new Snapshot(nextRevision(), saved.entry(), 0, null));
@@ -207,6 +205,19 @@ final class ShowcaseSavedLooks {
         maids.remove(subject);
         maids.put(target, new Snapshot(nextRevision(), saved.entry(), 0, null));
         return true;
+    }
+
+    boolean expireMaid(MaidDeath death, long now, int days) {
+        UUID subject = death.subject();
+        Snapshot saved = maids.get(subject);
+        return saved != null && saved.maidDeath == death && death.expired(now, days)
+                && matchesPersistedDeath(recordPath(subject, true), saved, death) && removeMaid(subject);
+    }
+
+    private static boolean matchesPersistedDeath(Path path, Snapshot saved, MaidDeath death) {
+        // Never apply an old in-memory proof to a missing or externally changed record.
+        Stored persisted = read(path, true);
+        return persisted != null && saved.entry().equals(persisted.entry()) && death.equals(persisted.maidDeath());
     }
 
     /** A saved descriptor is only a lookup hint; the body must still be verified before reuse. */

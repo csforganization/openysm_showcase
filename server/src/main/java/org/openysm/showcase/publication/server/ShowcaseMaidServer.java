@@ -374,8 +374,19 @@ final class ShowcaseMaidServer {
     String restore(MinecraftServer server, UUID id) {
         Snapshot previous = files.saved.maidSnapshot(id);
         if (previous == null) return "unavailable";
-        long revision = liveRevision(id, previous);
         if (!files.saved.removeMaid(id)) return "appearance_save_failed";
+        finishRetirement(server, id, previous);
+        return "maid_restored";
+    }
+
+    private void expire(MinecraftServer server, MaidDeath death, long now, int days) {
+        UUID id = death.subject();
+        Snapshot previous = files.saved.maidSnapshot(id);
+        if (previous != null && files.saved.expireMaid(death, now, days)) finishRetirement(server, id, previous);
+    }
+
+    private void finishRetirement(MinecraftServer server, UUID id, Snapshot previous) {
+        long revision = liveRevision(id, previous);
         committed(id, previous, null);
         for (var level : server.getAllLevels()) {
             Entity entity = level.getEntity(id);
@@ -385,7 +396,6 @@ final class ShowcaseMaidServer {
                 break;
             }
         }
-        return "maid_restored";
     }
 
     private void invalidatePendingUploads(UUID id) {
@@ -553,7 +563,11 @@ final class ShowcaseMaidServer {
     void sweepDeaths(MinecraftServer server, long monotonicNow, int days) {
         if (nextDeathSweep != 0 && monotonicNow - nextDeathSweep < 0) return;
         nextDeathSweep = monotonicNow + TimeUnit.MINUTES.toNanos(1);
-        for (UUID id : files.saved.expiredMaids(System.currentTimeMillis(), days)) restore(server, id);
+        long now = System.currentTimeMillis();
+        for (UUID id : files.saved.expiredMaids(now, days)) {
+            MaidDeath death = files.saved.maidDeath(id);
+            if (death != null) expire(server, death, now, days);
+        }
     }
 
     @Nullable MaidDeath recordDeath(TamableAnimal maid) {
@@ -565,8 +579,9 @@ final class ShowcaseMaidServer {
         if (!liveMaid(maid) || maid.getOwnerReference() == null) return;
         MaidDeath death = files.saved.maidDeath(subject);
         if (death == null || !death.token().equals(token) || !maid.getOwnerReference().getUUID().equals(death.owner())) return;
-        if (death.expired(System.currentTimeMillis(), days)) {
-            restore(server, subject);
+        long now = System.currentTimeMillis();
+        if (death.expired(now, days)) {
+            expire(server, death, now, days);
             return;
         }
         if (pendingRevivals.containsKey(subject) || conflictingRevivalTarget(maid, death)) return;

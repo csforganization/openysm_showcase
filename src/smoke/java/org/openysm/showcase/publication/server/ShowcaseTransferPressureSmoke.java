@@ -841,10 +841,12 @@ public final class ShowcaseTransferPressureSmoke {
             }
             Files.move(record, heldRecord);
             try {
-                Files.writeString(record, "{\"model\":\"replacement\",\"texture\":\"skin0\"}");
-                check(!files.saved.reviveMaid(loaded, revived) && files.saved.maidSnapshot(dead) == pending
-                                && files.saved.maidSnapshot(revived) == null,
-                        "a different valid record cannot be rebound using a stale in-memory proof");
+                String replacement = "{\"model\":\"replacement\",\"texture\":\"skin0\"}";
+                Files.writeString(record, replacement);
+                check(!files.saved.reviveMaid(loaded, revived) && !files.saved.expireMaid(loaded, due, 1)
+                                && files.saved.maidSnapshot(dead) == pending && files.saved.maidSnapshot(revived) == null
+                                && replacement.equals(Files.readString(record)),
+                        "a different valid record cannot be rebound or expired using a stale in-memory proof");
             } finally {
                 Files.deleteIfExists(record);
                 Files.move(heldRecord, record);
@@ -864,8 +866,13 @@ public final class ShowcaseTransferPressureSmoke {
                             && !files.saved.maidSnapshot(revived).awaitingMaidRevival()
                             && files.saved.maidSnapshot(revived).revision() > awaiting.revision(),
                     "successful same-ID revival creates a fresh live revision");
-            check(files.saved.recordMaidDeath(revived, owner, due) != null && files.saved.removeMaid(revived),
-                    "subsequent death can be retired independently");
+            var latestDeath = files.saved.recordMaidDeath(revived, owner, due);
+            long nextDue = due + TimeUnit.DAYS.toMillis(1);
+            check(latestDeath != null && !files.saved.expireMaid(secondDeath, nextDue, 1)
+                            && !files.saved.expireMaid(latestDeath, nextDue - 1, 1)
+                            && !files.saved.expireMaid(latestDeath, nextDue, 0)
+                            && files.saved.expireMaid(latestDeath, nextDue, 1),
+                    "only the current death can be automatically retired at the expiry boundary");
             transfers.retireSaved(entry);
             check(Files.isRegularFile(body) && files.saved.references(entry.blob()), "expiry leaves shared player and maid model usable");
             check(files.saved.removeMaid(alive) && files.saved.remove(owner), "clean up the remaining fixture references");

@@ -112,7 +112,8 @@ final class CfsResurrectionFixture {
         require(tomb.interact(owner, InteractionHand.MAIN_HAND, Vec3.ZERO).consumesAction() && tomb.isRemoved(),
                 "Owner could not loot the native tombstone");
         ItemStack film = takeFilm(owner);
-        JsonObject marker = read(oldPath).getAsJsonObject("maidDeath");
+        JsonObject record = read(oldPath);
+        JsonObject marker = record.getAsJsonObject("maidDeath");
         require(marker != null && marker.get("subject").getAsString().equals(old.toString())
                 && marker.get("owner").getAsString().equals(owner.getUUID().toString()),
                 "Death did not persist proof for the original maid and owner");
@@ -123,13 +124,15 @@ final class CfsResurrectionFixture {
         require(custom != null && custom.copyTag().getStringOr("openysm_showcase:maid_death", "").equals(old + "/" + token),
                 "Looted native film does not carry the persisted Showcase proof");
         if (expired) {
-            // Age only the already-produced live marker, preserving native film, token and owner. No clock changes.
+            // Age both copies of the already-produced marker, preserving film, token and owner. No clock changes.
             Object dead = deathField.get(snapshot.invoke(saved, old));
             require(dead != null, "Missing live death marker to age");
             var constructor = dead.getClass().getDeclaredConstructor(UUID.class, UUID.class, UUID.class, long.class);
             constructor.setAccessible(true);
-            deathField.set(snapshot.invoke(saved, old), constructor.newInstance(old, owner.getUUID(), token,
-                    System.currentTimeMillis() - TimeUnit.DAYS.toMillis(days) - 1_000));
+            long aged = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(days) - 1_000;
+            marker.addProperty("millis", aged);
+            Files.writeString(oldPath, record.toString());
+            deathField.set(snapshot.invoke(saved, old), constructor.newInstance(old, owner.getUUID(), token, aged));
         }
 
         List<ItemStack> inputs = List.of(film, new ItemStack(Items.LAPIS_LAZULI), new ItemStack(Items.GOLD_INGOT),
