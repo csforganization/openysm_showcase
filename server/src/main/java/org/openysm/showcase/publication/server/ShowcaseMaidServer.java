@@ -51,6 +51,10 @@ import static org.openysm.showcase.publication.server.ShowcaseServer.send;
 /** Owns maid authorization and playback on the server thread. Confirmed looks belong to the world's saved index. */
 final class ShowcaseMaidServer {
     private static final long APPROVAL_TIMEOUT = TimeUnit.SECONDS.toNanos(60);
+    private static final long REVIVAL_RETRY_DELAY = TimeUnit.SECONDS.toNanos(1);
+    private static final int MAX_PENDING_REVIVALS = 32;
+    private static final int MAX_REVIVAL_RETRIES_PER_TICK = 4;
+    private static final int REVIVAL_RETRIES = 3;
 
     private final ShowcaseFiles files;
     private final ShowcaseTransfers transfers;
@@ -59,7 +63,10 @@ final class ShowcaseMaidServer {
     private final Map<Peer, Editor> editors = new HashMap<>();
     // Only public saved looks can acquire playback. One binding per saved maid, including across reloads.
     private final Map<UUID, MaidPlayback> playback = new HashMap<>();
+    private final Map<UUID, PendingRevival> pendingRevivals = new java.util.LinkedHashMap<>();
     private long nextDeathSweep;
+
+    private record PendingRevival(TamableAnimal maid, MaidDeath death, long retryAt, int attemptsLeft) {}
 
     ShowcaseMaidServer(ShowcaseFiles files, ShowcaseTransfers transfers, ShowcaseMotionStore motion, Function<UUID, Peer> peers) {
         this.files = files;
@@ -515,6 +522,7 @@ final class ShowcaseMaidServer {
     }
 
     void tick(long now) {
+        retryRevivals(now);
         for (var editor : editors.entrySet()) {
             Peer peer = editor.getKey();
             PendingUpload pending = editor.getValue().pending;
@@ -561,11 +569,51 @@ final class ShowcaseMaidServer {
             restore(server, subject);
             return;
         }
+        if (pendingRevivals.containsKey(subject) || conflictingRevivalTarget(maid, death)) return;
+        if (!commitRevival(maid, death) && pendingRevivals.size() < MAX_PENDING_REVIVALS) {
+            pendingRevivals.put(subject, new PendingRevival(maid, death, System.nanoTime() + REVIVAL_RETRY_DELAY, REVIVAL_RETRIES));
+        }
+    }
+
+    private boolean conflictingRevivalTarget(TamableAnimal maid, MaidDeath death) {
+        UUID target = maid.getUUID();
+        return !target.equals(death.subject()) && files.saved.maidSnapshot(target) != null;
+    }
+
+    private boolean commitRevival(TamableAnimal maid, MaidDeath death) {
+        UUID subject = death.subject();
         Snapshot previous = files.saved.maidSnapshot(subject);
         UUID target = maid.getUUID();
-        if (!files.saved.reviveMaid(death, target)) return;
+        if (!files.saved.reviveMaid(death, target)) return false;
         committed(subject, previous, null);
         broadcast(maid, appearance(maid, files.saved.maidSnapshot(target)), null, false);
+        return true;
+    }
+
+    private void retryRevivals(long now) {
+        if (pendingRevivals.isEmpty()) return;
+        int days = ServerConfig.getMaidDeathLookExpiryDays();
+        long wallTime = System.currentTimeMillis();
+        int attempted = 0;
+        var iterator = pendingRevivals.entrySet().iterator();
+        while (iterator.hasNext() && attempted < MAX_REVIVAL_RETRIES_PER_TICK) {
+            var entry = iterator.next();
+            var pending = entry.getValue();
+            var maid = pending.maid();
+            var death = pending.death();
+            if (files.saved.maidDeath(death.subject()) != death || death.expired(wallTime, days)
+                    || !liveMaid(maid) || !(maid.level() instanceof net.minecraft.server.level.ServerLevel level)
+                    || level.getEntity(maid.getUUID()) != maid
+                    || maid.getOwnerReference() == null || !maid.getOwnerReference().getUUID().equals(death.owner())
+                    || conflictingRevivalTarget(maid, death)) {
+                iterator.remove();
+                continue;
+            }
+            if (now - pending.retryAt() < 0) continue;
+            attempted++;
+            if (commitRevival(maid, death) || pending.attemptsLeft() == 1) iterator.remove();
+            else entry.setValue(new PendingRevival(maid, death, now + REVIVAL_RETRY_DELAY, pending.attemptsLeft() - 1));
+        }
     }
 
     void died(TamableAnimal maid) {

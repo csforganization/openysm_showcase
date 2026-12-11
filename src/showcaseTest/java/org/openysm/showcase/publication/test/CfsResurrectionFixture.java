@@ -136,8 +136,14 @@ final class CfsResurrectionFixture {
                 new ItemStack(Items.REDSTONE), new ItemStack(Items.IRON_INGOT), new ItemStack(Items.COAL));
         require(matches(recipe, CraftingInput.of(3, 2, inputs), level), "Real ingredients did not match reborn_maid");
         BlockPos output = pos.offset(0, 0, 2);
-        recipe.getClass().getMethod("spawnOutputEntity", ServerLevel.class, BlockPos.class, List.class)
-                .invoke(recipe, level, output, inputs);
+        Path held = oldPath.resolveSibling(oldPath.getFileName() + ".held");
+        if (!expired) Files.move(oldPath, held);
+        try {
+            recipe.getClass().getMethod("spawnOutputEntity", ServerLevel.class, BlockPos.class, List.class)
+                    .invoke(recipe, level, output, inputs);
+        } finally {
+            if (!expired) Files.move(held, oldPath);
+        }
         var spawned = level.getEntitiesOfClass(TamableAnimal.class, new AABB(output).inflate(0.5),
                 animal -> animal.getType() == type && animal.isAlive());
         require(spawned.size() == 1, "Altar did not add exactly one live native maid; found " + spawned.size());
@@ -145,6 +151,12 @@ final class CfsResurrectionFixture {
         UUID target = revived.getUUID();
         require(!target.equals(old) && revived.isOwnedBy(owner) && level.getEntity(target) == revived,
                 "Altar did not add a new same-owner maid UUID");
+        if (!expired) {
+            require(snapshot.invoke(saved, old) != null && snapshot.invoke(saved, target) == null,
+                    "Failed rebind must leave the old record pending and the native entity alive");
+            method(maids.getClass(), "retryRevivals", long.class)
+                    .invoke(maids, System.nanoTime() + TimeUnit.SECONDS.toNanos(2));
+        }
         require(snapshot.invoke(saved, old) == null && Files.notExists(oldPath), "Old Showcase record was not retired");
         Object transferred = snapshot.invoke(saved, target);
         Path targetPath = record(records, target);
