@@ -12,8 +12,13 @@ public class YsmZstd {
     }
 
     public static byte[] decompress(byte[] rawData, int offset, int length) throws IOException {
+        return decompress(rawData, offset, length, Integer.MAX_VALUE - 8);
+    }
+
+    public static byte[] decompress(byte[] rawData, int offset, int length, int maxOutputBytes) throws IOException {
+        java.util.Objects.checkFromIndexSize(offset, length, rawData.length);
         YsmZstd.washInPlace(rawData, offset, length);
-        return ZstdUtil.decompress(rawData, offset, length);
+        return ZstdUtil.decompress(rawData, offset, length, maxOutputBytes);
     }
 
     public static byte[] compress(byte[] rawData) {

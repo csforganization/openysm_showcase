@@ -24,6 +24,7 @@ import static org.openysm.showcase.network.message.S2CCatalogPart.*;
 /** Client-thread directory requests. Only one bounded window may await disk at a time. */
 final class DeferredDirectoryCatalog {
     private static final int MAX_PENDING = 8;
+    private static final int MAX_DECODED_CACHE_BYTES = 256 * 1024 * 1024;
     private static final long TIMEOUT = TimeUnit.SECONDS.toNanos(25);
     private static final long RETRY_DELAY = TimeUnit.SECONDS.toNanos(5);
     private static final long REQUEST_INTERVAL = TimeUnit.MILLISECONDS.toNanos(350);
@@ -209,7 +210,7 @@ final class DeferredDirectoryCatalog {
 
     private ModelAssembly build(Transfer t, byte[] clientBytes) throws Exception {
         if (t.cancelled) return null;
-        var payload = YsmCrypt.readInPlace(clientBytes, clientKey);
+        var payload = YsmCrypt.readInPlace(clientBytes, clientKey, MAX_DECODED_CACHE_BYTES);
         ClientModelInfo parsed = ClientModelManager.parseCachedModel(payload, t.entry.modelId);
         return t.cancelled ? null : ModelAssemblyFactory.buildAssembly(parsed, false);
     }

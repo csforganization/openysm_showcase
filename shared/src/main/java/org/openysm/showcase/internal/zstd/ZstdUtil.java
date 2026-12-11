@@ -47,19 +47,28 @@ public final class ZstdUtil {
     }
 
     public static byte[] decompress(byte[] input, int offset, int length) {
+        return decompress(input, offset, length, Integer.MAX_VALUE - 8);
+    }
+
+    public static byte[] decompress(byte[] input, int offset, int length, int maxOutputBytes) {
+        java.util.Objects.checkFromIndexSize(offset, length, input.length);
+        if (maxOutputBytes <= 0) throw new IllegalArgumentException("Invalid Zstd output limit");
         ZstdDecompressor decompressor = new ZstdDecompressor();
         long size = decompressor.getDecompressedSize(input, offset, length);
         if (size >= 0) {
+            if (size > maxOutputBytes) throw new MalformedInputException(0, "Zstd output exceeds limit");
             byte[] output = new byte[(int) size];
-            decompressor.decompress(input, offset, length, output, 0, output.length);
+            if (decompressor.decompress(input, offset, length, output, 0, output.length) != output.length) {
+                throw new MalformedInputException(0, "Zstd output does not match frame length");
+            }
             return output;
         }
         try (ZstdInputStream in = new ZstdInputStream(new ByteArrayInputStream(input, offset, length))) {
-            TrimmableByteArrayOutputStream baos = new TrimmableByteArrayOutputStream(Math.max(64 * 1024, length * 2));
-            byte[] buf = new byte[64 * 1024];
+            byte[] buf = new byte[Math.min(64 * 1024, maxOutputBytes)];
+            TrimmableByteArrayOutputStream baos = new TrimmableByteArrayOutputStream(buf.length);
             int read;
-            while ((read = in.read(buf)) != -1) {
-                baos.write(buf, 0, read);
+            while ((read = in.read(buf, 0, (int) Math.min(buf.length, 1L + maxOutputBytes - baos.size()))) != -1) {
+                baos.appendBounded(buf, read, maxOutputBytes);
             }
             return baos.toTrimmedArray();
         } catch (IOException e) {
@@ -70,6 +79,16 @@ public final class ZstdUtil {
     private static final class TrimmableByteArrayOutputStream extends ByteArrayOutputStream {
         TrimmableByteArrayOutputStream(int size) {
             super(size);
+        }
+
+        void appendBounded(byte[] bytes, int length, int maxOutputBytes) throws IOException {
+            if (length > maxOutputBytes - count) throw new IOException("Zstd output exceeds limit");
+            int required = count + length;
+            if (required > buf.length) {
+                int capacity = (int) Math.min(maxOutputBytes, Math.max(required, 2L * buf.length));
+                buf = Arrays.copyOf(buf, capacity);
+            }
+            write(bytes, 0, length);
         }
 
         byte[] toTrimmedArray() {

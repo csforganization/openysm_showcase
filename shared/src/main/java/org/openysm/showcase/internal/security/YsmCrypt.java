@@ -500,6 +500,10 @@ public class YsmCrypt {
     }
 
     public static CachePayload readInPlace(byte[] cacheFileData, byte[] clientKey) throws Exception {
+        return readInPlace(cacheFileData, clientKey, Integer.MAX_VALUE - 8);
+    }
+
+    public static CachePayload readInPlace(byte[] cacheFileData, byte[] clientKey, int maxOutputBytes) throws Exception {
         try (YSMByteBuf buf = new YSMByteBuf(Unpooled.wrappedBuffer(cacheFileData))) {
             buf.readVarInt();
             buf.readVarInt();
@@ -527,7 +531,7 @@ public class YsmCrypt {
             int n = ((cacheFileData[headerEnd] & 0xFF) | ((cacheFileData[headerEnd + 1] & 0xFF) << 8)) & 0x3FF;
             int zstdOffset = headerEnd + 2 + n;
 
-            return new CachePayload(YsmZstd.decompress(cacheFileData, zstdOffset, payloadEnd - zstdOffset), format);
+            return new CachePayload(YsmZstd.decompress(cacheFileData, zstdOffset, payloadEnd - zstdOffset, maxOutputBytes), format);
         }
     }
 }
