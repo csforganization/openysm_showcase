@@ -156,7 +156,7 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
         metadata["entrypoints"]["server"] = metadata["entrypoints"].pop("fabric-gametest")
         mixins.pop("server")  # The normal dedicated player limit is set in server.properties.
         if maid_storage_probe:
-            mixins["server"] = ["MaidRegionProofMixin"]
+            mixins["server"] = ["MaidRegionProofMixin", "MaidRegionReadMixin"]
     if mode == "release-smoke":
         metadata["environment"] = "client"
         metadata["entrypoints"] = {"client": ["org.openysm.showcase.publication.test.ReleaseProbeClient"]}

@@ -27,15 +27,15 @@ import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.portal.TeleportTransition;
+import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
 
 /** Test-only marker: compare ordinary world reload with native Tsumugi item storage. */
 public final class CfsMaidStorageFixture {
@@ -43,7 +43,9 @@ public final class CfsMaidStorageFixture {
     private static final String WORLD_KEY = "openysm_showcase_test:region_only";
     private static final AttachmentType<String> WRITE_PROOF = AttachmentRegistry.create(Identifier.parse(WORLD_KEY));
     private static final Set<UUID> WRITTEN_PROOFS = new HashSet<>(); // test server thread only
-    private static final Map<UUID, String> READ_PROOFS = new ConcurrentHashMap<>();
+    private static final AttachmentType<String> READ_PROOF = AttachmentRegistry.create(
+            Identifier.parse("openysm_showcase_test:region_read"));
+    private static final ThreadLocal<ServerLevel> REGION_DECODE = new ThreadLocal<>();
     private static final AttachmentType<String> MARKER = AttachmentRegistry.createPersistent(MARKER_ID, Codec.STRING);
     private static final InteractionHand HAND = InteractionHand.MAIN_HAND;
     private static final Identifier MAID = id("maid");
@@ -118,7 +120,7 @@ public final class CfsMaidStorageFixture {
             }
             boolean mounted = path.equals("mounted");
             boolean carriedByItem = path.equals("slab") || path.equals("photo");
-            String region = READ_PROOFS.get(uuid);
+            String region = ((AttachmentTarget) maid).getAttached(READ_PROOF);
             require(carriedByItem ? region == null : path.equals(region),
                     "Unexpected world-only proof for " + path + ": " + region);
             if (mounted) {
@@ -160,7 +162,8 @@ public final class CfsMaidStorageFixture {
                 || !((EntityLoadData) maid).isLoadedFromDisk() || !TRANSFER.equals(marker(maid)) || source.getEntity(uuid) != null) {
             throw new IllegalStateException("The transferred maid did not return only in its destination: " + uuid);
         }
-        require(TRANSFER.equals(READ_PROOFS.get(uuid)), "The destination record did not retain the world-only marker");
+        require(TRANSFER.equals(((AttachmentTarget) maid).getAttached(READ_PROOF)),
+                "The destination record did not retain the world-only marker");
         report.append(TRANSFER).append(": ").append(uuid)
                 .append(" retained the world-only marker after Fabric's automatic handoff and Nether reload.\n");
     }
@@ -240,19 +243,21 @@ public final class CfsMaidStorageFixture {
         }
     }
 
-    public static void observeWorldRecords(CompoundTag chunk) {
-        for (var tag : chunk.getListOrEmpty("Entities")) {
-            if (tag instanceof CompoundTag entity) observeWorldEntity(entity);
+    public static List<Entity> decodeWorldRecords(ServerLevel level, Stream<Entity> entities) {
+        var previous = REGION_DECODE.get();
+        REGION_DECODE.set(level);
+        try {
+            return entities.toList();
+        } finally {
+            if (previous == null) REGION_DECODE.remove();
+            else REGION_DECODE.set(previous);
         }
     }
 
-    private static void observeWorldEntity(CompoundTag entity) {
-        if (entity.contains(WORLD_KEY)) {
-            entity.read("UUID", UUIDUtil.CODEC).ifPresent(uuid -> READ_PROOFS.put(uuid, entity.getStringOr(WORLD_KEY, "")));
-        }
-        for (var tag : entity.getListOrEmpty("Passengers")) {
-            if (tag instanceof CompoundTag passenger) observeWorldEntity(passenger);
-        }
+    public static void observeWorldEntity(Level level, ValueInput input, Entity entity) {
+        if (REGION_DECODE.get() != level || !(entity instanceof TamableAnimal maid)
+                || !MAID.equals(BuiltInRegistries.ENTITY_TYPE.getKey(maid.getType()))) return;
+        input.getString(WORLD_KEY).ifPresent(proof -> ((AttachmentTarget) maid).setAttached(READ_PROOF, proof));
     }
 
     private static CompoundTag storedData(ItemStack item) {
