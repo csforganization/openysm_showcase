@@ -110,7 +110,7 @@ final class DeferredDirectoryCatalog {
             ModelAssembly assembly = null;
             try {
                 if (Files.isRegularFile(cachedFile, LinkOption.NOFOLLOW_LINKS)) {
-                    byte[] bytes = readBounded(cachedFile);
+                    byte[] bytes = DirectoryCacheBody.read(cachedFile, 0);
                     if (YsmCrypt.verifyServerCache(bytes, entry.hash1, entry.hash2)) assembly = build(transfer, bytes);
                 }
             } catch (Exception e) {
@@ -184,7 +184,7 @@ final class DeferredDirectoryCatalog {
                 return;
             }
             if (t.cancelled) return;
-            byte[] serverBytes = readBounded(t.temporary);
+            byte[] serverBytes = DirectoryCacheBody.read(t.temporary, t.total);
             if (!YsmCrypt.verifyServerCache(serverBytes, t.entry.hash1, t.entry.hash2)) throw new IOException("Directory body checksum mismatch");
             byte[] clientBytes = YsmCrypt.transcodeServerDataToClientCache(serverBytes, serverKey, clientKey, t.entry.hash1, t.entry.hash2);
             // Only encrypted copies are ever written to disk.
@@ -212,15 +212,6 @@ final class DeferredDirectoryCatalog {
         var payload = YsmCrypt.readInPlace(clientBytes, clientKey);
         ClientModelInfo parsed = ClientModelManager.parseCachedModel(payload, t.entry.modelId);
         return t.cancelled ? null : ModelAssemblyFactory.buildAssembly(parsed, false);
-    }
-
-    private static byte[] readBounded(Path file) throws IOException {
-        if (Files.size(file) > MAX_BODY_BYTES) throw new IOException("Directory cache exceeds transfer limit");
-        try (var in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
-            byte[] data = in.readNBytes(MAX_BODY_BYTES + 1);
-            if (data.length > MAX_BODY_BYTES) throw new IOException("Directory cache exceeds transfer limit");
-            return data;
-        }
     }
 
     private void finish(Transfer t, ModelAssembly loaded) {

@@ -52,12 +52,37 @@ public final class DirectoryTransferIoSmoke {
             await(drained);
             if (completed.get() != capacity || Files.exists(partial)) throw new AssertionError("Saturated cleanup did not drain");
             Objects.requireNonNull(io.tryAcquire()).close(() -> {});
-            System.out.println("Directory transfer IO passed: bounded admission, ordered cleanup and capacity recovery");
+            byte[] fixture = new byte[140_003];
+            new java.util.Random(19).nextBytes(fixture);
+            Files.write(partial, fixture);
+            if (!java.util.Arrays.equals(fixture, DirectoryCacheBody.read(partial, fixture.length))
+                    || !java.util.Arrays.equals(fixture, DirectoryCacheBody.read(partial, 0))) {
+                throw new AssertionError("Multi-block cache reads must preserve exact bytes");
+            }
+            requireRejected(partial, fixture.length - 1);
+            requireRejected(partial, fixture.length + 1);
+            requireRejected(root, 0);
+            try (var large = new java.io.RandomAccessFile(partial.toFile(), "rw")) {
+                large.setLength(org.openysm.showcase.network.message.S2CCatalogPart.MAX_BODY_BYTES + 1L);
+            }
+            requireRejected(partial, 0);
+            Files.write(partial, new byte[0]);
+            requireRejected(partial, 0);
+            System.out.println("Directory transfer IO passed: bounded admission, ordered cleanup, exact cache reads and size checks");
         } finally {
             unblock.countDown();
             Files.deleteIfExists(partial);
             Files.delete(root);
         }
+    }
+
+    private static void requireRejected(java.nio.file.Path path, int expected) throws IOException {
+        try {
+            DirectoryCacheBody.read(path, expected);
+        } catch (IOException rejected) {
+            return;
+        }
+        throw new AssertionError("Invalid cache path or length was accepted");
     }
 
     private static void await(CountDownLatch latch) {
