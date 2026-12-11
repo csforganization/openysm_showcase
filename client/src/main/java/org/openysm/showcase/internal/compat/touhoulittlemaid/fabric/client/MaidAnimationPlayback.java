@@ -44,17 +44,14 @@ final class MaidAnimationPlayback {
         roaming = new RoamingStruct(maid.getModelAssembly().getModelData().getHashId(), new Int2FloatOpenHashMap());
     }
 
-    boolean bind(Playback next) {
-        if (state == next) return false;
-        boolean valuesChanged = !state.values().equals(next.values());
-        boolean actionChanged = !state.action().equals(next.action()) || state.start() != next.start() || state.hold() != next.hold();
-        if (valuesChanged) {
+    void bind(Playback next) {
+        if (state == next) return;
+        if (!state.values().equals(next.values())) {
             var changes = ShowcaseStateValues.changed(state.values(), next.values());
             roaming.restoreValues(changes.roaming());
             pendingValues.putAll(changes.flat());
         }
         state = next;
-        return actionChanged || valuesChanged;
     }
 
     void setup() {

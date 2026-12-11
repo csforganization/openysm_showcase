@@ -51,7 +51,6 @@ public abstract class GeoEntity<T extends Entity> extends AnimatableEntity<T> {
 
     @Nullable
     private Future<AnimationEvent<?>> modelFuture;
-    private boolean reducedModelFuture;
 
     @Nullable
     public abstract GeoEntity.ModelWrapper buildRenderShape(ModelAssembly modelAssembly, boolean isDefault);
@@ -233,24 +232,10 @@ public abstract class GeoEntity<T extends Entity> extends AnimatableEntity<T> {
     }
 
     public void submitAsyncUpdate(float partialTick) {
-        submitAsyncUpdate(partialTick, false);
-    }
-
-    public final boolean canReduceWorldPose() {
-        var model = getCurrentModel();
-        var assembly = this.modelAssembly;
-        if (model == null || assembly == null || this.boneLookup != null) return false;
-        var bundle = assembly.getAnimationBundle();
-        return model.getGeoModel() == bundle.getMainModel() && bundle.canReduceWorldPose();
-    }
-
-    public void submitAsyncUpdate(float partialTick, boolean requestReducedPose) {
-        boolean reducedPose = requestReducedPose && canReduceWorldPose();
-        this.reducedModelFuture = reducedPose;
         UnsafeUtil.getUnsafe().storeFence();
         this.modelFuture = YSMThreadPool.submitCallable(() -> {
             try {
-                AnimationEvent<?> event = super.processAnimationImpl(partialTick, true, reducedPose);
+                AnimationEvent<?> event = super.processAnimationImpl(partialTick, true);
                 UnsafeUtil.getUnsafe().storeFence();
                 return event;
             } catch (Throwable th) {
@@ -264,21 +249,11 @@ public abstract class GeoEntity<T extends Entity> extends AnimatableEntity<T> {
     @Nullable
     public AnimationEvent<?> processAnimationImpl(float partialTick, boolean isFirstPerson) {
         RenderSystem.assertOnRenderThread();
-        if (isFirstPerson && this.modelFuture != null && !this.reducedModelFuture) {
+        if (isFirstPerson && this.modelFuture != null) {
             return awaitAsyncResult();
         }
         awaitAsyncResult();
         return super.processAnimationImpl(partialTick, isFirstPerson);
-    }
-
-    /** World body only. Preview and first-person renderers retain their virtual animation path. */
-    @Nullable
-    public final AnimationEvent<?> processReducedWorldPose(float partialTick) {
-        RenderSystem.assertOnRenderThread();
-        boolean usePreparedPose = this.modelFuture != null && this.reducedModelFuture;
-        var prepared = awaitAsyncResult();
-        return usePreparedPose && prepared != null ? prepared
-                : super.processAnimationImpl(partialTick, ModelPreviewRenderer.isFirstPersonOnRenderThread(), true);
     }
 
     public AnimationEvent<?> awaitAsyncResult() {

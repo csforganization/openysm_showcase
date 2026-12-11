@@ -81,7 +81,7 @@ public class AnimationProcessor<TEntity extends Entity> {
     }
 
     public void tickAnimation(AnimationEvent<AnimatableEntity<TEntity>> event, AnimationContext<?> context,
-                              boolean z, boolean z2, boolean samplePose) {
+                              boolean z, boolean z2) {
         context.setStorage(this.animationStorage);
         context.setRandom(this.random);
         context.setAudioPlayerManager(this.audioPlayerManager);
@@ -120,12 +120,12 @@ public class AnimationProcessor<TEntity extends Entity> {
                 var player = local.getEntity();
                 visibilityCapture.controller(controller, player, local.getModelConfig());
             }
-            if (samplePose) controller.forEachTransform(this.transformConsumer);
+            controller.forEachTransform(this.transformConsumer);
         }
         visibilityCapture = null;
         this.currentEvaluator = null;
         this.needsInit = false;
-        if (samplePose) settlePose(manager, seekTime);
+        settlePose(manager, seekTime);
         context.setPlaybackFlags(null);
         context.setAnimationControllerContext(null);
         postProcess(evaluator);

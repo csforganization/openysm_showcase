@@ -7,7 +7,7 @@ import uuid
 from crowd_bench import BODIES, MODELS, capture_reveal, configure_client, frame_summary, read_frames
 from scenario import require
 
-PHASES = ("real-off-a", "real-animation", "real-geometry", "real-both", "real-off-b")
+PHASES = ("real-off-a", "real-geometry", "real-off-b")
 STEADY = 120
 
 
@@ -52,20 +52,18 @@ def run_real(args, work, signals, watch, marker, wait_for, subjects):
         wait_for(phase, data.is_file, watch, args.timeout)
         frames = read_frames(data)[-STEADY:]
         require(len(frames) == STEADY and complete(frames), f"The fixed crowd was not drawn in {phase}")
-        require(all(not f["near_reduced_bodies"] and not f["near_reduced_pose_bodies"] for f in frames),
+        require(all(not f["near_reduced_bodies"] for f in frames),
                 f"Near protection failed in {phase}")
         require(all(f["native_draws"] >= BODIES and f["java_draws"] == 0 for f in frames), f"Different draw backend in {phase}")
-        if phase not in ("real-geometry", "real-both"):
+        if phase != "real-geometry":
             require(all(f["reduced_bodies"] == 0 for f in frames), f"Geometry leaked out of its control phase: {phase}")
-        if phase not in ("real-animation", "real-both"):
-            require(all(f["reduced_pose_bodies"] == 0 for f in frames), f"Animation leaked out of its control phase: {phase}")
         require(all(f["maid_animation_ns"] > 0 and f["maid_draw_ns"] > 0 for f in frames), "Missing timing probes")
         median = lambda field: statistics.median(f[field] for f in frames)
         phases[phase] = {
             "frame": frame_summary(frames),
             "maid_animation_ms": round(median("maid_animation_ns") / 1e6, 3),
             "maid_draw_ms": round(median("maid_draw_ns") / 1e6, 3),
-            **{name: median(name) for name in ("mesh_vertices", "pose_samples", "reduced_bodies", "reduced_pose_bodies")},
+            **{name: median(name) for name in ("mesh_vertices", "pose_samples", "reduced_bodies")},
         }
     output = {"subjects": BODIES, "distinct_models": MODELS, "window_frames": STEADY,
               "phase_order": list(phases), "phases": phases}

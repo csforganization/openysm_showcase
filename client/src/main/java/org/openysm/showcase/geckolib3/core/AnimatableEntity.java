@@ -73,7 +73,6 @@ public abstract class AnimatableEntity<TEntity extends Entity> {
     private final AnimationProcessor<TEntity> animationProcessor = new AnimationProcessor<>(this);
 
     private final RateLimiter rateLimiter = new RateLimiter();
-    private final LodPoseCadence lodPose = new LodPoseCadence();
 
     public final PhysicsManager physicsManager = new PhysicsManager();
 
@@ -105,7 +104,6 @@ public abstract class AnimatableEntity<TEntity extends Entity> {
         this.animationProcessor.reset();
         this.physicsManager.clear();
         this.rateLimiter.reset();
-        this.lodPose.reset();
         this.manager.clear();
         this.positionTracker.reset();
         this.lastTick = -1.0f;
@@ -220,11 +218,6 @@ public abstract class AnimatableEntity<TEntity extends Entity> {
 
     @Nullable
     public AnimationEvent<?> processAnimationImpl(float partialTick, boolean z) {
-        return processAnimationImpl(partialTick, z, false);
-    }
-
-    @Nullable
-    protected final AnimationEvent<?> processAnimationImpl(float partialTick, boolean z, boolean reducedPose) {
         if (this.currentModel == null) {
             return null;
         }
@@ -276,12 +269,11 @@ public abstract class AnimatableEntity<TEntity extends Entity> {
         AnimationEvent<AnimatableEntity<TEntity>> event = new AnimationEvent<>(this, limbSwing, limbSwingAmount, tickCount, partialTick, frameTime, limbSwingAmount <= (-getScale()) || limbSwingAmount <= getScale(), z, modelData);
         AnimationContext<?> context = new AnimationContext<>(entity, this, event, modelData);
         context.setLogger(getLogger());
-        setCustomAnimations(context, event, reducedPose);
+        setCustomAnimations(context, event);
         return event;
     }
 
-    protected final void setCustomAnimations(AnimationContext<?> ctx, @NotNull AnimationEvent<AnimatableEntity<TEntity>> event,
-                                             boolean reducedPose) {
+    protected final void setCustomAnimations(AnimationContext<?> ctx, @NotNull AnimationEvent<AnimatableEntity<TEntity>> event) {
         float currentTick = event.currentTick;
         boolean z = !shouldSkipAnimation(event);
         if (currentTick > this.lastTick) {
@@ -307,24 +299,22 @@ public abstract class AnimatableEntity<TEntity extends Entity> {
         event.currentTick = this.seekTime;
         if (!this.animationProcessor.isDisabled()) {
             this.isTickTriggered |= this.rateLimiter.request(this.seekTime / 20.0f);
-            boolean z2 = (this.isTickTriggered && !this.hasUpdatedThisTick) || this.wasAnimationActiveLastTick || z;
-            boolean z3 = (!z || this.seekTime == 0.0f) && this.isTickTriggered && !this.hasUpdatedThisTick;
+            boolean evaluate = (this.isTickTriggered && !this.hasUpdatedThisTick) || this.wasAnimationActiveLastTick || z;
+            boolean tickControllers = (!z || this.seekTime == 0.0f) && this.isTickTriggered && !this.hasUpdatedThisTick;
             resetHeadTracking(this.wasEvaluatedLastFrame);
-            boolean samplePose = false;
-            if (z2 || lodPose.needsSampleOnChange(reducedPose)) {
-                if (z3) {
+            if (evaluate) {
+                if (tickControllers) {
                     this.hasUpdatedThisTick = true;
                     this.positionTracker.updateState(event.getTickCount(), this.seekTime, event.getFrameTime());
                 }
-                samplePose = lodPose.sample(reducedPose, this.seekTime, entity.getId());
                 getPhysicsManager().update(this.seekTime);
-                setupAnim(this.seekTime, z3);
-                getEvaluationContext().tickAnimation(event, ctx, z3, shouldRenderOverlay(), samplePose);
-                afterSetupAnim(this.seekTime, z3);
+                setupAnim(this.seekTime, tickControllers);
+                getEvaluationContext().tickAnimation(event, ctx, tickControllers, shouldRenderOverlay());
+                afterSetupAnim(this.seekTime, tickControllers);
                 this.wasAnimationActiveLastTick = z;
             }
-            applyHeadTracking(event, samplePose);
-            this.wasEvaluatedLastFrame = samplePose;
+            applyHeadTracking(event, evaluate);
+            this.wasEvaluatedLastFrame = evaluate;
         }
     }
 
@@ -372,12 +362,7 @@ public abstract class AnimatableEntity<TEntity extends Entity> {
         this.needsReset = true;
     }
 
-    protected final void invalidateLodPose() {
-        lodPose.invalidate();
-    }
-
     public void executeExpression(IValue value, boolean isClientPlayer, boolean executeBeforeAnimation, @Nullable Consumer<String> consumer) {
-        invalidateLodPose();
         this.animationProcessor.execute(value, isClientPlayer, executeBeforeAnimation, consumer);
     }
 

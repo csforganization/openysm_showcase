@@ -139,15 +139,16 @@ The harness runs on Linux loopback clients. Sound observations verify that the m
 
 Launch one fresh dedicated server and one fresh viewer per mode. The viewer sees
 24 real Tsumugi maids sharing six opaque, deterministic public directory models.
-Only the crowd trigger is enabled in LOD modes. The near body remains full; the
-fixture requires all 24 body submissions and detects draws for their selected
-meshes on the requested backend in the steady window. It checks the requested
-pose detail separately from actual samples: the near maid stays full-detail and
-still follows the normal refresh limiter. The source mod directory is read-only
-and the server binds only to the isolated loopback namespace.
+Only the crowd trigger is enabled when geometry LOD is on. The near body keeps
+its original mesh; the fixture requires all 24 body submissions and detects draws
+for their selected meshes on the requested backend in the steady window. Pose
+samples are counted only when the animation processor actually evaluates. The
+normal refresh limiter can skip an evaluation without skipping a draw. The source
+mod directory is read-only and the server binds only to the isolated loopback
+namespace.
 
 ```sh
-for mode in off animation geometry both; do
+for mode in off geometry; do
   python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" \
     --maid-mod "$TSUMUGI" --maid-config-api "$FORGE_CONFIG_API" --native \
     --crowd-bench "$mode" --evidence-dir "evidence/lod-native-$mode" || break
@@ -184,34 +185,34 @@ For a fixed-view replay of real looks, use `--crowd-bench off --native` and repe
 `--crowd-real-look /path/to/maid-record.json` exactly six times. Each input must
 be an authorized Public LOOK record with its sibling `.look` body. The fixture
 checks lengths and SHA-256, stages only the bodies and detached test selections,
-and never writes the source records. It runs off / animation only / geometry only /
-both / off in one scene and reports steady frame intervals, maid animation and
-Native draw wall time, pose samples and selected mesh size. Whole-frame timing
-includes the software OpenGL renderer; the draw timer does not include drawing
-unrelated render layers or the GPU. The first and last off windows show drift.
+and never writes the source records. It runs off / geometry / off in one scene
+and reports steady frame intervals, maid animation and Native draw wall time,
+actual pose samples and selected mesh size. Whole-frame timing includes the
+software OpenGL renderer; the draw timer does not include drawing unrelated
+render layers or the GPU. The first and last off windows show drift.
 
-Add `--crowd-verify-motion` to exercise ordinary timeline events during pose reuse,
-actual submitted pose motion, and full sampling where a model reads a bone or
-writes a variable in a bone channel. The variant also checks that sitting and
-riding maids keep fresh whole-body offsets. Its counts are not interchangeable
-with the plain benchmark, where all six models are eligible for animation LOD.
+Add `--crowd-verify-motion` to check that ordinary timeline events advance, bone
+reads produce finite results, bone-channel writes advance on evaluation, and
+submitted poses move. The variant also checks that sitting and riding maids keep
+changing whole-body offsets. Repeated submitted poses on ordinary skipped
+frames are valid.
 
-Add `--crowd-verify-policy` to `--crowd-bench both` to change the live config in
-that same world after the steady capture. It checks the two effects separately,
-individual triggers, higher thresholds, OR behavior, master disable, and the
-first restored geometry/pose. For the FPS-only phases the test slows actual
-render cadence briefly and then stops, without overriding the FPS clock or
-changing its threshold during recovery. Per-phase CSV and the policy report
-are separate from the unthrottled timing comparison. This does not exercise
-GUI saves; it changes the running config directly.
+Add `--crowd-verify-policy` to `--crowd-bench geometry` to change the live config
+in that same world after the steady capture. It checks individual triggers,
+higher thresholds, OR behavior, master disable, and restoration of original
+geometry. For the FPS-only phases the test slows actual render cadence briefly
+and then stops, without overriding the FPS clock or changing its threshold during
+recovery. Per-phase CSV and the policy report are separate from the unthrottled
+timing comparison. This does not exercise GUI saves; it changes the running
+config directly.
 
 For the player boundary, use `--lod-player-smoke --mod "$CLIENT" --server-mod "$SERVER"`
 with a new `--evidence-dir`. Two clients join a fresh isolated dedicated server.
 From the same third-person view the run captures a remote player, the observer's
 own body beyond the near guard, and both the current-player and detached model
-card previews in the real picker. The test compares mesh, texture and animation
-before and after turning on distance-only LOD. An absent animation evaluation is
-reported separately from a recorded reduced-pose reuse.
+card previews in the real picker. The test compares mesh and texture before and
+after turning on distance-only geometry LOD and checks that poses continue to
+move. Submissions without a matching evaluation hook are reported separately.
 
 ## Package-stage benchmark
 

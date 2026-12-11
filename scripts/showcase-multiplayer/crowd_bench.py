@@ -47,7 +47,9 @@ def stage_crowd(server, client, mode, verify_motion=False, texture_size=256, mes
                 idle["timeline"] = {str(tick / 20): ["v.crowd_events = (v.crowd_events ?? 0) + 1;"] for tick in range(1, 80)}
             if i == 2:
                 # The controller event consumes the currently applied pose, not just an animation-clock value.
-                idle["timeline"] = {str(tick / 20): ["v.crowd_bone_read = ysm.bone_rot('strand_0').x;"] for tick in range(1, 80)}
+                read_bone = ("v.crowd_bone_read = ysm.bone_rot('strand_0').x; "
+                             "v.crowd_bone_reads = (v.crowd_bone_reads ?? 0) + 1;")
+                idle["timeline"] = {str(tick / 20): [read_bone] for tick in range(1, 80)}
             if i == 3:
                 bones.append({"name": "SeatLocator", "pivot": [0, 12, 0]})
                 pose["SeatLocator"] = {"position": [0, "math.sin(q.anim_time * 220) * 2", 0]}
@@ -74,9 +76,8 @@ def configure_client(client, mode):
     config = client / "config/openysm_showcase_client-client.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text("[general]\n" + "\n".join(f"{key} = {value}" for key, value in {
-        "LodOptimization": str(mode != "off").lower(),
-        "LodAnimation": str(mode in ("animation", "both")).lower(),
-        "LodGeometry": str(mode in ("geometry", "both")).lower(),
+        "LodOptimization": str(mode == "geometry").lower(),
+        "LodGeometry": str(mode == "geometry").lower(),
         "LodCrowdTrigger": "true", "LodCrowdCount": "8",
         "LodDistanceTrigger": "false", "LodFpsTrigger": "false",
         "UseCompatibilityRenderer": "false", "ShowcaseModelMemoryMB": "64",
@@ -146,26 +147,15 @@ def run_crowd(args, work, signals, watch, marker, wait_for, subjects):
     require(complete[-STEADY_FRAMES:] == list(range(len(frames) - STEADY_FRAMES, len(frames))),
             f"All {BODIES} bodies were not present throughout the steady window")
     require(all(row["near_reduced_bodies"] == 0 for row in frames), "Protected near maid was geometrically reduced")
-    expected_reduced = BODIES - 1 if args.crowd_bench in ("geometry", "both") else 0
+    expected_reduced = BODIES - 1 if args.crowd_bench == "geometry" else 0
     require(all(row["reduced_bodies"] == expected_reduced for row in steady),
             f"Steady window did not draw {expected_reduced} reduced maids per frame: "
             f"{sorted({row['reduced_bodies'] for row in steady})}")
     require(all(row["mesh_vertices"] > 0 for row in steady), "No steady geometry was captured")
-    require(all(row["near_reduced_pose_bodies"] == 0 for row in frames), "Protected near maid entered animation LOD")
     near_pose_samples = sum(row["near_pose_samples"] for row in steady)
-    require(0 < near_pose_samples <= STEADY_FRAMES, "No normal pose cadence observed for the near maid")
     far_pose_samples = sum(row["pose_samples"] - row["near_pose_samples"] for row in steady)
-    animated_lod = args.crowd_bench in ("animation", "both")
-    # In the motion variant eight effectful/pose-reading models and two seat-contact subjects keep full animations.
-    expected_animation = ((BODIES - 1 - (10 if args.crowd_verify_motion else 0)) if animated_lod else 0)
-    require(all(row["reduced_pose_bodies"] == expected_animation for row in steady), "Unexpected far animation tier")
-    require(far_pose_samples > 0, "No far pose samples were observed")
-    if animated_lod:
-        require(far_pose_samples < (BODIES - 1) * near_pose_samples, "Animation LOD did not lower the far pose cadence")
-    else:
-        # Normal refresh caps allow different sample phases. Check aggregate cadence, not one sample per frame.
-        require(far_pose_samples >= (BODIES - 1) * near_pose_samples * 0.75,
-                "Full-detail far poses sampled materially less often than the protected near pose")
+    require(near_pose_samples > 0 and far_pose_samples > 0,
+            "No animation evaluations were observed for the near or far maids")
     active, inactive = ("native_draws", "java_draws") if args.native else ("java_draws", "native_draws")
     require(all(row[active] >= BODIES and row[inactive] == 0 for row in steady),
             f"Steady body draws did not all use the requested backend: {active}")
@@ -207,7 +197,6 @@ def run_crowd(args, work, signals, watch, marker, wait_for, subjects):
               "cold": frame_summary(cold), "cold_resources": resource, "steady": frame_summary(steady),
               "steady_pose_samples_per_frame": sum(row["pose_samples"] for row in steady) / STEADY_FRAMES,
               "steady_near_pose_samples_per_frame": near_pose_samples / STEADY_FRAMES,
-              "steady_reduced_pose_bodies_per_frame": expected_animation,
               "steady_far_pose_samples_per_second": round(far_pose_samples / (sum(row["interval_ns"] for row in steady) / 1e9), 2),
               "steady_mesh_vertices_per_frame": sum(row["mesh_vertices"] for row in steady) / STEADY_FRAMES,
               "steady_reduced_bodies_per_frame": expected_reduced}
@@ -217,21 +206,19 @@ def run_crowd(args, work, signals, watch, marker, wait_for, subjects):
         output["worker_retry"] = failure.read_text(encoding="utf-8")
     if args.crowd_verify_motion:
         observations = {key: sum(row[key] for row in steady) for key in (
-            "timeline_on_reuse", "moving_pose", "changed_on_reuse", "bone_checks", "bone_misses",
+            "timeline_steps", "moving_pose", "bone_checks", "bone_misses",
             "read_checks", "read_misses", "seat_checks", "seat_misses", "seat_offset_changes",
             "rider_checks", "rider_misses", "rider_offset_changes")}
-        require(observations["bone_checks"] > 8 and observations["bone_misses"] == 0,
-                f"Unsafe bone expression did not retain full sampling and writes: {observations}")
-        require(observations["read_checks"] > 8 and observations["read_misses"] == 0,
-                f"Pose-reading timeline did not retain full sampling: {observations}")
-        require(observations["seat_checks"] > 8 and observations["seat_misses"] == 0
-                and observations["seat_offset_changes"] > 1, f"Seated model did not preserve fresh root correction: {observations}")
-        require(observations["rider_checks"] > 8 and observations["rider_misses"] == 0
-                and observations["rider_offset_changes"] > 1, f"Mounted model did not preserve fresh root correction: {observations}")
-        require(observations["moving_pose"] > 1 and observations["changed_on_reuse"] == 0,
-                f"Submitted pose did not move only when sampled: {observations}")
-        if args.crowd_bench in ("both", "animation"):
-            require(observations["timeline_on_reuse"] > 0, f"No timeline events advanced during pose reuse: {observations}")
+        require(observations["timeline_steps"] > 1, f"Ordinary timeline did not advance: {observations}")
+        require(observations["bone_checks"] > 1 and observations["bone_misses"] == 0,
+                f"Bone-channel writes did not advance on actual evaluations: {observations}")
+        require(observations["read_checks"] > 1 and observations["read_misses"] == 0,
+                f"Pose-reading timeline did not write finite bone values: {observations}")
+        require(observations["seat_checks"] > 1 and observations["seat_misses"] == 0
+                and observations["seat_offset_changes"] > 1, f"Seated model did not preserve root correction: {observations}")
+        require(observations["rider_checks"] > 1 and observations["rider_misses"] == 0
+                and observations["rider_offset_changes"] > 1, f"Mounted model did not preserve root correction: {observations}")
+        require(observations["moving_pose"] > 1, f"Submitted pose did not animate: {observations}")
         output["motion"] = observations
     (work / "crowd-report.json").write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(output), flush=True)
@@ -241,40 +228,32 @@ def run_crowd(args, work, signals, watch, marker, wait_for, subjects):
 
 def run_live_policy(args, work, signals, watch, marker, wait_for):
     phases = (
-        ("none", False, False), ("crowd-animation", True, False), ("crowd-high", False, False),
-        ("distance-geometry", False, True), ("distance-high", False, False),
-        ("or-distance", True, True), ("or-crowd", True, True), ("master-off", False, False),
-        ("fps-threshold-low", False, False), ("fps-ready", False, False),
-        ("fps-slow", True, True), ("fps-recover", False, False),
+        ("none", False), ("crowd-geometry", True), ("crowd-high", False),
+        ("distance-geometry", True), ("distance-high", False),
+        ("or-distance", True), ("or-crowd", True), ("master-off", False),
+        ("fps-threshold-low", False), ("fps-ready", False),
+        ("fps-slow", True), ("fps-recover", False),
     )
     results = {}
-    for phase, animation, geometry in phases:
+    for phase, geometry in phases:
         data = signals / f"crowd-policy-{phase}.csv"
         marker(signals, "crowd-policy-next", phase)
         wait_for(f"live crowd policy: {phase}", data.is_file, watch, args.timeout)
-        with data.open(newline="", encoding="utf-8") as handle:
-            rows = [{key: int(value) for key, value in row.items()} for row in csv.DictReader(handle)]
+        rows = read_frames(data)
         require(len(rows) >= 46, f"Short live capture: {phase}")
         require(all(row["near_bodies"] == 1 and row["far_bodies"] == BODIES - 1 for row in rows),
                 f"Subjects changed during {phase}")
-        require(all(row["near_reduced_bodies"] == 0 and row["near_reduced_pose_bodies"] == 0 for row in rows)
-                and any(row["near_pose_samples"] == 1 for row in rows), f"Near protection failed during {phase}")
+        require(all(row["near_reduced_bodies"] == 0 for row in rows), f"Near geometry protection failed during {phase}")
         expected_mesh = BODIES - 1 if geometry else 0
-        expected_animation = BODIES - 1 if animation else 0
         tail = rows[-20:]
         require(all(row["reduced_bodies"] == expected_mesh for row in tail),
                 f"{phase} selected unexpected meshes: {sorted({row['reduced_bodies'] for row in tail})}")
-        poses = [row["pose_samples"] for row in tail]
-        require(all(row["reduced_pose_bodies"] == expected_animation for row in tail) and sum(poses) > 0,
-                f"{phase} selected unexpected animation detail")
         result = {"frames": len(rows), "steady_reduced_bodies": expected_mesh,
-                  "steady_reduced_pose_bodies": expected_animation, "steady_poses_per_frame": sum(poses) / len(poses)}
+                  "steady_poses_per_frame": sum(row["pose_samples"] for row in tail) / len(tail)}
         if phase in ("none", "crowd-high", "distance-geometry", "distance-high", "or-distance", "master-off"):
             require(rows[0]["reduced_bodies"] == expected_mesh, f"{phase}: geometry did not react in the first captured frame")
-            require(rows[0]["reduced_pose_bodies"] == expected_animation, f"{phase}: wrong animation tier on first frame")
-            if phase in ("none", "crowd-high", "master-off"):
-                require(rows[0]["pose_samples"] - rows[0]["near_pose_samples"] == BODIES - 1,
-                        f"{phase}: leaving animation LOD did not refresh all far poses in the first frame")
+        if phase in ("crowd-geometry", "or-crowd"):
+            require(rows[0]["reduced_bodies"] == 0, f"{phase}: crowd trigger used a count from before the threshold change")
         if phase in ("fps-threshold-low", "fps-slow"):
             seconds = sum(row["interval_ns"] for row in tail) / 1e9
             paced_fps = len(tail) / seconds
@@ -284,12 +263,6 @@ def run_live_policy(args, work, signals, watch, marker, wait_for):
             first = next((i for i, row in enumerate(rows) if row["reduced_bodies"] == expected_mesh), None)
             require(first is not None and first > 0 and all(row["reduced_bodies"] == expected_mesh for row in rows[first:]),
                     f"{phase} had no delayed, stable transition")
-            require(all(row["reduced_pose_bodies"] == BODIES - 1 - expected_animation for row in rows[:first])
-                    and all(row["reduced_pose_bodies"] == expected_animation for row in rows[first:]),
-                    "Animation and geometry FPS transitions did not coincide")
-            if phase == "fps-recover":
-                require(rows[first]["pose_samples"] - rows[first]["near_pose_samples"] == BODIES - 1,
-                        "Full poses did not return with geometry on FPS recovery")
             result["transition_ms"] = round(sum(row["interval_ns"] for row in rows[1:first + 1]) / 1e6, 3)
             require(result["transition_ms"] >= 500, f"{phase} switched without hysteresis: {result}")
         results[phase] = result

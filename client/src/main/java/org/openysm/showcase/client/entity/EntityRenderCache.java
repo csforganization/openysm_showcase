@@ -1,6 +1,5 @@
 package org.openysm.showcase.client.entity;
 
-import org.openysm.showcase.client.renderer.CrowdRenderDetail;
 import org.openysm.showcase.config.GeneralConfig;
 import it.unimi.dsi.fastutil.objects.ObjectListIterator;
 import it.unimi.dsi.fastutil.objects.ReferenceArrayList;
@@ -45,7 +44,7 @@ public class EntityRenderCache {
                                 strongRefs.add(geoEntity);
                             }
                         } else if (!GeneralConfig.DISABLE_OTHER_MODEL.get()) {
-                            geoEntity.submitAsyncUpdate(partialTick, CrowdRenderDetail.useReducedPlayerPose(client, entity));
+                            geoEntity.submitAsyncUpdate(partialTick);
                             strongRefs.add(geoEntity);
                         }
                     } else if (entity instanceof Projectile) {

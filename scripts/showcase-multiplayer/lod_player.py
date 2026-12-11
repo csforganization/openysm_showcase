@@ -38,7 +38,7 @@ def stage_player_lod(server, viewer):
         }), encoding="utf-8")
     config = viewer / "config/openysm_showcase_client-client.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text("[general]\nLodOptimization = false\nLodAnimation = true\nLodGeometry = true\n"
+    config.write_text("[general]\nLodOptimization = false\nLodGeometry = true\n"
                       "LodCrowdTrigger = false\nLodFpsTrigger = false\nLodDistanceTrigger = true\nLodDistanceBlocks = 8\n"
                       "UseCompatibilityRenderer = false\n", encoding="utf-8")
 
@@ -115,17 +115,13 @@ def summarize_player_phase(data, phase):
         moving = [max(abs(current - prior) for prior, current in zip(before, after)) > 1e-5
                   for before, after in zip(poses, poses[1:])]
         require(sum(moving) > 1, f"{phase}: submitted pose did not animate for {subject}")
-        samples = sum(row["sample_pose"] == "true" for row in rows)
-        reuses = sum(row["sample_pose"] == "false" for row in rows)
-        require(samples > 0 and (reuses > 0 if reduced else reuses == 0),
-                f"{phase}: wrong pose cadence for {subject}: {samples} samples/{reuses} reuses")
-        if reduced:
-            reuse_matches = [row["reuse_matches_sample"] for row in rows if row["sample_pose"] == "false"]
-            require("true" in reuse_matches and "false" not in reuse_matches,
-                    f"{phase}: publisher pose did not match a preceding sample on explicit reuse")
+        # The refresh limiter can skip an evaluation while the renderer still submits a body.
+        evaluations = sum(bool(row["animation_thread"]) for row in rows)
+        require(evaluations > 0, f"{phase}: no animation evaluation observed for {subject}")
         result[subject] = {"submitted_quads": min(quads), "original_quads": min(original_quads),
-                           "texture": next(iter(textures)), "samples": samples, "reuses": reuses,
-                           "unobserved_evaluations": len(rows) - samples - reuses, "moving_pose_pairs": sum(moving)}
+                           "texture": next(iter(textures)), "evaluations": evaluations,
+                           "submissions_without_observed_evaluation": len(rows) - evaluations,
+                           "moving_pose_pairs": sum(moving)}
         if subject.endswith("world"):
             result[subject]["min_distance_squared"] = round(min(distances), 2)
     return result

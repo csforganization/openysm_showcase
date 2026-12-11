@@ -39,8 +39,8 @@ public final class LodPlayerProbe {
     private static final int DISTANCE_SQ = 8 * 8;
     private static final String HEADER = "frame,world_frame,kind,entity_id,animatable_id,model_id,preview,distance_sq,"
             + "mesh_id,original_mesh_id,mesh_quads,original_quads,texture_name,texture,expected_texture,"
-            + "animation_thread,animation_tick,sample_pose,strand_rx,strand_ry,strand_rz,strand_tx,strand_ty,strand_tz,"
-            + "strand_sx,strand_sy,strand_sz,original_mesh,authored_texture,draw_submissions,reuse_matches_sample,sample_world_frame,"
+            + "animation_thread,animation_tick,strand_rx,strand_ry,strand_rz,strand_tx,strand_ty,strand_tz,"
+            + "strand_sx,strand_sy,strand_sz,original_mesh,authored_texture,draw_submissions,"
             + "body_seek_tick,body_entity_tick\n";
     private static final Map<AnimationEvent<?>, Evaluation> EVALUATIONS = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Set<String> finished = new LinkedHashSet<>();
@@ -72,9 +72,9 @@ public final class LodPlayerProbe {
             capture = new Capture(next, enabled);
             capture.report("Waiting for four actual body outputs and the expected mesh detail");
         }
-        if (!GeneralConfig.LOD_ANIMATION.get() || !GeneralConfig.LOD_GEOMETRY.get() || !GeneralConfig.LOD_DISTANCE_TRIGGER.get()
+        if (!GeneralConfig.LOD_GEOMETRY.get() || !GeneralConfig.LOD_DISTANCE_TRIGGER.get()
                 || GeneralConfig.LOD_DISTANCE_BLOCKS.get() != 8 || GeneralConfig.LOD_CROWD_TRIGGER.get() || GeneralConfig.LOD_FPS_TRIGGER.get()) {
-            capture.report("Expected staged LOD config: animation and geometry on; only distance trigger on at 8 blocks");
+            capture.report("Expected staged LOD config: geometry on; only distance trigger on at 8 blocks");
             return;
         }
         ++worldFrame;
@@ -88,10 +88,10 @@ public final class LodPlayerProbe {
     }
 
     /** The event is the one passed into the body renderer, including a worker result returned by GeoEntity. */
-    public static void evaluated(AnimationEvent<?> event, boolean samplePose) {
+    public static void evaluated(AnimationEvent<?> event) {
         if (!trackingFrame || !(event.getAnimatable() instanceof LivingAnimatable<?> animatable)
                 || !(animatable instanceof PlayerCapability || animatable instanceof PlayerPreviewEntity)) return;
-        EVALUATIONS.put(event, new Evaluation(Thread.currentThread().getName(), event.getCurrentTick(), samplePose));
+        EVALUATIONS.put(event, new Evaluation(Thread.currentThread().getName(), event.getCurrentTick()));
     }
 
     public static boolean beginBody(AnimatableEntity<?> animatable, AnimatedGeoModel model, GeoModel mesh,
@@ -169,9 +169,8 @@ public final class LodPlayerProbe {
         }
     }
 
-    private record Evaluation(String thread, float tick, boolean sampled) {}
+    private record Evaluation(String thread, float tick) {}
     private record MeshStats(int quads, int strandOffset) {}
-    private record Pose(AnimatedGeoModel model, long frame, float[] strand) {}
     private record Candidate(String model, boolean differentMesh, double distanceSq, boolean expectedModel) {}
 
     private static final class Body {
@@ -192,8 +191,6 @@ public final class LodPlayerProbe {
         final int entityTick;
         int submissions;
         float[] strand;
-        Boolean reuseMatchesSample;
-        Long sampleWorldFrame;
 
         Body(Kind kind, LivingAnimatable<?> animatable, AnimatedGeoModel model, GeoModel mesh, GeoModel original,
              Identifier texture, Identifier expectedTexture, String textureName, String modelId, boolean preview,
@@ -222,7 +219,6 @@ public final class LodPlayerProbe {
         final EnumMap<Kind, Body> outputs = new EnumMap<>(Kind.class);
         final EnumMap<Kind, Candidate> candidates = new EnumMap<>(Kind.class);
         final EnumSet<Kind> duplicates = EnumSet.noneOf(Kind.class);
-        final EnumMap<Kind, Pose> lastSamples = new EnumMap<>(Kind.class);
         final Set<String> errors = new LinkedHashSet<>();
         final Map<GeoModel, MeshStats> meshes = new IdentityHashMap<>();
         final StringBuilder csv = new StringBuilder(HEADER);
@@ -255,14 +251,6 @@ public final class LodPlayerProbe {
                 for (var output : outputs.values()) {
                     String error = validate(output);
                     if (error != null) errors.add(output.kind.csv + ": " + error);
-                    if (!capturing && error != null) continue;
-                    if (output.evaluation == null || output.strand == null) continue;
-                    Pose sample = lastSamples.get(output.kind);
-                    if (sample != null && sample.model() == output.model && !output.evaluation.sampled()) {
-                        output.reuseMatchesSample = Arrays.equals(sample.strand(), output.strand);
-                        output.sampleWorldFrame = sample.frame();
-                    }
-                    if (output.evaluation.sampled()) lastSamples.put(output.kind, new Pose(output.model, worldFrame, output.strand));
                 }
                 if (capturing) {
                     ++frames;
@@ -286,11 +274,10 @@ public final class LodPlayerProbe {
         }
 
         private void restart() {
-            if (!capturing && lastSamples.isEmpty()) return;
+            if (!capturing) return;
             capturing = false;
             frames = 0;
             csv.setLength(HEADER.length());
-            lastSamples.clear();
             errors.clear();
         }
 
@@ -307,7 +294,6 @@ public final class LodPlayerProbe {
             }
             if (row.strand == null) return "missing copied strand_0 pose";
             for (float value : row.strand) if (!Float.isFinite(value)) return "non-finite copied strand_0 pose";
-            if (!reduced && row.evaluation != null && !row.evaluation.sampled()) return "explicit pose reuse on the full-detail body";
             return null;
         }
 
@@ -332,18 +318,14 @@ public final class LodPlayerProbe {
                     .append(System.identityHashCode(row.mesh)).append(',').append(System.identityHashCode(row.original)).append(',')
                     .append(stats(row.mesh).quads()).append(',').append(stats(row.original).quads()).append(',')
                     .append(row.textureName).append(',').append(row.texture).append(',').append(row.expectedTexture).append(',');
-            if (eval == null) csv.append(",,");
-            else csv.append('"').append(eval.thread().replace("\"", "\"\"")).append('"').append(',')
-                    .append(eval.tick()).append(',').append(eval.sampled());
+            if (eval == null) csv.append(',');
+            else csv.append('"').append(eval.thread().replace("\"", "\"\"")).append('"').append(',').append(eval.tick());
             for (int i = 0; i < 9; i++) {
                 csv.append(',');
                 if (row.strand != null) csv.append(row.strand[i]);
             }
-            csv.append(',').append(row.mesh == row.original).append(',').append(row.authoredTexture).append(',').append(row.submissions).append(',');
-            if (row.reuseMatchesSample != null) csv.append(row.reuseMatchesSample);
-            csv.append(',');
-            if (row.sampleWorldFrame != null) csv.append(row.sampleWorldFrame);
-            csv.append(',').append(row.seekTick).append(',').append(row.entityTick).append('\n');
+            csv.append(',').append(row.mesh == row.original).append(',').append(row.authoredTexture).append(',').append(row.submissions)
+                    .append(',').append(row.seekTick).append(',').append(row.entityTick).append('\n');
         }
 
         void report(String detail) {

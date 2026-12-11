@@ -22,11 +22,6 @@ public class LinearKeyFrame extends BoneKeyFrame {
     }
 
     @Override
-    public boolean canSkipEvaluation() {
-        return beginPoint.canSkipEvaluation() && endPoint.canSkipEvaluation() && postPoint.canSkipEvaluation();
-    }
-
-    @Override
     public int zeroAxes() {
         return beginPoint.zeroAxes() & endPoint.zeroAxes() & postPoint.zeroAxes();
     }

@@ -150,9 +150,14 @@ public final class CrowdBenchProbe {
         }
     }
 
-    public static void evaluated(ShowcaseMaidAnimatable maid, AnimationContext<?> context, boolean tick, boolean sampled) {
+    public static void evaluated(ShowcaseMaidAnimatable maid, AnimationContext<?> context, boolean tick) {
         var current = activeFrame;
-        if (current != null && current.motion != null) current.motion.evaluated(current.frame, maid, context, tick, sampled);
+        if (current == null) return;
+        int frame = current.frame;
+        current.poseSamples[frame]++;
+        var dispatcher = Minecraft.getInstance().getEntityRenderDispatcher();
+        if (dispatcher.distanceToSqr(maid.getEntity()) < NEAR_DISTANCE_SQUARED) current.nearPoseSamples[frame]++;
+        if (current.motion != null) current.motion.evaluated(frame, maid, context, tick);
     }
 
     public static void submittedBody(int id, double distanceSquared, GeoModel original, GeoModel selected, float[] transform,
@@ -169,22 +174,6 @@ public final class CrowdBenchProbe {
         }
         current.meshVertices[index] += current.submittedMeshVertices(selected);
         if (current.motion != null) current.motion.submitted(index, id, selected, transform, rootOffset);
-    }
-
-    public static void poseTier(double distanceSquared, boolean reduced) {
-        var current = activeFrame;
-        if (current != null && reduced) {
-            current.reducedPoses[current.frame]++;
-            if (distanceSquared < NEAR_DISTANCE_SQUARED) current.nearReducedPoses[current.frame]++;
-        }
-    }
-
-    public static void poseSample(double distanceSquared) {
-        var current = activeFrame;
-        if (current != null) {
-            current.poseSamples[current.frame]++;
-            if (distanceSquared < NEAR_DISTANCE_SQUARED) current.nearPoseSamples[current.frame]++;
-        }
     }
 
     public static void animation(long elapsed) {
@@ -208,7 +197,7 @@ public final class CrowdBenchProbe {
         final long[] intervals;
         final int[] nearBodies, farBodies, reducedBodies, nearReducedBodies;
         final long[] meshVertices, maidAnimation, maidDraw;
-        final int[] poseSamples, nearPoseSamples, reducedPoses, nearReducedPoses, nativeDraws, javaDraws;
+        final int[] poseSamples, nearPoseSamples, nativeDraws, javaDraws;
         final int[][] coldCounts;
         final long[][] coldNanos;
         final int[] largeUploads, largeSync, largeWorker;
@@ -235,8 +224,6 @@ public final class CrowdBenchProbe {
             maidDraw = new long[length];
             poseSamples = new int[length];
             nearPoseSamples = new int[length];
-            reducedPoses = new int[length];
-            nearReducedPoses = new int[length];
             nativeDraws = new int[length];
             javaDraws = new int[length];
             coldCounts = new int[COLD_STAGES][length];
@@ -265,7 +252,7 @@ public final class CrowdBenchProbe {
             var csv = new StringBuilder(frame * 110);
             csv.append("frame,interval_ns,near_bodies,far_bodies,reduced_bodies,mesh_vertices,pose_samples,near_reduced_bodies,native_draws,java_draws,near_pose_samples")
                     .append(",revealed,texture_count,texture_ns,native_cache_count,native_cache_ns,directory_install_count,directory_install_ns")
-                    .append(",texture_upload_count,texture_upload_ns,reduced_pose_bodies,near_reduced_pose_bodies")
+                    .append(",texture_upload_count,texture_upload_ns")
                     .append(",texture_large_upload_count,texture_large_sync_count,texture_large_worker_count");
             if (REAL_MODELS) csv.append(",maid_animation_ns,maid_draw_ns");
             if (motion != null) csv.append(CrowdBenchMotion.COLUMNS);
@@ -280,8 +267,7 @@ public final class CrowdBenchProbe {
                 for (int stage = 0; stage < COLD_STAGES; stage++) {
                     csv.append(',').append(coldCounts[stage][i]).append(',').append(coldNanos[stage][i]);
                 }
-                csv.append(',').append(reducedPoses[i]).append(',').append(nearReducedPoses[i])
-                        .append(',').append(largeUploads[i]).append(',').append(largeSync[i]).append(',').append(largeWorker[i]);
+                csv.append(',').append(largeUploads[i]).append(',').append(largeSync[i]).append(',').append(largeWorker[i]);
                 if (REAL_MODELS) csv.append(',').append(maidAnimation[i]).append(',').append(maidDraw[i]);
                 if (motion != null) motion.append(csv, i);
                 csv.append('\n');

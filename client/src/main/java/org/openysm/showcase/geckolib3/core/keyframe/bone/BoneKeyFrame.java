@@ -28,9 +28,6 @@ public abstract class BoneKeyFrame {
 
     protected abstract boolean hasConstantPoint();
 
-    /** Whether omitting this segment preserves externally observable expression effects. */
-    public abstract boolean canSkipEvaluation();
-
     /** Returns a fixed segment value without running any MoLang. */
     public final @org.jetbrains.annotations.Nullable Vector3f constantPoint() {
         return hasConstantPoint() ? beginPoint.eval(null) : null;

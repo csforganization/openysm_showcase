@@ -176,9 +176,9 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
         metadata["entrypoints"]["client"].pop()
     if mode == "crowd-bench":
         metadata["entrypoints"]["client"].pop()
-        mixins["client"] = ["CrowdBenchFrameMixin", "CrowdBenchMaidMixin", "CrowdBenchPoseMixin", "CrowdBenchTierMixin", "CrowdBenchBackendMixin",
-                             "CrowdBenchWarmMixin", "CrowdColdTextureMixin", "CrowdColdNativeCacheMixin",
-                             "CrowdColdDirectoryInstallMixin"]
+        mixins["client"] = ["CrowdBenchFrameMixin", "CrowdBenchMaidMixin", "CrowdBenchPoseMixin",
+                             "CrowdBenchAnimationTimeMixin", "CrowdBenchBackendMixin", "CrowdBenchWarmMixin",
+                             "CrowdColdTextureMixin", "CrowdColdNativeCacheMixin", "CrowdColdDirectoryInstallMixin"]
     if mode == "lod-player":
         mixins["client"].extend(("LodPlayerFrameMixin", "LodPlayerRendererMixin", "LodPlayerAnimationMixin", "LodPlayerMeshMixin"))
     if mode == "handshake":
@@ -391,7 +391,7 @@ def main():
     mode.add_argument("--maid-mod", type=Path, metavar="PATH",
                       help="Verify real per-maid appearance with the Tsumugi 1.0.24+mc26.2 JAR.")
     parser.add_argument("--maid-model", type=Path, metavar="YSM", help="With --maid-mod, replay sitting and standing using a supplied .ysm in an isolated client.")
-    parser.add_argument("--crowd-bench", choices=("off", "animation", "geometry", "both"),
+    parser.add_argument("--crowd-bench", choices=("off", "geometry"),
                         help="With --maid-mod or --cfs-mods, measure one fixed 24-maid scene in a fresh JVM.")
     parser.add_argument("--crowd-real-look", action="append", type=Path, default=[], metavar="MAID_JSON",
                         help="Supply six saved Public LOOK records for a fixed-camera steady-state replay with --crowd-bench off.")
@@ -404,9 +404,9 @@ def main():
     parser.add_argument("--crowd-test-worker-retry", action="store_true",
                         help="Fail one background texture decode and require the visible crowd to recover without a reload.")
     parser.add_argument("--crowd-verify-motion", action="store_true",
-                        help="Use timeline and effectful bone expressions to verify animation LOD in the crowd scene.")
+                        help="Verify submitted motion, timeline and bone expressions, and seat/rider offsets in the crowd scene.")
     parser.add_argument("--crowd-verify-policy", action="store_true",
-                        help="After --crowd-bench both, replay live trigger/threshold changes in the same world.")
+                        help="After --crowd-bench geometry, replay live trigger/threshold changes in the same world.")
     parser.add_argument("--maid-item-smoke", action="store_true", help="With --maid-mod or --cfs-mods, verify the dedicated server received a creative-inventory mod item.")
     parser.add_argument("--maid-resurrection", action="store_true",
                         help="With --cfs-mods --maid-item-smoke, verify native death-film altar revival with and without look expiry.")
@@ -463,8 +463,8 @@ def main():
         parser.error("--crowd-test-worker-retry requires --crowd-expect-worker-textures")
     if args.crowd_verify_motion and not args.crowd_bench:
         parser.error("--crowd-verify-motion requires --crowd-bench")
-    if args.crowd_verify_policy and (args.crowd_bench != "both" or args.crowd_verify_motion):
-        parser.error("--crowd-verify-policy requires --crowd-bench both without --crowd-verify-motion")
+    if args.crowd_verify_policy and (args.crowd_bench != "geometry" or args.crowd_verify_motion):
+        parser.error("--crowd-verify-policy requires --crowd-bench geometry without --crowd-verify-motion")
     if args.crowd_bench and args.evidence_dir.exists():
         parser.error("--crowd-bench requires a new evidence directory")
     if args.cfs_mods:
@@ -1044,7 +1044,7 @@ def run(args, work):
                 f"-Dshowcase.test.crowdTextureSize={args.crowd_texture_size}",
                 f"-Dshowcase.test.crowdWorkerRetry={str(args.crowd_test_worker_retry).lower()}",
                 f"-Dshowcase.test.crowdMeshDetails={args.crowd_mesh_details}",
-                f"-Dshowcase.test.crowdReducedGeometry={str(args.crowd_bench in ('geometry', 'both')).lower()}",
+                f"-Dshowcase.test.crowdReducedGeometry={str(args.crowd_bench == 'geometry').lower()}",
                 f"-Dshowcase.test.lodPlayer={str(args.lod_player_smoke).lower()}"]
 
     with ExitStack() as stack:

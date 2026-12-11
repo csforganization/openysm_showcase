@@ -1,6 +1,5 @@
 package org.openysm.showcase.client.renderer;
 
-import static org.openysm.showcase.client.renderer.CrowdRenderDetail.ANIMATION;
 import static org.openysm.showcase.client.renderer.CrowdRenderDetail.GEOMETRY;
 
 /** Deterministic world-view boundaries and independent LOD triggers without a game window. */
@@ -11,7 +10,7 @@ public final class CrowdRenderDetailSmoke {
         distance();
         crowd();
         frameRate();
-        System.out.println("LOD triggers passed: independent crowd/distance/FPS, effect bits, near protection, hysteresis, cap, pause, and reset.");
+        System.out.println("Geometry LOD triggers passed: independent crowd/distance/FPS, near protection, hysteresis, cap, pause, and reset.");
     }
 
     private static void distance() {
@@ -25,14 +24,14 @@ public final class CrowdRenderDetailSmoke {
                 "invalid distances stay full");
         gate.end();
         check(gate.detail(false, 2048) == 0, "outside the world pass stays full");
-        gate.begin(world, ANIMATION, 0, 12, 0, 0, 0);
-        check(gate.detail(false, 144) == ANIMATION, "threshold change is immediate and can choose just animation");
+        gate.begin(world, GEOMETRY, 0, 12, 0, 0, 0);
+        check(gate.detail(false, 144) == GEOMETRY, "threshold change is immediate");
         gate.end();
-        gate.begin(world, ANIMATION | GEOMETRY, 0, 0, 0, 0, 0);
+        gate.begin(world, GEOMETRY, 0, 0, 0, 0, 0);
         check(gate.detail(false, 2048) == 0, "all triggers disabled");
         gate.end();
-        gate.begin(world, ANIMATION | GEOMETRY, 12, 12, 30, 60, 0);
-        check(gate.detail(false, 144) == (ANIMATION | GEOMETRY), "a distance match does not require the other enabled triggers");
+        gate.begin(world, GEOMETRY, 12, 12, 30, 60, 0);
+        check(gate.detail(false, 144) == GEOMETRY, "a distance match does not require the other enabled triggers");
         gate.end();
         gate.begin(world, 0, 12, 12, 30, 60, 17_000_000L);
         check(gate.detail(false, 2048) == 0, "a master disable masks all effects immediately");
@@ -42,31 +41,30 @@ public final class CrowdRenderDetailSmoke {
     private static void crowd() {
         var gate = new CrowdRenderDetail.Frame();
         var world = new Object();
-        int both = ANIMATION | GEOMETRY;
-        gate.begin(world, both, 12, 0, 0, 0, 0);
+        gate.begin(world, GEOMETRY, 12, 0, 0, 0, 0);
         for (int i = 0; i < 24; i++) check(gate.detail(false, OUTSIDE_NEAR) == 0, "looking up effects must not count bodies");
         gate.end();
-        gate.begin(world, both, 12, 0, 0, 0, 0);
+        gate.begin(world, GEOMETRY, 12, 0, 0, 0, 0);
         check(gate.detail(false, OUTSIDE_NEAR) == 0, "a prepass cannot create a false crowd");
         for (int i = 0; i < 12; i++) gate.countBody();
         gate.end();
-        gate.begin(world, both, 12, 0, 0, 0, 0);
+        gate.begin(world, GEOMETRY, 12, 0, 0, 0, 0);
         check(gate.detail(false, Math.nextDown(OUTSIDE_NEAR)) == 0, "crowd cannot reduce near bodies");
-        check(gate.detail(false, OUTSIDE_NEAR) == both, "crowd alone applies both effects");
+        check(gate.detail(false, OUTSIDE_NEAR) == GEOMETRY, "crowd alone reduces geometry");
         for (int i = 0; i < 9; i++) gate.countBody();
         gate.end();
-        gate.begin(world, both, 12, 0, 0, 0, 0);
-        check(gate.detail(false, OUTSIDE_NEAR) == both, "crowd is retained at 75% of the configured threshold");
+        gate.begin(world, GEOMETRY, 12, 0, 0, 0, 0);
+        check(gate.detail(false, OUTSIDE_NEAR) == GEOMETRY, "crowd is retained at 75% of the configured threshold");
         gate.end();
-        gate.begin(world, both, 12, 0, 0, 0, 0);
+        gate.begin(world, GEOMETRY, 12, 0, 0, 0, 0);
         check(gate.detail(false, OUTSIDE_NEAR) == 0, "crowd stops below the lower threshold");
         for (int i = 0; i < 12; i++) gate.countBody();
         gate.end();
-        gate.begin(world, both, 13, 0, 0, 0, 0);
+        gate.begin(world, GEOMETRY, 13, 0, 0, 0, 0);
         check(gate.detail(false, OUTSIDE_NEAR) == 0, "changing the crowd threshold resets the previous decision");
         for (int i = 0; i < 13; i++) gate.countBody();
         gate.end();
-        gate.begin(new Object(), both, 13, 0, 0, 0, 0);
+        gate.begin(new Object(), GEOMETRY, 13, 0, 0, 0, 0);
         check(gate.detail(false, OUTSIDE_NEAR) == 0, "a new world cannot inherit a crowd");
         gate.end();
     }

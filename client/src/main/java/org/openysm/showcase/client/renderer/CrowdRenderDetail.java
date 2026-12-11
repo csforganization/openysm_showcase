@@ -9,7 +9,6 @@ import java.lang.ref.WeakReference;
 
 /** Render-thread policy shared by player and maid body submissions. No entity scan or allocation per body. */
 public final class CrowdRenderDetail {
-    public static final int ANIMATION = 1;
     public static final int GEOMETRY = 2;
     static final int NEAR_PROTECTION_BLOCKS = 8;
     private static final long REFRESH_RATE_CHECK_NANOS = 2_000_000_000L;
@@ -27,8 +26,7 @@ public final class CrowdRenderDetail {
             refreshKnown = false;
             return;
         }
-        int effects = (GeneralConfig.LOD_GEOMETRY.get() ? GEOMETRY : 0)
-                | (GeneralConfig.LOD_ANIMATION.get() ? ANIMATION : 0);
+        int effects = GeneralConfig.LOD_GEOMETRY.get() ? GEOMETRY : 0;
         int crowd = GeneralConfig.LOD_CROWD_TRIGGER.get() ? GeneralConfig.LOD_CROWD_COUNT.get() : 0;
         int distance = GeneralConfig.LOD_DISTANCE_TRIGGER.get() ? GeneralConfig.LOD_DISTANCE_BLOCKS.get() : 0;
         boolean sampleFps = effects != 0 && GeneralConfig.LOD_FPS_TRIGGER.get()
@@ -58,12 +56,6 @@ public final class CrowdRenderDetail {
 
     public static int effects(Entity entity, EntityRenderState state) {
         return !FRAMES.active || ModelPreviewRenderer.isPreview() ? 0 : effects(entity, state.distanceToCameraSq);
-    }
-
-    /** Animation workers use the same vanilla camera distance as entity-state extraction. */
-    public static boolean useReducedPlayerPose(Minecraft client, Entity entity) {
-        return FRAMES.active && (FRAMES.effects & ANIMATION) != 0 && entity != client.player && entity != client.getCameraEntity()
-                && (FRAMES.detail(false, client.getEntityRenderDispatcher().distanceToSqr(entity)) & ANIMATION) != 0;
     }
 
     private static int effects(Entity entity, double distanceSquared) {

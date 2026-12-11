@@ -22,8 +22,6 @@ public class MolangValue implements IValue {
 
     // 非 script 且只有一条表达式时走 primitive 路径，省掉中间装箱
     private final Expression single;
-    private volatile Boolean poseEvaluationSkippable;
-    private volatile Boolean renderedPoseRead;
 
     public MolangValue(List<Expression> list, boolean isScript) {
         this(list, isScript, false);
@@ -46,35 +44,6 @@ public class MolangValue implements IValue {
             this.constFloat = 0.0f;
             this.constBoxed = null;
         }
-    }
-
-    @Override
-    public boolean canSkipPoseEvaluation() {
-        if (getClass() != MolangValue.class || this.single == null) {
-            return false;
-        }
-        if (this.constant) {
-            return true;
-        }
-        Boolean skippable = this.poseEvaluationSkippable;
-        if (skippable == null) {
-            skippable = PoseExpressionSafety.canSkip(this.single);
-            this.poseEvaluationSkippable = skippable;
-        }
-        return skippable;
-    }
-
-    @Override
-    public boolean readsRenderedPose() {
-        if (getClass() != MolangValue.class) {
-            return true;
-        }
-        Boolean reads = this.renderedPoseRead;
-        if (reads == null) {
-            reads = RenderedPoseReads.containsRead(this.expressions);
-            this.renderedPoseRead = reads;
-        }
-        return reads;
     }
 
     @Override

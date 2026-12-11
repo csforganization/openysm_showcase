@@ -4,11 +4,12 @@ import com.electronwill.nightconfig.core.CommentedConfig;
 import net.neoforged.neoforge.common.ModConfigSpec;
 import org.openysm.showcase.OpenYsmShowcase;
 
-/** Checks platform defaults and that config correction never overwrites valid explicit choices. */
+/** Checks platform defaults, retired keys, and preservation of valid explicit choices. */
 public final class CrowdConfigSmoke {
     private static final String BUDGET = "general.ShowcaseModelMemoryMB";
     private static final String ENABLED = "general.LodOptimization";
-    private static final String[] EFFECTS_AND_TRIGGERS = {"general.LodAnimation", "general.LodGeometry",
+    private static final String RETIRED_ANIMATION = "general.LodAnimation";
+    private static final String[] EFFECTS_AND_TRIGGERS = {"general.LodGeometry",
             "general.LodCrowdTrigger", "general.LodDistanceTrigger", "general.LodFpsTrigger"};
     private static final String[] THRESHOLDS = {"general.LodCrowdCount", "general.LodDistanceBlocks", "general.LodMinFps"};
     private static final int[] DEFAULT_THRESHOLDS = {8, 20, 30};
@@ -20,7 +21,7 @@ public final class CrowdConfigSmoke {
                 "Budget fallback before config registration must use the runtime platform");
         verify(true, 16);
         verify(false, 64);
-        System.out.println("Crowd config defaults passed: Android 16 MB/on, other platforms 64 MB/off; explicit settings preserved.");
+        System.out.println("Crowd config passed: Android 16 MB/on, other platforms 64 MB/off; animation LOD retired and explicit settings preserved.");
     }
 
     private static void verify(boolean android, int budget) {
@@ -29,6 +30,7 @@ public final class CrowdConfigSmoke {
         var spec = builder.build();
         var fresh = CommentedConfig.inMemory();
         spec.correct(fresh);
+        check(!fresh.contains(RETIRED_ANIMATION), "Fresh config must not define animation LOD");
         check(fresh.<Integer>get(BUDGET) == budget && fresh.<Boolean>get(ENABLED) == android,
                 "Fresh defaults did not match the platform");
         for (String key : EFFECTS_AND_TRIGGERS) check(fresh.<Boolean>get(key), key + " must default on");
@@ -45,7 +47,9 @@ public final class CrowdConfigSmoke {
         for (int i = 0; i < THRESHOLDS.length; i++) existing.set(THRESHOLDS[i], NONDEFAULT_THRESHOLDS[i]);
         for (boolean enabled : new boolean[]{!android, android}) {
             existing.set(ENABLED, enabled);
+            existing.set(RETIRED_ANIMATION, enabled);
             spec.correct(existing);
+            check(!existing.contains(RETIRED_ANIMATION), "Config correction must drop the retired animation LOD key");
             check(existing.<Integer>get(BUDGET) == 37 && existing.<Boolean>get(ENABLED) == enabled,
                     "A valid explicit choice was reset to a platform default");
             for (String key : EFFECTS_AND_TRIGGERS) check(!existing.<Boolean>get(key), "Lost explicit " + key);

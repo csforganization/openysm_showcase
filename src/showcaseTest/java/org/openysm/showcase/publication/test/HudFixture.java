@@ -32,7 +32,7 @@ final class HudFixture {
     private static final String MODEL_MEMORY = "showcase_model_memory";
     private static final String CACHE_EXPIRY = "showcase_cache_expiry";
     private static final String LOD = "lod_optimization";
-    private static final String[] LOD_SETTINGS = {"lod_animation", "lod_geometry", "lod_crowd_trigger",
+    private static final String[] LOD_SETTINGS = {"lod_geometry", "lod_crowd_trigger",
             "lod_crowd_count", "lod_distance_trigger", "lod_distance_blocks", "lod_fps_trigger", "lod_min_fps"};
 
     private HudFixture() {}
@@ -239,12 +239,12 @@ final class HudFixture {
 
         void checkLod(boolean expanded) {
             checkLodRows(expanded);
-            checkLodValues(false, false, true, false, true, 11, 27, 48);
+            checkLodValues(false, true, false, true, 11, 27, 48);
         }
 
-        private void checkLodValues(boolean animation, boolean geometry, boolean crowd, boolean distance, boolean fps,
+        private void checkLodValues(boolean geometry, boolean crowd, boolean distance, boolean fps,
                                     int count, int blocks, int minimumFps) {
-            Object[] expected = {animation, geometry, crowd, count, distance, blocks, fps, minimumFps};
+            Object[] expected = {geometry, crowd, count, distance, blocks, fps, minimumFps};
             for (int i = 0; i < expected.length; i++) {
                 String key = LOD_SETTINGS[i];
                 check(expected[i].equals(option("performance", key).get()), "Unexpected LOD value: " + key);
@@ -255,8 +255,9 @@ final class HudFixture {
             checkLodRows(false);
             togglePerformance(LOD);
             checkLodRows(true);
-            checkLodValues(true, true, true, true, true, 8, 20, 30);
-            for (String key : new String[]{"lod_animation", "lod_geometry", "lod_distance_trigger"}) togglePerformance(key);
+            checkLodValues(true, true, true, true, 8, 20, 30);
+            togglePerformance("lod_geometry");
+            togglePerformance("lod_distance_trigger");
             togglePerformance("lod_crowd_trigger");
             check(Boolean.FALSE.equals(option("performance", "lod_crowd_trigger").get()), "Crowd toggle did not change");
             togglePerformance("lod_crowd_trigger");

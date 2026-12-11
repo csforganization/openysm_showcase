@@ -31,7 +31,6 @@ public class GeneralConfig {
     private static final int ANDROID_SHOWCASE_MODEL_MEMORY_MB = 16;
     public static ModConfigSpec.IntValue SHOWCASE_MODEL_MEMORY_MB;
     public static ModConfigSpec.BooleanValue LOD_OPTIMIZATION;
-    public static ModConfigSpec.BooleanValue LOD_ANIMATION;
     public static ModConfigSpec.BooleanValue LOD_GEOMETRY;
     public static ModConfigSpec.BooleanValue LOD_CROWD_TRIGGER;
     public static ModConfigSpec.BooleanValue LOD_DISTANCE_TRIGGER;
@@ -169,9 +168,8 @@ public class GeneralConfig {
         builder.comment("Loading budget for concurrently loaded Showcase player and maid models, in MB. "
                 + "Counts compressed model packages. Visible models are kept loaded; additional models wait when the budget is full.");
         SHOWCASE_MODEL_MEMORY_MB = builder.defineInRange("ShowcaseModelMemoryMB", defaultModelBudgetMb(android), 1, 4096);
-        builder.comment("Allow the enabled LOD effects when any enabled trigger is active. Does not affect local player or previews.");
+        builder.comment("Allow geometry LOD when any enabled trigger is active. Does not affect the local player or previews.");
         LOD_OPTIMIZATION = builder.define("LodOptimization", android);
-        LOD_ANIMATION = builder.define("LodAnimation", true);
         LOD_GEOMETRY = builder.define("LodGeometry", true);
         LOD_CROWD_TRIGGER = builder.define("LodCrowdTrigger", true);
         LOD_DISTANCE_TRIGGER = builder.define("LodDistanceTrigger", true);

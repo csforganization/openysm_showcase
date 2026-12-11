@@ -18,7 +18,7 @@ abstract class AnimationObservationMixin {
 
     @Inject(method = "tickAnimation", at = @At("TAIL"))
     private void showcase$observeEvaluation(AnimationEvent<?> event, AnimationContext<?> context,
-                                            boolean tick, boolean additional, boolean samplePose, CallbackInfo ci) {
+                                            boolean tick, boolean additional, CallbackInfo ci) {
         if (!WireTap.isPublisher(context.geoInstance().getEntity().getUUID())) return;
         if (MODEL_MOTION && context.geoInstance() instanceof org.openysm.showcase.capability.PlayerCapability player
                 && player.isModelReady()) {

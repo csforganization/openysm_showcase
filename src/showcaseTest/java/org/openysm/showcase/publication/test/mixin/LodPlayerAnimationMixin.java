@@ -12,9 +12,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(value = AnimationProcessor.class, remap = false)
 abstract class LodPlayerAnimationMixin {
     @Inject(method = "tickAnimation(Lorg/openysm/showcase/geckolib3/core/event/predicate/AnimationEvent;"
-            + "Lorg/openysm/showcase/geckolib3/core/molang/context/AnimationContext;ZZZ)V", at = @At("RETURN"))
+            + "Lorg/openysm/showcase/geckolib3/core/molang/context/AnimationContext;ZZ)V", at = @At("RETURN"))
     private void showcase$lodPlayerEvaluated(AnimationEvent<?> event, AnimationContext<?> context,
-                                              boolean tick, boolean additional, boolean samplePose, CallbackInfo ignored) {
-        LodPlayerProbe.evaluated(event, samplePose);
+                                              boolean tick, boolean additional, CallbackInfo ignored) {
+        LodPlayerProbe.evaluated(event);
     }
 }

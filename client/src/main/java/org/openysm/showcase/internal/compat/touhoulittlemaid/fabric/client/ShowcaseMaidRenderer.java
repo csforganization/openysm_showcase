@@ -63,7 +63,7 @@ public final class ShowcaseMaidRenderer {
         int detail = CrowdRenderDetail.effects(maid, state);
         // Seat alignment reads the current pose to move the whole rendered body, not just an animated limb.
         boolean seatContact = access.needsSeatContact(maid, state);
-        animatable.animate(state, access, !seatContact && (detail & CrowdRenderDetail.ANIMATION) != 0 && animatable.canReduceWorldPose());
+        animatable.animate(state, access);
         animatable.resetAnimationState();
         var texture = animatable.getTextureLocation();
         var layer = geometry.isTranslucentTexture(animatable.getTextureIndex())
