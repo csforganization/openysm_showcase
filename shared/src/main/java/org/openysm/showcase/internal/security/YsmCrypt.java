@@ -245,23 +245,28 @@ public class YsmCrypt {
             byte[] chachaIvC = Arrays.copyOfRange(clientKey, 32, 56);
 
             mt19937XorInPlace(plainText, clientKey, SEED_KEY_DERIVATION);
-            byte[] clientEncryptedPayload = modifiedChaChaEncrypt(plainText, chachaKeyC, chachaIvC, SEED_CACHE_DECRYPTION);
-
-            int finalPayloadLen = headerLen + clientEncryptedPayload.length;
+            int finalPayloadLen = headerLen + plainText.length;
             ByteBuffer finalBuf = ByteBuffer.allocate(finalPayloadLen + 8).order(ByteOrder.LITTLE_ENDIAN);
             finalBuf.put(serverData, headerStart, headerLen);
-            finalBuf.put(clientEncryptedPayload);
+            modifiedChaChaEncryptInto(plainText, finalBuf.array(), headerLen, chachaKeyC, chachaIvC, SEED_CACHE_DECRYPTION);
 
             CityHash ch = new CityHash();
             long calculatedHash = ch.hash64WithSeed(finalBuf.array(), 0, finalPayloadLen, SEED_CACHE_VERIFICATION);
             long realHash = calculatedHash ^ hash1 ^ hash2;
 
-            finalBuf.putLong(realHash);
+            finalBuf.putLong(finalPayloadLen, realHash);
             return finalBuf.array();
         }
     }
 
     private static byte[] modifiedChaChaEncrypt(byte[] plainText, byte[] key, byte[] iv, long seed) throws Exception {
+        byte[] result = new byte[plainText.length];
+        modifiedChaChaEncryptInto(plainText, result, 0, key, iv, seed);
+        return result;
+    }
+
+    private static void modifiedChaChaEncryptInto(byte[] plainText, byte[] result, int resultOffset,
+                                                   byte[] key, byte[] iv, long seed) throws Exception {
         byte[] keyIv = new byte[56];
         System.arraycopy(key, 0, keyIv, 0, 32);
         System.arraycopy(iv, 0, keyIv, 32, 24);
@@ -273,7 +278,6 @@ public class YsmCrypt {
         int rounds = (int) (10 * Long.remainderUnsigned(hash2, 3) + 10);
 
         XChaCha20 ctx = new XChaCha20(key, iv, rounds);
-        byte[] result = new byte[plainText.length];
         int blockPointer = 0;
 
         while (blockPointer < plainText.length) {
@@ -281,7 +285,7 @@ public class YsmCrypt {
                 nextRoundSize = plainText.length - blockPointer;
             }
 
-            ctx.processBytes(plainText, blockPointer, result, blockPointer, nextRoundSize);
+            ctx.processBytes(plainText, blockPointer, result, resultOffset + blockPointer, nextRoundSize);
             blockPointer += nextRoundSize;
 
             if (blockPointer < plainText.length) {
@@ -289,7 +293,6 @@ public class YsmCrypt {
                 nextRoundSize = ctx.updateStateYSM(resHash);
             }
         }
-        return result;
     }
 
     public static byte[] decryptYsmFile(byte[] fileData) throws Exception {

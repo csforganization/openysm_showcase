@@ -283,6 +283,7 @@ def pressureTasks = [
     directoryTransferIoSmokeTest: ['org.openysm.showcase.client.DirectoryTransferIoSmoke'],
     directoryFavoritesSmokeTest: ['org.openysm.showcase.model.DirectoryFavoritesSmoke'],
     directoryFeedbackSmokeTest: ['org.openysm.showcase.model.DirectoryFeedbackSmoke'],
+    directoryTranscodeSmokeTest: ['org.openysm.showcase.model.DirectoryTranscodeSmoke'],
     nativeRendererPressureTest: ['org.openysm.showcase.NativeSmoke', 'native', 'pressure'],
     javaRendererPressureTest: ['org.openysm.showcase.NativeSmoke', 'fallback', 'pressure']
 ].collect { testName, entry ->
@@ -356,9 +357,9 @@ tasks.register('verifyStandaloneJar') {
 
 // The root Loom JAR is an internal regression fixture, not a distribution.
 def sideVersions = [
-    core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.12'),
-    client: providers.gradleProperty('showcaseClientVersion').orElse('1.2.0-dev.51+mc26.2'),
-    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.0-dev.55+mc26.2')
+    core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.13'),
+    client: providers.gradleProperty('showcaseClientVersion').orElse('1.2.0-dev.52+mc26.2'),
+    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.0-dev.56+mc26.2')
 ]
 def distributionTasks = ['client', 'server'].collect { side ->
     tasks.register("assembleShowcase${side.capitalize()}", Exec) {
