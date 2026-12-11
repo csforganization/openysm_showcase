@@ -103,7 +103,7 @@ public final class DirectoryTransferIoSmoke {
         }
     }
 
-    private static void checkRetries() {
+    private static void checkRetries() throws ReflectiveOperationException {
         var retry = new DirectoryRetryPolicy();
         long now = 10;
         long delay = TimeUnit.SECONDS.toNanos(5);
@@ -117,7 +117,20 @@ public final class DirectoryTransferIoSmoke {
                 || !new DirectoryRetryPolicy().allows("too-large", now)) {
             throw new AssertionError("Definite over-limit result must affect only the current catalog entry");
         }
-        System.out.println("Directory retry passed: cooldown, per-entry suppression and catalog reset");
+        var reordered = new DirectoryRetryPolicy();
+        reordered.failed("extended", now, false);
+        reordered.failed("earlier", now + 1, false);
+        reordered.failed("extended", now + 2, false);
+        reordered.failed("new", now + delay + 1, false);
+        var field = DirectoryRetryPolicy.class.getDeclaredField("retryAt");
+        field.setAccessible(true);
+        var activeCooldowns = (java.util.Map<?, ?>) field.get(reordered);
+        if (activeCooldowns.containsKey("earlier") || reordered.allows("extended", now + delay + 1)) {
+            throw new AssertionError("An extended deadline must not shelter older, expired cooldowns");
+        }
+        for (int i = 1; i <= 100; i++) reordered.failed("model-" + i, now + 1 + i * delay, false);
+        if (activeCooldowns.size() != 1) throw new AssertionError("Elapsed failures must not accumulate in one catalog");
+        System.out.println("Directory retry passed: cooldown, expiry pruning, per-entry suppression and catalog reset");
     }
 
     private static void requireRejected(java.nio.file.Path path, int expected) throws IOException {
