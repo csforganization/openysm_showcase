@@ -45,6 +45,7 @@ public final class CfsMaidStorageFixture {
     private static final AttachmentType<String> MARKER = AttachmentRegistry.createPersistent(MARKER_ID, Codec.STRING);
     private static final InteractionHand HAND = InteractionHand.MAIN_HAND;
     private static final Identifier MAID = id("maid");
+    private static final Identifier MINECART = Identifier.parse("minecraft:minecart");
 
     private CfsMaidStorageFixture() {}
 
@@ -61,9 +62,17 @@ public final class CfsMaidStorageFixture {
         var photo = spawn(level, owner, new BlockPos(8, 81, 9), "photo");
         var slab = spawn(level, owner, new BlockPos(10, 81, 9), "slab");
         var control = spawn(level, owner, new BlockPos(13, 81, 11), "control");
+        var mounted = spawn(level, owner, new BlockPos(13, 81, 7), "mounted");
+        var cartType = BuiltInRegistries.ENTITY_TYPE.getValue(MINECART);
+        require(cartType != null && MINECART.equals(BuiltInRegistries.ENTITY_TYPE.getKey(cartType)), "Missing minecart type");
+        var cart = cartType.create(level, EntitySpawnReason.TRIGGERED);
+        require(cart != null, "Missing vanilla minecart");
+        cart.setPos(13.5, 81, 7.5);
+        cart.setNoGravity(true);
+        require(level.addFreshEntity(cart) && mounted.startRiding(cart, true, true), "Could not mount the test maid");
         require(server.saveEverything(true, true, true), "Could not flush the original world records");
-        require(WRITTEN_PROOFS.containsAll(List.of(control.getUUID(), slab.getUUID(), photo.getUUID())),
-                "All three original entity records must receive the world-only marker before capture");
+        require(WRITTEN_PROOFS.containsAll(List.of(control.getUUID(), slab.getUUID(), photo.getUUID(), mounted.getUUID())),
+                "Every original entity record, including the passenger, must receive the world-only marker");
 
         // Aim at the nearest maid so the native camera ray captures the intended target.
         var camera = stack("camera");
@@ -80,28 +89,39 @@ public final class CfsMaidStorageFixture {
                 .equals(id("smart_slab_has_maid")), "The native empty slab did not capture its target");
         var fromSlab = release(level, owner, slab, owner.getItemInHand(HAND), new BlockPos(10, 80, 11), "slab");
 
-        Signals.write("maid-storage-prepared", idOf(control) + " " + idOf(fromSlab) + " " + idOf(fromPhoto));
+        Signals.write("maid-storage-prepared", String.join(" ", idOf(control), idOf(fromSlab), idOf(fromPhoto),
+                idOf(mounted), cart.getUUID().toString()));
     }
 
     static boolean checkReload(MinecraftServer server, String[] ids) {
         var level = server.overworld();
-        // All three are deliberately placed in this one chunk, loaded by the fixture players.
+        // All test maids are placed in this one chunk, loaded by the fixture players.
         if (!level.areEntitiesLoaded(ChunkPos.ZERO.pack())) return false;
         var owner = owner(server);
         var report = new StringBuilder("CFS Tsumugi 1.0.24+mc26.2; normal stop and world reload.\n");
-        var paths = List.of("control", "slab", "photo");
+        var paths = List.of("control", "slab", "photo", "mounted");
         for (int i = 0; i < paths.size(); i++) {
             var uuid = UUID.fromString(ids[i + 1]);
             var path = paths.get(i);
-            require(level.getEntity(uuid) instanceof TamableAnimal maid && maid.isAlive() && maid.isOwnedBy(owner)
-                            && ((EntityLoadData) maid).isLoadedFromDisk() && path.equals(marker(maid)),
-                    "The " + path + " maid did not return from world storage with its marker: " + uuid);
+            if (!(level.getEntity(uuid) instanceof TamableAnimal maid) || !maid.isAlive() || !maid.isOwnedBy(owner)
+                    || !((EntityLoadData) maid).isLoadedFromDisk() || !path.equals(marker(maid))) {
+                throw new IllegalStateException("The " + path + " maid did not return from world storage: " + uuid);
+            }
+            boolean mounted = path.equals("mounted");
+            boolean carriedByItem = path.equals("slab") || path.equals("photo");
             String region = READ_PROOFS.get(uuid);
-            require(i == 0 ? path.equals(region) : region == null,
+            require(carriedByItem ? region == null : path.equals(region),
                     "Unexpected world-only proof for " + path + ": " + region);
+            if (mounted) {
+                Entity vehicle = maid.getVehicle();
+                require(vehicle != null && MINECART.equals(BuiltInRegistries.ENTITY_TYPE.getKey(vehicle.getType()))
+                                && vehicle.getUUID().equals(UUID.fromString(ids[5])),
+                        "The passenger must return riding the original minecart");
+            }
             report.append(path).append(": ").append(uuid)
-                    .append(i == 0 ? " retained both generic and world-only markers on direct world reload.\n"
-                            : " carried only the generic marker through item, fresh spawn and world reload.\n");
+                    .append(carriedByItem ? " carried only the generic marker through item, fresh spawn and world reload.\n"
+                            : mounted ? " retained both markers in its original minecart passenger record.\n"
+                            : " retained both markers on direct world reload.\n");
         }
         Signals.write("maid-storage-report", report.toString());
         return true;
@@ -155,13 +175,34 @@ public final class CfsMaidStorageFixture {
                 WRITTEN_PROOFS.add(maid.getUUID());
             }
         }
+        // A passenger appears inside its vehicle record, not as a separate top-level entity.
+        var passengers = entity.getPassengers();
+        if (!passengers.isEmpty()) {
+            for (var child : tag.getListOrEmpty("Passengers")) {
+                if (!(child instanceof CompoundTag passengerTag)) continue;
+                UUID uuid = passengerTag.read("UUID", UUIDUtil.CODEC).orElse(null);
+                for (Entity passenger : passengers) {
+                    if (passenger.getUUID().equals(uuid)) {
+                        markWorldRecord(passenger, passengerTag);
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     public static void observeWorldRecords(CompoundTag chunk) {
         for (var tag : chunk.getListOrEmpty("Entities")) {
-            if (tag instanceof CompoundTag entity && entity.contains(WORLD_KEY)) {
-                entity.read("UUID", UUIDUtil.CODEC).ifPresent(uuid -> READ_PROOFS.put(uuid, entity.getStringOr(WORLD_KEY, "")));
-            }
+            if (tag instanceof CompoundTag entity) observeWorldEntity(entity);
+        }
+    }
+
+    private static void observeWorldEntity(CompoundTag entity) {
+        if (entity.contains(WORLD_KEY)) {
+            entity.read("UUID", UUIDUtil.CODEC).ifPresent(uuid -> READ_PROOFS.put(uuid, entity.getStringOr(WORLD_KEY, "")));
+        }
+        for (var tag : entity.getListOrEmpty("Passengers")) {
+            if (tag instanceof CompoundTag passenger) observeWorldEntity(passenger);
         }
     }
 
