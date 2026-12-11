@@ -62,9 +62,13 @@ public final class ShowcaseTransferPressureSmoke {
         attempted.clear();
         sweep.tick(TimeUnit.MINUTES.toNanos(1), 1, () -> batch, attempted::add);
         check(attempted.size() == 4, "A later scan retries records that remain indexed");
-        sweep.reset();
-        sweep.tick(TimeUnit.MINUTES.toNanos(1) + 1, 2, List::of, attempted::add);
-        check(attempted.size() == 4, "Policy changes discard the old queue before collecting under the new policy");
+        long changed = TimeUnit.MINUTES.toNanos(1) + 1;
+        sweep.tick(changed, 0, () -> { throw new AssertionError("Permanent policy must not collect"); }, attempted::add);
+        check(attempted.size() == 4, "Permanent policy discards the previous expiry batch immediately");
+        sweep.tick(changed + 1, 2, List::of, attempted::add);
+        check(attempted.size() == 4, "Changed policy collects under the new setting without reviving the old queue");
+        sweep.tick(changed + 2, 1, () -> batch, attempted::add);
+        check(attempted.size() == 8, "A changed positive policy starts a new scan without waiting a minute");
         System.out.println("Showcase maid expiry sweep passed: tick cap, progress, later retry and policy reset.");
     }
 

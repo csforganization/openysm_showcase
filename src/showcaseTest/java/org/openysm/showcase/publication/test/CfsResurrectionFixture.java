@@ -163,8 +163,8 @@ final class CfsResurrectionFixture {
         if (!expired) {
             require(snapshot.invoke(saved, old) != null && snapshot.invoke(saved, target) == null,
                     "Failed rebind must leave the old record pending and the native entity alive");
-            method(maids.getClass(), "retryRevivals", long.class)
-                    .invoke(maids, System.nanoTime() + TimeUnit.SECONDS.toNanos(2));
+            method(maids.getClass(), "retryRevivals", long.class, int.class)
+                    .invoke(maids, System.nanoTime() + TimeUnit.SECONDS.toNanos(2), days);
         }
         require(snapshot.invoke(saved, old) == null && Files.notExists(oldPath), "Old Showcase record was not retired");
         Object transferred = snapshot.invoke(saved, target);

@@ -531,8 +531,8 @@ final class ShowcaseMaidServer {
         return state.revision == revision ? state : null;
     }
 
-    void tick(long now) {
-        retryRevivals(now);
+    void tick(long now, int expiryDays) {
+        retryRevivals(now, expiryDays);
         for (var editor : editors.entrySet()) {
             Peer peer = editor.getKey();
             PendingUpload pending = editor.getValue().pending;
@@ -557,8 +557,6 @@ final class ShowcaseMaidServer {
             }
         }
     }
-
-    void scheduleDeathSweep() { deathSweep.reset(); }
 
     void sweepDeaths(MinecraftServer server, long monotonicNow, int days) {
         long now = System.currentTimeMillis();
@@ -601,9 +599,8 @@ final class ShowcaseMaidServer {
         return true;
     }
 
-    private void retryRevivals(long now) {
+    private void retryRevivals(long now, int days) {
         if (pendingRevivals.isEmpty()) return;
-        int days = ServerConfig.getMaidDeathLookExpiryDays();
         long wallTime = System.currentTimeMillis();
         int attempted = 0;
         var iterator = pendingRevivals.entrySet().iterator();

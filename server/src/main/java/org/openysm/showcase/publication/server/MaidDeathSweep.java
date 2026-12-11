@@ -16,16 +16,15 @@ final class MaidDeathSweep {
     private long nextScan;
     private boolean scanned;
 
-    void reset() {
-        pending.clear();
-        scanned = false;
-    }
+    private int activeDays;
 
     void tick(long now, int days, Supplier<List<MaidDeath>> collect, Consumer<MaidDeath> expire) {
-        if (days <= 0) {
-            reset();
-            return;
+        if (days != activeDays) {
+            pending.clear();
+            scanned = false;
+            activeDays = days;
         }
+        if (days <= 0) return;
         if (pending.isEmpty()) {
             if (scanned && now - nextScan < 0) return;
             scanned = true;

@@ -761,8 +761,10 @@ public final class ShowcaseServer {
         files.drainCompletions();
         refreshInspections();
         long now = System.nanoTime();
-        maids.tick(now);
-        maids.sweepDeaths(server, now, maidDeathLookExpiryDays);
+        // Destructive expiry uses the live setting, not the last management-page snapshot.
+        int currentMaidExpiryDays = ServerConfig.getMaidDeathLookExpiryDays();
+        maids.tick(now, currentMaidExpiryDays);
+        maids.sweepDeaths(server, now, currentMaidExpiryDays);
         if (--untilMotionCheckpoint == 0) {
             untilMotionCheckpoint = MOTION_CHECKPOINT_TICKS;
             checkpointMotion();
@@ -913,10 +915,7 @@ public final class ShowcaseServer {
         motion.setEnabled(next.persistActions());
         defaultMode = initial;
         defaultMaidMode = initialMaid;
-        if (maidDeathLookExpiryDays != maidExpiryDays) {
-            maidDeathLookExpiryDays = maidExpiryDays;
-            maids.scheduleDeathSweep();
-        }
+        maidDeathLookExpiryDays = maidExpiryDays;
         if (publicLookExpiryDays != expiryDays) {
             publicLookExpiryDays = expiryDays;
             expiredRestoreBlocked.removeIf(owner -> {
