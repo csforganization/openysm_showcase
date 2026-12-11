@@ -62,7 +62,7 @@ public class NativeAudioDecoder {
             this.granuleOrigin = -1;
             this.frameLimit = Long.MAX_VALUE;
             this.endOfStream = false;
-            this.opusDecoder = new OpusDecoder(48_000, this.channels);
+            this.opusDecoder = new OpusDecoder(OggOpusAudioStream.SAMPLE_RATE, this.channels);
             this.opusDecoder.setGain((short) info.getOutputGain());
             this.decodePcmArray = new short[MAX_PACKET_FRAMES * this.channels];
 

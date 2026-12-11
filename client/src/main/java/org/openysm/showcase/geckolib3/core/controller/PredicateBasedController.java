@@ -263,6 +263,7 @@ public class PredicateBasedController<T extends AnimatableEntity<?>> implements 
             return this.data.topLevelSnapshot;
         }
 
+        // Each channel is a standalone sample; the composite controller instead accumulates minimum progress.
         final TransitionVector3f mutableVector = new TransitionVector3f(0, 0, 0);
         private final EulerNlerpScratch rotScratch = new EulerNlerpScratch();
 
@@ -274,7 +275,7 @@ public class PredicateBasedController<T extends AnimatableEntity<?>> implements 
             }
             if (point instanceof ConstantPoint) {
                 mutableVector.set(point.getLerpPoint(evaluator));
-                mutableVector.setPercentCompleted(point.getPercentCompleted());
+                mutableVector.percentCompleted = point.getPercentCompleted();
                 float blendWeight = this.data.getBlendWeight();
                 if (blendWeight != 1.0f) {
                     mutableVector.mul(blendWeight);
@@ -283,14 +284,14 @@ public class PredicateBasedController<T extends AnimatableEntity<?>> implements 
                 Vector3f vector3fMul = transition.evaluateRaw(evaluator).mul(this.data.getBlendWeight());
                 MathUtil.nlerpEulerAngles(transition.getLerpFactor(), transition.getOffsetPoint(), vector3fMul, this.data.topLevelSnapshot.bone.getInitialRotation(), vector3fMul, this.rotScratch);
                 mutableVector.set(vector3fMul);
-                mutableVector.setPercentCompleted(0.0f);
+                mutableVector.percentCompleted = 0.0f;
             } else {
                 mutableVector.set(point.getLerpPoint(evaluator));
                 float blendWeight2 = this.data.getBlendWeight();
                 if (blendWeight2 != 1.0f) {
                     mutableVector.mul(blendWeight2);
                 }
-                mutableVector.setPercentCompleted(0.0f);
+                mutableVector.percentCompleted = 0.0f;
             }
             return mutableVector;
         }
@@ -304,12 +305,12 @@ public class PredicateBasedController<T extends AnimatableEntity<?>> implements 
             mutableVector.set(point.getLerpPoint(evaluator));
             float blendWeight = this.data.getBlendWeight();
             if (point instanceof ConstantPoint) {
-                mutableVector.setPercentCompleted(point.getPercentCompleted());
+                mutableVector.percentCompleted = point.getPercentCompleted();
             } else {
                 if (point instanceof TransitionPoint) {
                     blendWeight = MathUtil.lerpValues(((TransitionPoint) point).getLerpFactor(), 1.0f, blendWeight);
                 }
-                mutableVector.setPercentCompleted(0.0f);
+                mutableVector.percentCompleted = 0.0f;
             }
             if (blendWeight != 1.0f) {
                 mutableVector.mul(blendWeight);
@@ -326,12 +327,12 @@ public class PredicateBasedController<T extends AnimatableEntity<?>> implements 
             mutableVector.set(point.getLerpPoint(evaluator));
             float blendWeight = this.data.getBlendWeight();
             if (point instanceof ConstantPoint) {
-                mutableVector.setPercentCompleted(point.getPercentCompleted());
+                mutableVector.percentCompleted = point.getPercentCompleted();
             } else {
                 if (point instanceof TransitionPoint) {
                     blendWeight = MathUtil.lerpValues(((TransitionPoint) point).getLerpFactor(), 1.0f, blendWeight);
                 }
-                mutableVector.setPercentCompleted(0.0f);
+                mutableVector.percentCompleted = 0.0f;
             }
             if (blendWeight != 1.0f) {
                 MathUtil.lerpAnglesInPlace(mutableVector, blendWeight, mutableVector);

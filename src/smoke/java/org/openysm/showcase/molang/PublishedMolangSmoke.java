@@ -1,6 +1,7 @@
 package org.openysm.showcase.molang;
 
 import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
+import org.openysm.showcase.client.animation.molang.ShowcaseStateValues;
 import org.openysm.showcase.client.animation.molang.struct.RoamingStruct;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.geckolib3.core.molang.value.MolangValue;
@@ -53,6 +54,36 @@ public final class PublishedMolangSmoke {
         require(!evaluator.restricted() && !evaluator.isPublishedRoot(), "budget cleared after failure");
         require(published("return 9;", bindings).evalAsFloat(evaluator) == 9, "next published evaluation works");
         roamingDefaults(evaluator);
+        roamingSnapshotBudget(evaluator);
+    }
+
+    private static void roamingSnapshotBudget(ExpressionEvaluatorImpl<?> evaluator) throws Exception {
+        var received = new Int2FloatOpenHashMapStruct(new Int2FloatOpenHashMap());
+        ObjectBinding bindings = key -> key.equals("v")
+                ? (ObjectBinding) name -> name.equals("roaming") ? (Variable) context -> received : null
+                : null;
+        int remote = StringPool.computeIfAbsent("remote_state");
+        int other = StringPool.computeIfAbsent("new_remote_state");
+        int[] locals = new int[128];
+        var before = java.util.Map.of("v.roaming.remote_state", 0f);
+        received.putProperty(remote, 0);
+        for (int i = 0; i < locals.length; i++) {
+            locals[i] = StringPool.computeIfAbsent("local_" + i);
+            published("v.roaming.local_" + i + "=1;", bindings).evalAsFloat(evaluator);
+        }
+        require(received.getProperty(locals[126]) != null && received.getProperty(locals[127]) == null,
+                "published roaming writes keep the 128-field budget");
+        var after = java.util.Map.of("v.roaming.remote_state", 0f, "v.roaming.new_remote_state", 1f);
+        ShowcaseStateValues.updateRoaming(received, before, after, ShowcaseStateValues.changed(before, after).roaming());
+        require(Float.valueOf(0).equals(received.getProperty(remote)) && Float.valueOf(1).equals(received.getProperty(other)),
+                "existing and new snapshot fields take priority on a full holder");
+        require(java.util.Arrays.stream(locals).filter(name -> received.getProperty(name) != null).count() == 126,
+                "only the one required model-local field is reclaimed");
+        ShowcaseStateValues.updateRoaming(received, after, before, ShowcaseStateValues.changed(after, before).roaming());
+        require(received.getProperty(other) == null, "removed snapshot field is absent rather than explicit zero");
+        published("v.roaming.local_127=1;", bindings).evalAsFloat(evaluator);
+        require(Float.valueOf(1).equals(received.getProperty(locals[127])), "removed snapshot key frees capacity");
+        System.out.println("Published roaming snapshots preserve the field budget and authoritative values.");
     }
 
     private static void roamingDefaults(ExpressionEvaluatorImpl<?> evaluator) throws Exception {

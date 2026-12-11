@@ -1,5 +1,6 @@
 package org.openysm.showcase.resource.mxc;
 
+import org.openysm.showcase.audio.ModelAudioPlaybackSmoke;
 import org.openysm.showcase.audio.NativeAudioDecoder;
 import org.openysm.showcase.publication.LookPackage;
 import org.openysm.showcase.resource.MxcAuthorAvatarSmoke;
@@ -45,6 +46,7 @@ public final class MxcImportSmoke {
             check(imported.properties.defaultTexture.equals(FIXTURE_TEXTURE), "authored default texture");
             check(imported.properties.backgroundImages.size() == 1, "GUI image");
             checkOpus(imported);
+            ModelAudioPlaybackSmoke.checkOpusRates(imported, false);
 
             try (var binary = YSMBinarySerializer.serialize(imported, 32, true);
                  var reader = new YSMBinaryDeserializer(binary.toArray(), 32)) {
@@ -57,6 +59,8 @@ public final class MxcImportSmoke {
                     RawYsmModel observer = LookPackage.readExact(bytes, descriptor.packedBytes(), descriptor.unpackedBytes());
                     checkImported(observer);
                     checkOpus(observer);
+                    observer.properties.sha256 = descriptor.sha256(); // Assigned by the transfer receiver before assembly.
+                    ModelAudioPlaybackSmoke.checkOpusRates(observer, true);
                 }
             }
 

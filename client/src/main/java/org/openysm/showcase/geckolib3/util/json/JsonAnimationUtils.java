@@ -3,7 +3,6 @@ package org.openysm.showcase.geckolib3.util.json;
 import org.openysm.showcase.geckolib3.core.builder.Animation;
 import org.openysm.showcase.geckolib3.core.builder.ILoopType;
 import org.openysm.showcase.geckolib3.core.keyframe.BoneAnimation;
-import org.openysm.showcase.geckolib3.core.keyframe.bone.BoneKeyFrame;
 import org.openysm.showcase.geckolib3.core.keyframe.bone.BoneKeyFrameProcessor;
 import org.openysm.showcase.geckolib3.core.keyframe.bone.RawBoneKeyFrame;
 import org.openysm.showcase.geckolib3.core.keyframe.event.EventKeyFrame;
@@ -128,34 +127,9 @@ public class JsonAnimationUtils {
         }
 
         if (animationLengthTicks == -1) {
-            animationLengthTicks = calculateLength(boneAnimations);
+            float lastTick = BoneAnimation.latestKeyframeTick(boneAnimations);
+            animationLengthTicks = lastTick > 0f ? lastTick : Float.MAX_VALUE;
         }
         return new Animation(animationName, animationLengthTicks, loop, null, null, blendWeight, overridePrevAnim, boneAnimations.toArray(new BoneAnimation[0]), soundKeyFrames.toArray(new EventKeyFrame[0]), new ParticleEventKeyFrame[0], customInstructionKeyframes.toArray(new EventKeyFrame[0]));
-    }
-
-    private static float calculateLength(List<BoneAnimation> boneAnimations) {
-        float longestLength = 0;
-        for (BoneAnimation animation : boneAnimations) {
-            float xKeyframeTime = calculateKeyFrameListLength(animation.rotationKeyFrames);
-            float yKeyframeTime = calculateKeyFrameListLength(animation.positionKeyFrames);
-            float zKeyframeTime = calculateKeyFrameListLength(animation.scaleKeyFrames);
-            longestLength = maxAll(longestLength, xKeyframeTime, yKeyframeTime, zKeyframeTime);
-        }
-        return longestLength == 0 ? Float.MAX_VALUE : longestLength;
-    }
-
-    private static float calculateKeyFrameListLength(List<BoneKeyFrame> boneKeyFrames) {
-        if (boneKeyFrames.isEmpty()) {
-            return 0;
-        }
-        return boneKeyFrames.get(boneKeyFrames.size() - 1).getStartTick();
-    }
-
-    public static float maxAll(float... values) {
-        float max = 0;
-        for (float value : values) {
-            max = Math.max(value, max);
-        }
-        return max;
     }
 }

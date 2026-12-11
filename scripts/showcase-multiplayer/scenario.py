@@ -100,7 +100,9 @@ def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
     (model / "main.json").write_text(json.dumps(geometry), encoding="utf-8")
     (model / "main.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": {
         "parallel7": {"loop": True, "animation_length": 1,
-                      "bones": {"fixture_outfit": {"scale": "v.roaming.fixture_outfit ?? 1"}}},
+                      "bones": {"fixture_outfit": {"scale": "(v.roaming.fixture_outfit ?? 1) * (v.roaming.fixture_local_init > 1000000)"}}},
+        "hold_mainhand$minecraft:stick": {"loop": True, "animation_length": 1},
+        "fixture_secondary": {"loop": True, "animation_length": 1},
     }}), encoding="utf-8")
     (model / "ysm.json").write_text(json.dumps({
         "metadata": {"name": "Generated parity fixture"},
@@ -123,6 +125,8 @@ def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
             "start": {"on_entry": ["v.fixture_entry = 29;"], "transitions": [{"running": "v.fixture_entry == 29"}],
                       "on_exit": ["v.fixture_exit = 31;"]},
             "running": {"animations": ["parity_loop"], "on_entry": ["v.fixture_running = 37;"]},
+        }}, "player.hold_mainhand": {"initial_state": "hold", "states": {
+            "hold": {"animations": ["hold_mainhand$minecraft:stick", {"fixture_secondary": "(v.roaming.fixture_outfit ?? 1) == 0"}]},
         }}},
     }), encoding="utf-8")
     (model / "functions").mkdir()
@@ -130,6 +134,8 @@ def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
         "t.total = 0; loop(3, { t.total = t.total + 2; }); "
         "return t.total == 6 ? math.random(16, 17) + t.total : 0;", encoding="utf-8")
     (model / "functions/fixture_send.molang").write_text("ysm.sync(41);", encoding="utf-8")
+    # This valid model-local value intentionally exceeds the separate network scalar limit.
+    (model / "functions/outfit@player_init.molang").write_text("v.roaming.fixture_local_init = 2000000;", encoding="utf-8")
     (model / "functions/fixture_receive@sync.molang").write_text("v.fixture_sync = args[0];", encoding="utf-8")
     (model / "sounds").mkdir()
     (model / "sounds/fixture_pop.ogg").write_bytes(sound)
@@ -1429,6 +1435,9 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
                 all(state(role).get("parityParticle") == "true" for role in VIEWERS))
     note("The published timeline's ysm.particle call succeeded on both observers.")
 
+    if not args.action_source:
+        await_state("the authored init makes the outfit visible before a state update", lambda: all(
+            state(role).get("parityOutfit") == "1.0" for role in VIEWERS))
     send(PUBLISHER, "sync-model-event")
     await_state("observers execute their model's @sync handler with the relayed argument", lambda:
                 all(state(role).get("paritySync") == "41.0" for role in VIEWERS))
@@ -1462,7 +1471,10 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
             send(PUBLISHER, f"authored-outfit {choice}")
             await_state(f"outfit checkbox applies {choice} on the editor and both public observers", lambda: all(
                 state(role).get("parityOutfit") == f"{choice}.0" for role in action_roles))
-        note("The authored outfit checkbox propagated explicit zero and one to the owner and both public observers.")
+            clip = "hold_mainhand$minecraft:stick" if choice == 1 else "(ambiguous)"
+            await_state(f"held clip selector at outfit choice {choice}", lambda: all(
+                state(role).get("parityHold") == clip for role in action_roles))
+        note("The outfit checkbox propagated zero and one, and the hold selector distinguished one active clip from two, on all clients.")
     send(PUBLISHER, "authored-radio ochre on")
     await_state("the ON radio edit changes both observers to ochre", lambda: all(
         state(role).get("parityRadio") == "ochre" for role in VIEWERS))
@@ -1531,6 +1543,17 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
     send(PUBLISHER, "pick-local prepare")
     send(PUBLISHER, "pick-local install")
     await_state("the local model card selects its exact source", lambda: state(PUBLISHER).get("selfAtLocalCard") == "true")
+    if not args.action_source:
+        send(PUBLISHER, "menu-close local-outfit")
+        send(PUBLISHER, "motion-camera local-outfit")
+        uploaded = state(PUBLISHER)["up"]
+        for choice in (0, 1):
+            send(PUBLISHER, f"authored-outfit {choice}")
+            await_state(f"the LOCAL owner applies outfit choice {choice}", lambda:
+                        state(PUBLISHER).get("clientMode") == "LOCAL" and state(PUBLISHER).get("parityOutfit") == f"{choice}.0")
+        require(state(PUBLISHER)["up"] == uploaded, "The LOCAL outfit change uploaded a body")
+        note("The same authored checkbox changed the LOCAL model without any new appearance upload.")
+        send(PUBLISHER, "model-menu local-outfit")
     send(PUBLISHER, "legacy-local-favorite")
     await_state("legacy local favorite resolves to the local card alone", lambda:
                 state(PUBLISHER).get("favoriteLocalCard") == "true" and state(PUBLISHER).get("favoriteDirectoryCard") == "false")
@@ -1550,6 +1573,10 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
     await_state("the same-named server card publishes its directory reference", lambda:
                 state(PUBLISHER).get("publisherKind") == "DIRECTORY" and state(PUBLISHER).get("publisherModel") == action_id)
     require(int(state(PUBLISHER)["up"]) == before, "Selecting a server directory card uploaded the local model")
+    await_state("the observer binds the chosen directory model", lambda:
+                state(viewer).get("publisherKind") == "DIRECTORY" and state(viewer).get("publisherBoundModel") == action_id)
+    send(viewer, "verify-directory-roaming")
+    note("An empty Showcase snapshot did not shadow the already-bound directory model's legacy roaming holder.")
     note("The two cards selected their own sources. The legacy favorite and the star button marked only the local card, and choosing the server card uploaded zero model bytes.")
     directory_texture = state(PUBLISHER)["publisherTexture"]
     restart(PUBLISHER, suffix="-directory-reconnect")

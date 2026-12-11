@@ -2,6 +2,7 @@ package org.openysm.showcase.resource;
 
 import org.openysm.showcase.audio.AudioCodec;
 import org.openysm.showcase.audio.AudioTrackData;
+import org.openysm.showcase.audio.OggOpusAudioStream;
 import org.openysm.showcase.client.ClientModelInfo;
 import org.openysm.showcase.internal.compat.oculus.ShadersTextureType;
 import org.openysm.showcase.client.model.MainModelData;
@@ -613,7 +614,18 @@ public class YSMClientMapper {
                 }
             else blendWeight = null;
 
-            Animation anim = new Animation(ra.name, ra.length * 20.0f, loopMode, blendWeight, null, null, null, boneAnims.toArray(new BoneAnimation[0]), soundEffects.toArray(new EventKeyFrame[0]), new ParticleEventKeyFrame[0], timelineEvents.toArray(new EventKeyFrame[0]));
+            float lengthTicks = ra.length * 20.0f;
+            if (ra.length == Float.POSITIVE_INFINITY) {
+                // The folder reader stores omitted duration as infinity. Older caches and LOOKs do too.
+                float lastTick = BoneAnimation.latestKeyframeTick(boneAnims);
+                // Preserve event timing when the transform track cannot safely define the loop boundary.
+                // In particular the existing loop resets its sound queue when it crosses that boundary.
+                if (lastTick > 0f && soundEffects.stream().allMatch(event -> event.getStartTick() < lastTick)
+                        && timelineEvents.stream().allMatch(event -> event.getStartTick() < lastTick)) {
+                    lengthTicks = lastTick;
+                }
+            }
+            Animation anim = new Animation(ra.name, lengthTicks, loopMode, blendWeight, null, null, null, boneAnims.toArray(new BoneAnimation[0]), soundEffects.toArray(new EventKeyFrame[0]), new ParticleEventKeyFrame[0], timelineEvents.toArray(new EventKeyFrame[0]));
             result.put(ra.name, anim);
         }
         return result;
@@ -768,8 +780,9 @@ public class YSMClientMapper {
             AudioCodec codec = isOpus ? AudioCodec.OPUS : AudioCodec.VORBIS;
             int sampleRate;
             if (isOpus) {
-                OpusFile opus = new OpusFile(oggFile);
-                sampleRate = (int) opus.getInfo().getRate();
+                new OpusFile(oggFile);
+                // OpusHead's input-rate hint is not the granule clock or decoder output rate.
+                sampleRate = OggOpusAudioStream.SAMPLE_RATE;
             } else {
                 VorbisFile vorbis = new VorbisFile(oggFile);
                 sampleRate = (int) vorbis.getInfo().getRate();
@@ -784,11 +797,8 @@ public class YSMClientMapper {
                 packet = reader.getNextPacket();
             }
 
-            ByteBuffer directBuf = ByteBuffer.allocateDirect(oggData.length);
-            directBuf.put(oggData);
-            directBuf.flip();
-
-            return new AudioTrackData(directBuf, codec.ordinal(), sampleRate, durationSamples);
+            // AudioTrackData owns the only buffer copy, direct for Opus and heap for Vorbis.
+            return new AudioTrackData(ByteBuffer.wrap(oggData), codec.ordinal(), sampleRate, durationSamples);
         } catch (Exception e) {
             return null;
         }

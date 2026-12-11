@@ -163,10 +163,11 @@ public final class ShowcaseModels {
         if (player == null || player == Minecraft.getInstance().player) return;
         PlayerCapabilityClientStore.existing(player).ifPresent(cap -> {
             boolean replaced = APPLIED.remove(cap) != null;
-            BOUND_STATE.remove(cap);
-            cap.awaitAsyncResult();
-            cap.setShowcaseValues(Map.of());
-            if (replaced || cap.hasTransientModel()) cap.resetModel();
+            boolean stateBound = BOUND_STATE.remove(cap) != null;
+            if (replaced || stateBound || cap.hasTransientModel()) {
+                cap.awaitAsyncResult();
+                cap.resetModel();
+            }
         });
     }
 

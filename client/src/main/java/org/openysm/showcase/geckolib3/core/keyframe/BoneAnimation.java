@@ -24,4 +24,24 @@ public class BoneAnimation {
         this.positionKeyFrames = positionKeyFrames;
         this.scaleKeyFrames = scaleKeyFrames;
     }
+
+    /** An omitted clip duration is the latest positive transform key, if there is one. */
+    public static float latestKeyframeTick(List<BoneAnimation> tracks) {
+        float end = 0;
+        for (var track : tracks) {
+            end = Math.max(end, latestKeyframeTickInChannel(track.rotationKeyFrames));
+            end = Math.max(end, latestKeyframeTickInChannel(track.positionKeyFrames));
+            end = Math.max(end, latestKeyframeTickInChannel(track.scaleKeyFrames));
+        }
+        return end;
+    }
+
+    private static float latestKeyframeTickInChannel(List<BoneKeyFrame> frames) {
+        for (int i = frames.size() - 1; i >= 0; i--) {
+            // Processed frames describe segments; their end is the timestamp of the authored key.
+            float tick = frames.get(i).getEndTick();
+            if (Float.isFinite(tick)) return tick;
+        }
+        return 0;
+    }
 }

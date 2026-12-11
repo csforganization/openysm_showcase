@@ -5,6 +5,8 @@ import org.openysm.showcase.molang.runtime.binding.ValueConversions;
 import it.unimi.dsi.fastutil.ints.Int2FloatMap;
 import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
 
+import java.util.function.IntPredicate;
+
 public class Int2FloatOpenHashMapStruct implements Struct {
 
     private final Int2FloatOpenHashMap properties;
@@ -27,7 +29,30 @@ public class Int2FloatOpenHashMapStruct implements Struct {
         this.properties.putAll(int2FloatMap);
     }
 
+    public void removeProperty(int name) {
+        this.properties.remove(name);
+    }
+
     private static final int MAX_PUBLISHED_FIELDS = 128;
+
+    /** Merges a protocol-bounded snapshot (fewer than 128 fields), reclaiming only model-local entries if full. */
+    public void mergePublishedSnapshot(Int2FloatMap changed, IntPredicate isSnapshotField) {
+        if (changed.isEmpty()) return;
+        if (size() + changed.size() > MAX_PUBLISHED_FIELDS) {
+            int overflow = size() - MAX_PUBLISHED_FIELDS;
+            for (var key : changed.keySet()) {
+                if (!this.properties.containsKey(key.intValue())) overflow++;
+            }
+            var it = this.properties.keySet().iterator();
+            while (overflow > 0 && it.hasNext()) {
+                if (!isSnapshotField.test(it.nextInt())) {
+                    it.remove();
+                    overflow--;
+                }
+            }
+        }
+        this.properties.putAll(changed);
+    }
 
     int size() {
         return properties.size();

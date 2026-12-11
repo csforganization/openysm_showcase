@@ -313,6 +313,7 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("parityParticle=").append(animation != null && animation.particle()).append('\n')
                 .append("parityRadio=").append(animation == null ? "" : animation.radio()).append('\n')
                 .append("parityOutfit=").append(outfitScale(publisherCapability)).append('\n')
+                .append("parityHold=").append(selectedHoldClip(publisherCapability)).append('\n')
                 .append("paritySounds=").append(WireTap.CUSTOM_SOUNDS.get()).append('\n')
                 .append("parityVehicle=").append(remote != null && remote.getVehicleModels()
                         .containsKey(Identifier.withDefaultNamespace("minecart"))).append('\n')
@@ -442,6 +443,17 @@ public final class ScenarioClient implements ClientModInitializer {
                         && publisher.isModelReady() ? publisher.getCurrentTextureName() : "").append('\n')
                 .append("deathScreen=").append(screen instanceof DeathScreen).append('\n')
                 .append("canRespawn=").append(canRespawn(screen)).append('\n');
+    }
+
+    private static String selectedHoldClip(PlayerCapability capability) {
+        if (capability == null || !capability.isModelReady()) return "";
+        for (var controller : capability.getAnimationData().getAnimationControllers()) {
+            if (controller.getName().equals("player.hold_mainhand")) {
+                var clip = controller.selectedClip();
+                return clip == null ? "(ambiguous)" : clip.animationName;
+            }
+        }
+        return "";
     }
 
     private static float outfitScale(PlayerCapability capability) {
@@ -753,6 +765,24 @@ public final class ScenarioClient implements ClientModInitializer {
                 int option = input.length > 1 && input[1].equals("ochre") ? 0 : 1;
                 org.openysm.showcase.internal.gui.molang.MolangOption.executeForm(capability, button.getId(), index,
                         form, option, form.getLabels().getValueAt(option));
+            }
+            case "verify-directory-roaming" -> {
+                var client = Minecraft.getInstance();
+                var publisher = client.level.getPlayerInAnyDimension(PUBLISHER);
+                var capability = PlayerCapability.get(publisher).orElseThrow();
+                if (!capability.isModelReady() || capability.hasTransientModel() || capability.isLocalPlayerModel()) {
+                    throw new IllegalStateException("Expected the observer's directory model");
+                }
+                capability.awaitAsyncResult();
+                int name = org.openysm.showcase.geckolib3.core.molang.util.StringPool.computeIfAbsent("fixture_directory_roaming");
+                var values = new it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap();
+                values.put(name, 17f);
+                capability.updateMolangVars(capability.getModelAssembly().getModelData().getHashId(), values);
+                capability.setShowcaseValues(java.util.Map.of());
+                var holder = capability.getServerVarContainer();
+                if (holder == null || !Float.valueOf(17f).equals(holder.getProperty(name))) {
+                    throw new IllegalStateException("An empty Showcase snapshot shadowed the directory roaming holder");
+                }
             }
             case "authored-outfit" -> {
                 var capability = PlayerCapability.get(Minecraft.getInstance().player).orElseThrow();

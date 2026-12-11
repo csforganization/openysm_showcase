@@ -162,9 +162,17 @@ public class AnimationControllerRuntime<T extends AnimatableEntity<?>> implement
     public @Nullable org.openysm.showcase.geckolib3.core.builder.Animation selectedClip() {
         if (currentEntry == null) return null;
         if (currentEntry.getSubName() != null && childController != null) return childController.selectedClip();
-        if (activeSlotCount != 1) return null;
-        var slot = animationSlots.getFirst();
-        return slot.getCondition().isActive() ? slot.animationControllerInstance.getCurrentAnimation() : null;
+        // The state can declare several clips while its conditions select a single one this frame.
+        Animation selected = null;
+        for (int i = 0; i < activeSlotCount; i++) {
+            var slot = animationSlots.get(i);
+            if (!slot.condition.isActive()) continue;
+            var clip = slot.animationControllerInstance.getCurrentAnimation();
+            if (clip == null) continue;
+            if (selected != null) return null;
+            selected = clip;
+        }
+        return selected;
     }
 
     @Override

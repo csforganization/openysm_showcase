@@ -16,7 +16,8 @@ public class OggOpusAudioStream implements IAudioStreamSupport {
 
     private static final ByteBuffer EMPTY_BUFFER = BufferUtils.createByteBuffer(0);
 
-    private static final AudioFormat AUDIO_FORMAT = new AudioFormat(48000.0f, 16, 1, true, false);
+    public static final int SAMPLE_RATE = 48_000;
+    private static final AudioFormat AUDIO_FORMAT = new AudioFormat(SAMPLE_RATE, 16, 1, true, false);
 
     @Nullable
     private final AudioCacheBuilder cacheBuilder;

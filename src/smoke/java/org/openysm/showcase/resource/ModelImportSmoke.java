@@ -3,6 +3,8 @@ package org.openysm.showcase.resource;
 import org.openysm.showcase.internal.legacy.AESUtil;
 import org.openysm.showcase.internal.legacy.DeflateUtil;
 import org.openysm.showcase.internal.legacy.YesModelUtils;
+import org.openysm.showcase.publication.LookPackage;
+import org.openysm.showcase.geckolib3.core.builder.ILoopType;
 import org.openysm.showcase.resource.pojo.RawYsmModel;
 import org.openysm.showcase.util.DigestUtil;
 
@@ -59,7 +61,8 @@ public final class ModelImportSmoke {
             verifyLegacyDescriptorArrow();
             verifyDeclaredGlobalResources(work);
             verifyIncompleteAttachments();
-            System.out.println("Portable references, authored global paths, and legacy descriptor arrow passed");
+            verifyImplicitAnimationLength(work);
+            System.out.println("Portable references, authored global paths, legacy descriptor arrow, and animation lengths passed");
         } finally {
             try (var paths = Files.walk(work)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
@@ -245,6 +248,70 @@ public final class ModelImportSmoke {
                 && List.copyOf(memory.functionFiles.keySet()).equals(callbackOrder), "global resource order and digest agree across carriers");
         resources.put("Media/Functions/CaseFunction@player_init.molang", utf8("return 2;"));
         check(!memory.properties.sha256.equals(read(resources).properties.sha256), "editing only a bundled global resource changes the digest");
+    }
+
+    private static void verifyImplicitAnimationLength(Path work) throws Exception {
+        Map<String, byte[]> resources = descriptor("");
+        String manifest = new String(resources.get("ysm.json"), StandardCharsets.UTF_8);
+        resources.put("ysm.json", utf8(manifest.replace("\"animation_controllers\"",
+                "\"animation\":{\"main\":\"Animations/Timed.json\"},\"animation_controllers\"")));
+        resources.put("Animations/Timed.json", utf8("""
+                {"format_version":"1.8.0","animations":{
+                  "timed":{"loop":true,"bones":{
+                    "CaseBone":{"rotation":{"0":0,"1":45},"position":{"1.5":8,"0":0},
+                                "scale":{"0":1,"1.75":{"pre":1,"post":2}}},
+                    "UnusedBone":{"position":{"0.5":3}}},"timeline":{"1":"v.mid = 1;"}},
+                  "terminal_sound":{"loop":true,"bones":{"CaseBone":{"position":{"1":8}}},
+                                    "sound_effects":{"1":{"effect":"fixture_pop"}}},
+                  "late_instruction":{"loop":"hold_on_last_frame","bones":{"CaseBone":{"position":{"1":8}}},
+                                      "timeline":{"2":"v.event = 1;"}},
+                  "explicit":{"animation_length":0.5,"bones":{"CaseBone":{"position":{"1":8}}}},
+                  "explicit_zero":{"animation_length":0,"bones":{"CaseBone":{"position":{"1":8}}}},
+                  "static":{"bones":{"CaseBone":{"scale":2,"rotation":{"0":45}}}},
+                  "timeline_only":{"timeline":{"2":"v.event = 1;"}}
+                }}
+                """));
+        Path directory = work.resolve("Implicit Animation Length");
+        writeDirectory(directory, resources);
+        RawYsmModel folder = read(directory);
+        checkAnimationLengths(folder, "folder", false);
+        checkAnimationLengths(read(resources), "in-memory folder adapter", false);
+        try (var body = YSMBinarySerializer.serialize(folder, 32, true);
+             var decoder = new YSMBinaryDeserializer(body.toArray(), 32)) {
+            var cached = decoder.deserializeKeepOpen();
+            cached.properties.sha256 = folder.properties.sha256;
+            checkAnimationLengths(cached, "format-32 cache", false);
+            Path pack = work.resolve("implicit-animation-length.look");
+            int limit = 1 << 20;
+            var descriptor = LookPackage.pack(cached, pack, limit, limit);
+            try (var stream = Files.newInputStream(pack)) {
+                var observer = LookPackage.readExact(stream, descriptor.packedBytes(), descriptor.unpackedBytes());
+                observer.properties.sha256 = descriptor.sha256();
+                checkAnimationLengths(observer, "LOOK round-trip", true);
+            }
+        }
+    }
+
+    private static void checkAnimationLengths(RawYsmModel model, String stage, boolean published) {
+        var raw = model.mainEntity.animationFiles.get("main").animations;
+        check(raw.get("timed").length == Float.POSITIVE_INFINITY, stage + " still uses the existing on-wire default");
+        var scale = raw.get("timed").boneAnimations.getFirst().scale.getLast();
+        check(scale.timestamp == 1.75f && scale.hasPreData && scale.preData[0].equals(1f) && scale.postData[0].equals(2f),
+                stage + " preserves the terminal authored keyframe");
+        var bundle = published ? YSMClientMapper.buildPublishedBundle(model) : YSMClientMapper.buildParsedBundle(model, "timed");
+        var clips = bundle.getMainModelData().getAnimations().get("main").getAnimations();
+        var timed = clips.get("timed");
+        check(timed.animationLength == 35f && timed.loop == ILoopType.EDefaultLoopTypes.LOOP,
+                stage + " uses the longest authored transform channel for an implicit loop period");
+        check(clips.get("explicit").animationLength == 10f && clips.get("explicit_zero").animationLength == 0f,
+                stage + " preserves explicit lengths even when shorter than the transform track");
+        check(clips.get("terminal_sound").animationLength == Float.POSITIVE_INFINITY
+                        && clips.get("late_instruction").animationLength == Float.POSITIVE_INFINITY,
+                stage + " cannot shorten the clip across its terminal sound or later script");
+        check(clips.get("static").animationLength == Float.POSITIVE_INFINITY
+                        && clips.get("timeline_only").animationLength == Float.POSITIVE_INFINITY
+                        && raw.get("timeline_only").timelineEvents.getFirst().timestamp == 2f,
+                stage + " preserves static and timeline-only durations and the timeline event");
     }
 
     private static Map<String, byte[]> descriptor(String extraFiles) throws IOException {

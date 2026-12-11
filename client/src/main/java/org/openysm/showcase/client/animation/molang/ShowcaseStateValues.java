@@ -1,11 +1,13 @@
 package org.openysm.showcase.client.animation.molang;
 
+import it.unimi.dsi.fastutil.ints.Int2FloatMap;
 import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
 import org.openysm.showcase.client.animation.molang.struct.RoamingStruct;
 import org.openysm.showcase.geckolib3.core.molang.context.IContext;
 import org.openysm.showcase.geckolib3.core.molang.storage.VariableStorage;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.molang.runtime.ExpressionEvaluator;
+import org.openysm.showcase.molang.runtime.Int2FloatOpenHashMapStruct;
 import org.openysm.showcase.publication.LookProtocol;
 
 import java.util.LinkedHashMap;
@@ -54,6 +56,19 @@ public record ShowcaseStateValues(Int2FloatOpenHashMap roaming, Map<Integer, Obj
         if (LookProtocol.validStateValue(key, value) && (writes.size() < LookProtocol.MAX_VALUES || writes.containsKey(key))) {
             writes.put(key, value);
         }
+    }
+
+    /** Updates snapshot-owned fields without replacing values written by the model on this client. */
+    public static void updateRoaming(Int2FloatOpenHashMapStruct holder, Map<String, ?> previous,
+                                     Map<String, ?> current, Int2FloatMap changes) {
+        for (String key : previous.keySet()) {
+            if (key.startsWith(ROAMING_PREFIX) && !current.containsKey(key)) {
+                int name = StringPool.getName(key.substring(ROAMING_PREFIX.length()));
+                if (name != StringPool.NONE) holder.removeProperty(name);
+            }
+        }
+        holder.mergePublishedSnapshot(changes,
+                name -> current.containsKey(ROAMING_PREFIX + StringPool.getString(name)));
     }
 
     public static ShowcaseStateValues changed(Map<String, ?> previous, Map<String, ?> current) {

@@ -106,13 +106,20 @@ public abstract class CustomPlayerEntity extends LivingAnimatable<Player> implem
 
     /** Installs model-scoped snapshot changes without running model expressions. */
     public final void setShowcaseValues(Map<String, ?> values) {
-        var changes = ShowcaseStateValues.changed(this.appliedShowcaseValues, values);
+        var previous = this.appliedShowcaseValues;
+        var changes = ShowcaseStateValues.changed(previous, values);
         this.appliedShowcaseValues = values;
         this.pendingShowcaseValues.putAll(changes.flat());
         if (isLocalPlayerModel()) {
             if (!changes.roaming().isEmpty()) this.showcaseValues = showcaseRoaming(changes.roaming());
-        } else {
+        } else if (!hasTransientModel()) {
+            // A directory model may still get its roaming holder from legacy directory packets.
             this.showcaseValues = values.isEmpty() ? null : showcaseRoaming(ShowcaseStateValues.changed(Map.of(), values).roaming());
+        } else if (this.showcaseValues instanceof Int2FloatOpenHashMapStruct roaming) {
+            ShowcaseStateValues.updateRoaming(roaming, previous, values, changes.roaming());
+        } else {
+            // Bind even an empty snapshot before player_init, so later updates keep model-authored fields.
+            this.showcaseValues = showcaseRoaming(changes.roaming());
         }
     }
 
