@@ -29,6 +29,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.CraftingInput;
 import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -49,7 +50,10 @@ final class CfsResurrectionFixture {
 
     private CfsResurrectionFixture() {}
 
-    static void run(MinecraftServer server, UUID eligible, UUID expired) {
+    private enum Outcome { PENDING, EXPIRED, IMMEDIATE }
+    private record Revival(UUID target, String report) {}
+
+    static void run(MinecraftServer server, UUID first, UUID second, boolean crash) {
         try {
             var mod = FabricLoader.getInstance().getModContainer("touhou_little_maid").orElseThrow();
             require(mod.getMetadata().getVersion().getFriendlyString().equals("1.0.24+mc26.2"),
@@ -69,19 +73,30 @@ final class CfsResurrectionFixture {
             var recipe = server.getRecipeManager().byKey(RECIPE).orElseThrow().value();
             require(recipe.getClass().getName().equals("com.github.tartaricacid.touhoulittlemaid.crafting.AltarRecipe"),
                     "The registered reborn recipe is not Tsumugi's AltarRecipe");
-            String fresh = revive(level, owner, new BlockPos(7, 81, 10), eligible, false, days,
+            Revival fresh = revive(level, owner, new BlockPos(7, 81, 10), first, Outcome.PENDING, days,
                     recipe, maids, saved, snapshot, records);
-            String aged = revive(level, owner, new BlockPos(13, 81, 10), expired, true, days,
+            if (crash) {
+                // Same flags as save-all flush; save the first entity before the second is ever spawned.
+                require(server.saveEverything(true, true, true), "Could not flush the first revived entity");
+                Revival immediate = revive(level, owner, new BlockPos(13, 81, 10), second, Outcome.IMMEDIATE, days,
+                        recipe, maids, saved, snapshot, records);
+                Signals.write("maid-crash-pairs", first + " " + fresh.target() + " " + second + " " + immediate.target());
+                // Only the isolated test JVM receives this action; do not run Fabric's stop callback or save again.
+                Runtime.getRuntime().halt(73);
+                return;
+            }
+            Revival aged = revive(level, owner, new BlockPos(13, 81, 10), second, Outcome.EXPIRED, days,
                     recipe, maids, saved, snapshot, records);
             Signals.write("maid-resurrection", "Tsumugi 1.0.24+mc26.2: native death -> looted tombstone film -> "
-                    + "registered AltarRecipe.spawnOutputEntity (expiry " + days + " real-world day(s)).\n" + fresh + aged);
+                    + "registered AltarRecipe.spawnOutputEntity (expiry " + days + " real-world day(s)).\n"
+                    + fresh.report() + aged.report());
         } catch (ReflectiveOperationException | IOException failure) {
             throw new IllegalStateException("Could not verify the CFS resurrection fixture", failure);
         }
     }
 
-    private static String revive(ServerLevel level, ServerPlayer owner, BlockPos pos, UUID old, boolean expired,
-                                 int days, Recipe<?> recipe, Object maids, Object saved, Method snapshot, Path records)
+    private static Revival revive(ServerLevel level, ServerPlayer owner, BlockPos pos, UUID old, Outcome outcome,
+                                  int days, Recipe<?> recipe, Object maids, Object saved, Method snapshot, Path records)
             throws ReflectiveOperationException, IOException {
         var type = BuiltInRegistries.ENTITY_TYPE.getValue(MAID);
         require(type != null && MAID.equals(BuiltInRegistries.ENTITY_TYPE.getKey(type)), "Missing native maid type");
@@ -129,7 +144,7 @@ final class CfsResurrectionFixture {
         var custom = film.get(DataComponents.CUSTOM_DATA);
         require(custom != null && custom.copyTag().getStringOr("openysm_showcase:maid_death", "").equals(old + "/" + token),
                 "Looted native film does not carry the persisted Showcase proof");
-        if (expired) {
+        if (outcome == Outcome.EXPIRED) {
             // Age both copies of the already-produced marker, preserving film, token and owner. No clock changes.
             Object dead = deathField.get(snapshot.invoke(saved, old));
             require(dead != null, "Missing live death marker to age");
@@ -146,12 +161,12 @@ final class CfsResurrectionFixture {
         require(matches(recipe, CraftingInput.of(3, 2, inputs), level), "Real ingredients did not match reborn_maid");
         BlockPos output = pos.offset(0, 0, 2);
         Path held = oldPath.resolveSibling(oldPath.getFileName() + ".held");
-        if (!expired) Files.move(oldPath, held);
+        if (outcome == Outcome.PENDING) Files.move(oldPath, held);
         try {
             recipe.getClass().getMethod("spawnOutputEntity", ServerLevel.class, BlockPos.class, List.class)
                     .invoke(recipe, level, output, inputs);
         } finally {
-            if (!expired) Files.move(held, oldPath);
+            if (outcome == Outcome.PENDING) Files.move(held, oldPath);
         }
         var spawned = level.getEntitiesOfClass(TamableAnimal.class, new AABB(output).inflate(0.5),
                 animal -> animal.getType() == type && animal.isAlive());
@@ -160,20 +175,57 @@ final class CfsResurrectionFixture {
         UUID target = revived.getUUID();
         require(!target.equals(old) && revived.isOwnedBy(owner) && level.getEntity(target) == revived,
                 "Altar did not add a new same-owner maid UUID");
-        if (!expired) {
+        if (outcome == Outcome.PENDING) {
             require(snapshot.invoke(saved, old) != null && snapshot.invoke(saved, target) == null,
                     "Failed rebind must leave the old record pending and the native entity alive");
             holdRetryUntilAfterShutdown(maids, old, revived, deathField.get(pending));
             Signals.write("maid-stop-pending", old + "\n" + target + "\n" + MODEL + "\n" + TEXTURE + "\n");
-            return "PENDING UNTIL STOP: " + old + " -> " + target + "; native maid alive.\n";
+            return new Revival(target, "PENDING UNTIL STOP: " + old + " -> " + target + "; native maid alive.\n");
         }
-        require(snapshot.invoke(saved, old) == null && Files.notExists(oldPath), "Expired Showcase record was not retired");
+        require(snapshot.invoke(saved, old) == null && Files.notExists(oldPath), "Previous Showcase record was not retired");
         Object transferred = snapshot.invoke(saved, target);
         MaidAppearance current = (MaidAppearance) appearance.invoke(maids, revived, transferred);
+        if (outcome == Outcome.IMMEDIATE) {
+            require(transferred != null && deathField.get(transferred) == null && Files.isRegularFile(record(records, target)),
+                    "Immediate rebind must commit the look before the entity is saved");
+            requireDirectory(current, revived);
+            return new Revival(target, "");
+        }
         require(transferred == null && Files.notExists(record(records, target)) && current.model().isEmpty()
                 && current.texture().isEmpty() && current.mode() == ServerConfig.getShowcaseDefaultMaidMode(),
                 "Expired maid resurrected with a Showcase appearance");
-        return "EXPIRED: " + old + " -> " + target + "; old record retired; no transferred appearance (native maid alive).\n";
+        return new Revival(target, "EXPIRED: " + old + " -> " + target
+                + "; old record retired; no transferred appearance (native maid alive).\n");
+    }
+
+    static boolean checkCrash(MinecraftServer server, UUID first, UUID firstTarget, UUID second, UUID secondTarget) {
+        var level = server.overworld();
+        if (!level.areEntitiesLoaded(ChunkPos.ZERO.pack())) return false;
+        try {
+            var state = ((Map<?, ?>) field(ShowcaseServer.class, "SERVERS").get(null)).get(server);
+            var maids = field(state.getClass(), "maids").get(state);
+            var files = field(state.getClass(), "files").get(state);
+            var saved = field(files.getClass(), "saved").get(files);
+            var snapshot = method(saved.getClass(), "maidSnapshot", UUID.class);
+            var pending = snapshot.invoke(saved, first);
+            var orphan = snapshot.invoke(saved, secondTarget);
+            var owner = server.getPlayerList().getPlayer("Publisher");
+            if (!(level.getEntity(firstTarget) instanceof TamableAnimal maid) || !maid.isAlive()
+                    || owner == null || !maid.isOwnedBy(owner)) {
+                throw new IllegalStateException("The flushed first maid did not survive the abrupt restart");
+            }
+            require(pending != null && field(pending.getClass(), "maidDeath").get(pending) != null
+                            && snapshot.invoke(saved, firstTarget) == null,
+                    "Expected the first look to stay on the death-marked UUID after restart");
+            require(level.getEntity(secondTarget) == null && snapshot.invoke(saved, second) == null
+                            && orphan != null && field(orphan.getClass(), "maidDeath").get(orphan) == null,
+                    "Expected the second look to survive as a live record without a saved entity");
+            Signals.write("maid-crash-restart", "ENTITY-FIRST: " + firstTarget + " survived; look remains dead at " + first + ".\n"
+                    + "LOOK-FIRST: " + secondTarget + " has a live look record but no entity; old record " + second + " absent.\n");
+            return true;
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Could not verify the CFS crash fixture after restart", failure);
+        }
     }
 
     @SuppressWarnings("unchecked")

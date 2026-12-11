@@ -118,6 +118,12 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
         if (!action.isEmpty() && !action.equals(lastAction)) {
             if (action.startsWith("maid-recover ")) {
                 if (!recoverMaids(server, action.split(" "))) return false;
+            } else if (action.startsWith("maid-crash-check ")) {
+                String[] ids = action.split(" ");
+                if (helper != null) throw new IllegalStateException("Crash check requires the isolated dedicated fixture");
+                if (!CfsResurrectionFixture.checkCrash(server, java.util.UUID.fromString(ids[1]),
+                        java.util.UUID.fromString(ids[2]), java.util.UUID.fromString(ids[3]),
+                        java.util.UUID.fromString(ids[4]))) return false;
             } else if (action.startsWith("maid-pace ")) {
                 if (helper == null) throw new IllegalStateException("maid-pace requires the Fabric GameTest fixture");
                 paceMaid(helper, server, action.substring("maid-pace ".length()));
@@ -204,8 +210,13 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
                     Signals.write("maid-creative-slot", id + "=" + stack.getCount());
                 }
             }
-            case "maid-resurrection" -> CfsResurrectionFixture.run(server,
-                    java.util.UUID.fromString(input[1]), java.util.UUID.fromString(input[2]));
+            case "maid-resurrection", "maid-crash" -> {
+                if (!Boolean.getBoolean("showcase.test.regularDedicated")) {
+                    throw new IllegalStateException("CFS resurrection requires the isolated dedicated fixture");
+                }
+                CfsResurrectionFixture.run(server, java.util.UUID.fromString(input[1]), java.util.UUID.fromString(input[2]),
+                        input[0].equals("maid-crash"));
+            }
             case "maid-spawn" -> {
                 var level = server.overworld();
                 var owner = server.getPlayerList().getPlayer("Publisher");

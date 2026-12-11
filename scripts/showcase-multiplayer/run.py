@@ -376,6 +376,8 @@ def main():
     parser.add_argument("--maid-item-smoke", action="store_true", help="With --maid-mod or --cfs-mods, verify the dedicated server received a creative-inventory mod item.")
     parser.add_argument("--maid-resurrection", action="store_true",
                         help="With --cfs-mods --maid-item-smoke, verify native death-film altar revival with and without look expiry.")
+    parser.add_argument("--maid-crash-recovery", action="store_true",
+                        help="With --maid-resurrection, reproduce both save orders across an abrupt isolated JVM restart.")
     parser.add_argument("--cfs-mods", type=Path, metavar="DIR",
                         help="Stage the CFS source mods read-only for split --maid-item-smoke, --release-smoke, or --experience --bundled-models --model-motion.")
     parser.add_argument("--maid-config-api", type=Path, metavar="PATH",
@@ -412,6 +414,8 @@ def main():
                                        args.coinstall, args.actions, args.experience, args.local_model, args.staged_upload,
                                        args.stress_rounds, args.default_mode, args.restart_policy, args.migrate_policy)):
             parser.error("CFS --maid-item-smoke cannot be combined with another scenario")
+    if args.maid_crash_recovery and not args.maid_resurrection:
+        parser.error("--maid-crash-recovery requires --maid-resurrection")
     if args.maid_resurrection and not (args.cfs_mods and args.maid_item_smoke):
         parser.error("--maid-resurrection requires --cfs-mods --maid-item-smoke")
     if args.maid_config_api and not args.maid_mod:
@@ -1049,9 +1053,12 @@ def run(args, work):
 
         reboots = 0
 
-        def reboot(while_stopped=None, joining=tuple(role for role in roles if role != "Publisher")):
+        def reboot(while_stopped=None, joining=tuple(role for role in roles if role != "Publisher"), *, abrupt=False):
             nonlocal signals, server_process, watch, reboots
-            finish_server(server_process, signals)
+            if not abrupt:
+                finish_server(server_process, signals)
+            elif server_process.returncode != 73:
+                raise RuntimeError("Expected the isolated maid fixture to halt before reboot")
             for _, process in watch[1:]:
                 terminate(process)
             # Keep the dedicated world, config and mod artifacts. Replace only the run signals and JVMs.
@@ -1118,8 +1125,18 @@ def run(args, work):
 
             run_maid(args, work, signals, watch, reboot_maid_peers, restart, join_late_viewer, marker, wait_for)
             if args.maid_resurrection:
-                marker(signals, "server-action", "maid-resurrection " + " ".join(map(str, maid_subjects)))
-                report = signals / "maid-resurrection"
+                operation = "maid-crash" if args.maid_crash_recovery else "maid-resurrection"
+                marker(signals, "server-action", operation + " " + " ".join(map(str, maid_subjects)))
+                if args.maid_crash_recovery:
+                    server_process.wait(timeout=args.timeout)
+                    if server_process.returncode != 73:
+                        raise RuntimeError(f"Isolated crash fixture did not halt as planned: {server_process.returncode}")
+                    pairs = (signals / "maid-crash-pairs").read_text(encoding="utf-8")
+                    reboot(joining=initial_roles, abrupt=True)
+                    marker(signals, "server-action", "maid-crash-check " + pairs)
+                    report = signals / "maid-crash-restart"
+                else:
+                    report = signals / "maid-resurrection"
                 wait_for("native death-film altar resurrection assertions", report.is_file, watch, args.timeout)
                 proof = report.read_text(encoding="utf-8")
                 with (work / "scenario.txt").open("a", encoding="utf-8") as scenario_report:
@@ -1150,6 +1167,7 @@ def run(args, work):
             presence = signals / "server-presence"
             wait_for("CFS players leave before save", lambda: presence.is_file() and not presence.read_bytes(),
                      [("Server", server_process)], args.timeout)
+        if args.maid_resurrection and not args.maid_crash_recovery:
             source, target, model, texture = (signals / "maid-stop-pending").read_text(encoding="utf-8").splitlines()
             records = serv_dir / "world/openysm_showcase_server/saved-looks"
             source_path = records / f"maid-{uuid.UUID(source)}.json"
@@ -1157,7 +1175,7 @@ def run(args, work):
             if not source_path.is_file() or target_path.exists():
                 raise RuntimeError("Maid look must still be pending before the real stop callback")
         finish_server(server_process, signals)
-        if args.maid_resurrection:
+        if args.maid_resurrection and not args.maid_crash_recovery:
             persisted = json.loads(target_path.read_text(encoding="utf-8"))
             if (source_path.exists() or persisted.get("model") != model or persisted.get("texture") != texture
                     or persisted.get("maidDeath", {}).get("subject") != source):
