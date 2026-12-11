@@ -130,9 +130,9 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
     if mode == "crowd-bench":
         names = {"ShowcaseGameTest.java", "CfsResurrectionFixture.java", "CfsMaidStorageFixture.java",
                  "FixtureClient.java", "Signals.java"}
-        files = [file for file in files if file.name in names or file.name.startswith(("CrowdBench", "CrowdCold"))]
+        files = [file for file in files if file.name in names or file.name.startswith(("CrowdBench", "CrowdCold", "CrowdPolicy"))]
     else:
-        files = [file for file in files if not file.name.startswith(("CrowdBench", "CrowdCold"))
+        files = [file for file in files if not file.name.startswith(("CrowdBench", "CrowdCold", "CrowdPolicy"))
                  and (mode == "maid" or not file.name.startswith("Maid"))]
     if mode == "old-peer":
         files.append(next((SOURCES / "java").rglob("Signals.java")))
@@ -390,6 +390,8 @@ def main():
                         help="With --maid-mod or --cfs-mods, measure one fixed 24-maid scene in a fresh JVM.")
     parser.add_argument("--crowd-verify-motion", action="store_true",
                         help="Use timeline and effectful bone expressions to verify animation LOD in the crowd scene.")
+    parser.add_argument("--crowd-verify-policy", action="store_true",
+                        help="After --crowd-bench both, replay live trigger/threshold changes in the same world.")
     parser.add_argument("--maid-item-smoke", action="store_true", help="With --maid-mod or --cfs-mods, verify the dedicated server received a creative-inventory mod item.")
     parser.add_argument("--maid-resurrection", action="store_true",
                         help="With --cfs-mods --maid-item-smoke, verify native death-film altar revival with and without look expiry.")
@@ -432,6 +434,8 @@ def main():
         parser.error("--crowd-bench requires split JARs, --evidence-dir and a maid source; do not combine scenarios")
     if args.crowd_verify_motion and not args.crowd_bench:
         parser.error("--crowd-verify-motion requires --crowd-bench")
+    if args.crowd_verify_policy and (args.crowd_bench != "both" or args.crowd_verify_motion):
+        parser.error("--crowd-verify-policy requires --crowd-bench both without --crowd-verify-motion")
     if args.crowd_bench and args.evidence_dir.exists():
         parser.error("--crowd-bench requires a new evidence directory")
     if args.cfs_mods:
@@ -522,7 +526,8 @@ def export_evidence(work, destination):
         raise RuntimeError("Evidence directory must be outside the isolated instance")
     destination.mkdir(parents=True, exist_ok=False)
     for source in (work / "scenario.txt", work / "cfs-modpack/cfs-modpack.json", *sorted(work.glob("gametest*.xml")),
-                   work / "signals/crowd-bench-frames", work / "crowd-report.json",
+                   work / "signals/crowd-bench-frames", work / "crowd-report.json", work / "crowd-policy-report.json",
+                   *sorted((work / "signals").glob("crowd-policy-*.csv")),
                    work / "signals/server-io-stats", work / "signals/maid-resurrection", work / "signals/inspection-custom.png",
                    work / "signals/inspection-renderer-version.png", work / "signals/inspection-transfer-limits.png",
                    work / "signals-restarted/inspection-offline.png",
@@ -983,7 +988,8 @@ def run(args, work):
                 f"-Dshowcase.test.experience={str(args.experience).lower()}",
                 f"-Dshowcase.test.wideMaidTracking={str(bool(args.maid_model)).lower()}",
                  f"-Dshowcase.test.modelMotion={str(args.model_motion).lower()}",
-                 f"-Dshowcase.test.crowdMotion={str(args.crowd_verify_motion).lower()}"]
+                 f"-Dshowcase.test.crowdMotion={str(args.crowd_verify_motion).lower()}",
+                f"-Dshowcase.test.crowdPolicy={str(args.crowd_verify_policy).lower()}"]
 
     with ExitStack() as stack:
         def stop_regular_server(process):

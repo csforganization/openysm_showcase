@@ -173,6 +173,15 @@ writes a variable in a bone channel. The variant also checks that sitting and
 riding maids keep fresh whole-body offsets. Its counts are not interchangeable
 with the plain benchmark, where all six models are eligible for animation LOD.
 
+Add `--crowd-verify-policy` to `--crowd-bench both` to change the live config in
+that same world after the steady capture. It checks the two effects separately,
+individual triggers, higher thresholds, OR behavior, master disable, and the
+first restored geometry/pose. For the FPS-only phases the test slows actual
+render cadence briefly and then stops, without overriding the FPS clock or
+changing its threshold during recovery. Per-phase CSV and the policy report
+are separate from the unthrottled timing comparison. This does not exercise
+GUI saves; it changes the running config directly.
+
 ## Package-stage benchmark
 
 Compare the released JARs in isolated JDK 25 JVMs. The standalone fixture runs

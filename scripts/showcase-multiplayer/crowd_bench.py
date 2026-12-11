@@ -190,3 +190,58 @@ def run_crowd(args, work, signals, watch, marker, wait_for, subjects):
         output["motion"] = observations
     (work / "crowd-report.json").write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(output), flush=True)
+    if args.crowd_verify_policy:
+        run_live_policy(args, work, signals, watch, marker, wait_for)
+
+
+def run_live_policy(args, work, signals, watch, marker, wait_for):
+    phases = (
+        ("none", False, False), ("crowd-animation", True, False), ("crowd-high", False, False),
+        ("distance-geometry", False, True), ("distance-high", False, False),
+        ("or-distance", True, True), ("or-crowd", True, True), ("master-off", False, False),
+        ("fps-threshold-low", False, False), ("fps-ready", False, False),
+        ("fps-slow", True, True), ("fps-recover", False, False),
+    )
+    results = {}
+    for phase, animation, geometry in phases:
+        data = signals / f"crowd-policy-{phase}.csv"
+        marker(signals, "crowd-policy-next", phase)
+        wait_for(f"live crowd policy: {phase}", data.is_file, watch, args.timeout)
+        with data.open(newline="", encoding="utf-8") as handle:
+            rows = [{key: int(value) for key, value in row.items()} for row in csv.DictReader(handle)]
+        require(len(rows) >= 46, f"Short live capture: {phase}")
+        require(all(row["near_bodies"] == 1 and row["far_bodies"] == BODIES - 1 for row in rows),
+                f"Subjects changed during {phase}")
+        require(all(row["near_reduced_bodies"] == 0 and row["near_pose_samples"] == 1 for row in rows),
+                f"Near protection failed during {phase}")
+        expected_mesh = BODIES - 1 if geometry else 0
+        tail = rows[-20:]
+        require(all(row["reduced_bodies"] == expected_mesh for row in tail),
+                f"{phase} selected unexpected meshes: {sorted({row['reduced_bodies'] for row in tail})}")
+        poses = [row["pose_samples"] for row in tail]
+        require((0 < sum(poses) < BODIES * len(tail)) if animation else all(n == BODIES for n in poses),
+                f"{phase} selected unexpected pose cadence: {poses}")
+        result = {"frames": len(rows), "steady_reduced_bodies": expected_mesh,
+                  "steady_poses_per_frame": sum(poses) / len(poses)}
+        if phase in ("none", "crowd-high", "distance-geometry", "distance-high", "or-distance", "master-off"):
+            require(rows[0]["reduced_bodies"] == expected_mesh, f"{phase}: geometry did not react in the first captured frame")
+            if not animation:
+                require(rows[0]["pose_samples"] == BODIES, f"{phase}: full poses did not return in the first frame")
+        if phase in ("fps-threshold-low", "fps-slow"):
+            seconds = sum(row["interval_ns"] for row in tail) / 1e9
+            paced_fps = len(tail) / seconds
+            require(10 < paced_fps < 28, f"{phase}: pacing must be between both thresholds: {paced_fps:.1f} fps")
+            result["paced_fps"] = round(paced_fps, 2)
+        if phase in ("fps-slow", "fps-recover"):
+            first = next((i for i, row in enumerate(rows) if row["reduced_bodies"] == expected_mesh), None)
+            require(first is not None and first > 0 and all(row["reduced_bodies"] == expected_mesh for row in rows[first:]),
+                    f"{phase} had no delayed, stable transition")
+            require(all(row["pose_samples"] == BODIES for row in rows[:first] if phase == "fps-slow"),
+                    "Animation LOD entered before the FPS condition")
+            if phase == "fps-recover":
+                require(rows[first]["pose_samples"] == BODIES, "Full poses did not return with geometry on FPS recovery")
+            result["transition_ms"] = round(sum(row["interval_ns"] for row in rows[1:first + 1]) / 1e6, 3)
+            require(result["transition_ms"] >= 500, f"{phase} switched without hysteresis: {result}")
+        results[phase] = result
+    (work / "crowd-policy-report.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    print("Live crowd policy: " + json.dumps(results), flush=True)

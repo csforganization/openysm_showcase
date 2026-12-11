@@ -21,13 +21,24 @@ public final class CrowdBenchProbe {
     private static boolean warmMaidThisFrame;
     private static boolean cameraHidden;
     private static boolean finished;
+    private static final CrowdPolicyReplay POLICY = CrowdPolicyReplay.ENABLED && VIEWER ? new CrowdPolicyReplay() : null;
     private static Capture capture;
     private static Capture activeFrame;
 
     private CrowdBenchProbe() {}
 
     public static void beginFrame() {
-        if (!VIEWER || finished) return;
+        if (!VIEWER) return;
+        if (finished) {
+            if (POLICY == null) return;
+            if (capture == null && (pollFrame++ & 7) == 0) {
+                int length = POLICY.nextCapture();
+                if (length > 0) capture = new Capture(length, POLICY.filename(), false);
+            }
+            POLICY.paceFrame();
+            activeFrame = capture;
+            return;
+        }
         var client = Minecraft.getInstance();
         var player = client.player;
         if (capture != null) {
@@ -50,7 +61,7 @@ public final class CrowdBenchProbe {
         int maids = 0;
         for (var entity : client.level.entitiesForRendering()) if (entity instanceof EntityMaid) maids++;
         if (maids != TRACKED_MAIDS) return;
-        activeFrame = capture = new Capture();
+        activeFrame = capture = new Capture(FRAME_COUNT, "crowd-bench-frames", Boolean.getBoolean("showcase.test.crowdMotion"));
         Signals.write("crowd-bench-started", Integer.toString(FRAME_COUNT));
     }
 
@@ -70,10 +81,10 @@ public final class CrowdBenchProbe {
         // End-to-end render cadence, assigned to the frame just completed; first row has no preceding sample.
         current.intervals[index] = index == 0 ? 0 : now - current.previousEnd;
         current.previousEnd = now;
-        if (current.frame == FRAME_COUNT) {
+        if (current.frame == current.length) {
             finished = true;
             capture = null;
-            Signals.write("crowd-bench-frames", current.csv());
+            Signals.write(current.filename, current.csv());
         }
     }
 
@@ -147,11 +158,20 @@ public final class CrowdBenchProbe {
         final long[][] coldNanos = new long[COLD_STAGES][FRAME_COUNT];
         final int[] nativeDraws = new int[FRAME_COUNT];
         final int[] javaDraws = new int[FRAME_COUNT];
-        final CrowdBenchMotion motion = Boolean.getBoolean("showcase.test.crowdMotion") ? new CrowdBenchMotion(FRAME_COUNT) : null;
+        final CrowdBenchMotion motion;
         final Reference2LongOpenHashMap<GeoModel> meshVertexCounts = new Reference2LongOpenHashMap<>(32);
+        final int length;
+        final String filename;
         int frame;
         int revealFrame = -1;
         long previousEnd;
+
+        Capture(int length, String filename, boolean motion) {
+            if (length < 1 || length > FRAME_COUNT) throw new IllegalArgumentException("Invalid capture length " + length);
+            this.length = length;
+            this.filename = filename;
+            this.motion = motion ? new CrowdBenchMotion(length) : null;
+        }
 
         long submittedMeshVertices(GeoModel mesh) {
             long cached = meshVertexCounts.getOrDefault(mesh, -1L);
@@ -168,12 +188,12 @@ public final class CrowdBenchProbe {
         }
 
         String csv() {
-            var csv = new StringBuilder(FRAME_COUNT * 100);
+            var csv = new StringBuilder(length * 100);
             csv.append("frame,interval_ns,near_bodies,far_bodies,reduced_bodies,mesh_vertices,pose_samples,near_reduced_bodies,native_draws,java_draws,near_pose_samples")
                     .append(",revealed,texture_count,texture_ns,native_cache_count,native_cache_ns,directory_install_count,directory_install_ns");
             if (motion != null) csv.append(CrowdBenchMotion.COLUMNS);
             csv.append('\n');
-            for (int i = 0; i < FRAME_COUNT; i++) {
+            for (int i = 0; i < length; i++) {
                 csv.append(i + 1).append(',').append(intervals[i]).append(',')
                         .append(nearBodies[i]).append(',').append(farBodies[i]).append(',').append(reducedBodies[i]).append(',')
                         .append(meshVertices[i]).append(',').append(poseSamples[i]).append(',')
