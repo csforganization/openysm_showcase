@@ -15,7 +15,6 @@ import org.joml.Matrix4f;
 
 import org.openysm.showcase.client.entity.PlayerGeoEntity;
 import org.openysm.showcase.event.api.SpecialPlayerRenderEvent;
-import org.openysm.showcase.geckolib3.core.controller.IAnimationController;
 import org.openysm.showcase.geckolib3.geo.LayerTypeConstants;
 import org.openysm.showcase.geckolib3.geo.NativeModelRenderer;
 import org.openysm.showcase.geckolib3.geo.animated.AnimatedGeoModel;
@@ -36,7 +35,6 @@ public class HandItemRenderer {
     private boolean handPass;
     private boolean posePrepared;
     private PreparedPose handPose;
-    private int animatedArms;
     private HeldItems heldItems;
 
     public void beginWorldFrame() {
@@ -170,15 +168,8 @@ public class HandItemRenderer {
         if (model == null || this.geoModel.getModelAssembly() != capability.getModelAssembly()) return null;
         var event = new SpecialPlayerRenderEvent(player, capability, capability.getModelId());
         if (SpecialPlayerRenderEvent.post(event).isFalse() || this.geoModel.processAnimationImpl(partialTick, true) == null) return null;
-        var bundle = capability.getModelAssembly().getAnimationBundle();
-        animatedArms = 0;
-        if (bundle.getArmModel() != bundle.getMainModel()) {
-            for (IAnimationController<?> controller : this.geoModel.getAnimationData().getAnimationControllers()) {
-                controller.forEachTransform(transform -> animatedArms |= bundle.getDedicatedArmParts(transform.getBoneTarget().bone.getBoneId()));
-            }
-        }
         Identifier texture = event.getTextureLocation() == null ? capability.getTextureLocation() : event.getTextureLocation();
-        return new PreparedPose(model, texture, CustomEntityTranslucentRenderType.get(texture), animatedArms);
+        return new PreparedPose(model, texture, CustomEntityTranslucentRenderType.get(texture));
     }
 
     public boolean renderHandItem(LocalPlayer player, PlayerCapability capability, HumanoidArm arm, PoseStack poses,
@@ -200,11 +191,7 @@ public class HandItemRenderer {
         return arm == HumanoidArm.LEFT ? LayerTypeConstants.TYPE_LEFT : LayerTypeConstants.TYPE_RIGHT;
     }
 
-    public record PreparedPose(AnimatedGeoModel model, Identifier texture, RenderType material, int animatedArms) {
-        public boolean animates(HumanoidArm arm) {
-            return (animatedArms & part(arm)) != 0;
-        }
-
+    public record PreparedPose(AnimatedGeoModel model, Identifier texture, RenderType material) {
         public void submit(PoseStack poses, SubmitNodeCollector collector, int light, int part) {
             NativeModelRenderer.submitMesh(collector, poses, material, texture, model.getGeoModel(), model.getMatrixData(),
                     model.getAbsPivotData(), part, light, OverlayTexture.NO_OVERLAY, 1, 1, 1, 1);

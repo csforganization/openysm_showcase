@@ -11,14 +11,9 @@ import org.openysm.showcase.client.entity.CustomPlayerEntity;
 import org.openysm.showcase.client.entity.PlayerGeoEntity;
 import org.openysm.showcase.geckolib3.core.builder.Animation;
 import org.openysm.showcase.util.data.OrderedStringMap;
-import org.openysm.showcase.geckolib3.geo.LayerTypeConstants;
-import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
-import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
-import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.objects.Object2ReferenceMap;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 
-import java.util.List;
 import java.util.function.Consumer;
 
 public class PlayerModelBundle {
@@ -29,8 +24,6 @@ public class PlayerModelBundle {
 
     private final CrowdGeometry crowdGeometry;
 
-    private final Int2IntOpenHashMap dedicatedArmParts = new Int2IntOpenHashMap();
-    private int animatedArmParts;
     private FirstPersonParts firstPersonParts;
 
     private final Object2ReferenceMap<String, Animation> mainAnimations;
@@ -59,7 +52,6 @@ public class PlayerModelBundle {
                              GeoModel armModel,
                              Object2ReferenceMap<String, Animation> mainAnimations,
                              Object2ReferenceMap<String, Animation> armAnimations,
-                             List<Animation> authoredArmAnimations,
                              ConditionManager conditionManager,
                              ArmorConditions modelProcessor,
                              Object2ReferenceMap<String, AnimationController> animationEntries,
@@ -68,7 +60,6 @@ public class PlayerModelBundle {
         this.mainModel = mainModel;
         this.armModel = armModel;
         this.crowdGeometry = new CrowdGeometry(mainModel);
-        if (armModel != mainModel) indexDedicatedArmParts(authoredArmAnimations);
         this.mainAnimations = mainAnimations;
         this.armAnimations = armAnimations;
         this.conditionManager = conditionManager;
@@ -105,42 +96,6 @@ public class PlayerModelBundle {
 
     public GeoModel getArmModel() {
         return this.armModel;
-    }
-
-    public int getAnimatedArmParts() {
-        return animatedArmParts;
-    }
-
-    public int getDedicatedArmParts(int boneId) {
-        return dedicatedArmParts.get(boneId);
-    }
-
-    private void indexDedicatedArmParts(List<Animation> authoredArmAnimations) {
-        var targets = new IntOpenHashSet();
-        for (var animation : authoredArmAnimations) {
-            for (var track : animation.boneAnimations) {
-                if (!track.scaleKeyFrames.isEmpty() || !track.rotationKeyFrames.isEmpty() || !track.positionKeyFrames.isEmpty()) {
-                    targets.add(StringPool.computeIfAbsent(track.boneName));
-                }
-            }
-        }
-        if (targets.isEmpty()) return;
-        var baked = armModel.bakedBones();
-        var bones = armModel.topLevelBones();
-        int[] parts = new int[baked.size()];
-        for (int step = baked.size() - 1; step >= 0; step--) {
-            int index = armModel.boneAtEvaluationStep(step);
-            var bone = baked.get(index);
-            if ((bone.partMask == LayerTypeConstants.TYPE_LEFT || bone.partMask == LayerTypeConstants.TYPE_RIGHT)
-                    && !bone.cubes.isEmpty()) parts[index] |= bone.partMask;
-            if (parts[index] == 0) continue;
-            int boneId = bones.get(index).getBoneId();
-            if (targets.contains(boneId)) {
-                dedicatedArmParts.put(boneId, parts[index]);
-                animatedArmParts |= parts[index];
-            }
-            if (bone.parentIdx >= 0) parts[bone.parentIdx] |= parts[index];
-        }
     }
 
     public Object2ReferenceMap<String, Animation> getMainAnimations() {

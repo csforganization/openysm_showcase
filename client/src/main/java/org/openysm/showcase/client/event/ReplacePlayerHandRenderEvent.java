@@ -28,16 +28,6 @@ public class ReplacePlayerHandRenderEvent {
         return PlayerCapability.get(localPlayer).filter(cap -> cap.isModelActive() && cap.getModelAssembly() != null).orElse(null);
     }
 
-    public static boolean hasAnimatedHeldArm(LocalPlayer player, HumanoidArm arm, float partialTick) {
-        var cap = activeCapability(player);
-        if (cap == null) return false;
-        var bundle = cap.getModelAssembly().getAnimationBundle();
-        int part = arm == HumanoidArm.LEFT ? 1 : 2;
-        if ((bundle.getAnimatedArmParts() & part) == 0) return false;
-        var pose = RendererManager.getHandRenderer().prepareHandPose(player, cap, partialTick);
-        return pose != null && pose.animates(arm);
-    }
-
     public static boolean onRenderArm(Player player, HumanoidArm arm, PoseStack poses, SubmitNodeCollector collector, int light) {
         var cap = activeCapability(player);
         if (cap == null) return false;
