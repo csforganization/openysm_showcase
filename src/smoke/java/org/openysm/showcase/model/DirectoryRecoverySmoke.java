@@ -1,5 +1,7 @@
 package org.openysm.showcase.model;
 
+import io.netty.channel.embedded.EmbeddedChannel;
+
 import org.openysm.showcase.network.message.C2SCatalogRequest;
 import org.openysm.showcase.network.message.S2CCatalogPart;
 
@@ -79,10 +81,40 @@ public final class DirectoryRecoverySmoke {
             clock.addAndGet(19 * second);
             jobs.removeFirst().run();
             require(replies.size() == 1 && replies.getFirst().total() == 0, "A timed-out write terminates the window");
-            System.out.println("Directory recovery passed: rejection, last-part failure, continuations and shared window deadline");
+            checkTransportBackpressure();
+            System.out.println("Directory recovery passed: rejection, continuation, window deadline and transport backpressure");
         } finally {
             Files.deleteIfExists(body);
             Files.delete(root);
+        }
+    }
+
+    private static void checkTransportBackpressure() {
+        var channel = new EmbeddedChannel();
+        try {
+            var promise = channel.newPromise();
+            var waiting = new java.util.concurrent.atomic.AtomicBoolean(true);
+            var first = DirectoryOutbound.submit(channel, waiting::get, promise::addListener);
+            require(first != null && !first.done, "An accepted transport write has not completed");
+            waiting.set(false);
+            require(DirectoryOutbound.submit(channel, () -> true, ignored -> {
+                throw new AssertionError("A retry or status packet was queued behind a stalled write");
+            }) == null, "A timed-out worker cannot release the transport slot");
+            promise.setFailure(new java.io.IOException("Simulated network failure"));
+            require(first.done && !first.successful, "Failure completion releases the slot and reports failure");
+
+            var outbound = channel.unsafe().outboundBuffer();
+            outbound.setUserDefinedWritability(1, false);
+            require(DirectoryOutbound.submit(channel, () -> true, ignored -> {
+                throw new AssertionError("A non-writable channel accepted a directory packet");
+            }) == null, "An idle slot cannot bypass outbound backpressure");
+            outbound.setUserDefinedWritability(1, true);
+            var recovered = DirectoryOutbound.submit(channel, () -> true,
+                    listener -> channel.writeAndFlush("recovered").addListener(listener));
+            require(recovered != null && recovered.done && recovered.successful
+                    && "recovered".equals(channel.readOutbound()), "Writable transport resumes normal delivery");
+        } finally {
+            channel.finishAndReleaseAll();
         }
     }
 

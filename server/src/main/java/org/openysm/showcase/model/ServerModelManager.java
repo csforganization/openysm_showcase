@@ -606,17 +606,23 @@ public final class ServerModelManager {
                 || NetworkHandler.getPlayerConnection(sender) != connection) return;
         ServerDirectoryCatalog directory = state.directory;
         if (directory == null) return;
-        var transfer = new PendingTransfer();
+        var channel = ((ConnectionAccessor) connection).openysm_showcase$getChannel();
         java.util.function.BooleanSupplier live = () -> syncStates.get(uuid) == state && state.directorySnapshot == CACHE_NAME_INFO
                 && NetworkHandler.isConnectionValid(connection) && !shouldHideModelsFrom(uuid);
         var levelServer = sender.level().getServer();
-        directory.request(message, live, (part, canContinue) ->
-                        sendPacketReliably(connection, NetworkHandler.toClientboundPacket(part), transfer, canContinue),
-                status -> levelServer.execute(() -> {
-                    if (live.getAsBoolean() && NetworkHandler.getPlayerConnection(sender) == connection) {
-                        NetworkHandler.sendToClientPlayer(status, sender);
-                    }
-                }));
+        directory.request(message, live, (part, canContinue) -> {
+            var packet = NetworkHandler.toClientboundPacket(part);
+            var write = DirectoryOutbound.submit(channel, canContinue, listener -> connection.send(packet, listener));
+            if (write == null) return false;
+            while (!write.done && canContinue.getAsBoolean()) {
+                if (!YSMThreadPool.awaitTermination(5)) return false;
+            }
+            return write.done && write.successful;
+        }, status -> levelServer.execute(() -> {
+            var packet = NetworkHandler.toClientboundPacket(status);
+            DirectoryOutbound.submit(channel, () -> live.getAsBoolean() && NetworkHandler.getPlayerConnection(sender) == connection,
+                    listener -> connection.send(packet, listener));
+        }));
     }
 
     private static void sendPacket05(UUID uuid, PlayerSyncState state, List<long[]> requestedHashes) {
@@ -939,12 +945,6 @@ public final class ServerModelManager {
     }
 
     private static boolean sendPacketReliably(Connection connection, Packet<?> packet, PendingTransfer pendingTransfer) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        return sendPacketReliably(connection, packet, pendingTransfer, () -> System.nanoTime() - deadline < 0);
-    }
-
-    private static boolean sendPacketReliably(Connection connection, Packet<?> packet, PendingTransfer pendingTransfer,
-                                              java.util.function.BooleanSupplier canContinue) {
         Channel channel = ((ConnectionAccessor) connection).openysm_showcase$getChannel();
         if (channel == null || !channel.isActive()) {
             return false;
@@ -964,7 +964,8 @@ public final class ServerModelManager {
         }
 
         final AtomicInteger atomicInteger = new AtomicInteger(0);
-        while (connection.isConnected() && channel.isActive() && canContinue.getAsBoolean()) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (connection.isConnected() && channel.isActive() && System.nanoTime() - deadline < 0) {
             ChannelOutboundBuffer outbound = channel.unsafe().outboundBuffer();
             if (outbound == null) {
                 return false;
@@ -979,7 +980,7 @@ public final class ServerModelManager {
                     while (atomicInteger.get() == 0
                             && connection.isConnected()
                             && channel.isActive()
-                            && canContinue.getAsBoolean()) {
+                            && System.nanoTime() - deadline < 0) {
                         if (!YSMThreadPool.awaitTermination(5)) {
                             return false;
                         }
