@@ -30,6 +30,8 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.CraftingInput;
 import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.portal.TeleportTransition;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -50,10 +52,10 @@ final class CfsResurrectionFixture {
 
     private CfsResurrectionFixture() {}
 
-    private enum Outcome { PENDING, EXPIRED, IMMEDIATE }
+    private enum Outcome { PENDING, EXPIRED, IMMEDIATE, DIMENSION }
     private record Revival(UUID target, String report) {}
 
-    static void run(MinecraftServer server, UUID first, UUID second, boolean crash) {
+    static void run(MinecraftServer server, UUID first, UUID second, boolean crash, UUID acrossDimension) {
         try {
             var mod = FabricLoader.getInstance().getModContainer("touhou_little_maid").orElseThrow();
             require(mod.getMetadata().getVersion().getFriendlyString().equals("1.0.24+mc26.2"),
@@ -87,6 +89,11 @@ final class CfsResurrectionFixture {
             }
             Revival aged = revive(level, owner, new BlockPos(13, 81, 10), second, Outcome.EXPIRED, days,
                     recipe, maids, saved, snapshot, records);
+            if (acrossDimension != null) {
+                var transferred = revive(level, owner, new BlockPos(17, 81, 10), acrossDimension, Outcome.DIMENSION, days,
+                        recipe, maids, saved, snapshot, records);
+                Signals.write("maid-dimension-pending", acrossDimension + " " + transferred.target());
+            }
             Signals.write("maid-resurrection", "Tsumugi 1.0.24+mc26.2: native death -> looted tombstone film -> "
                     + "registered AltarRecipe.spawnOutputEntity (expiry " + days + " real-world day(s)).\n"
                     + fresh.report() + aged.report());
@@ -161,12 +168,12 @@ final class CfsResurrectionFixture {
         require(matches(recipe, CraftingInput.of(3, 2, inputs), level), "Real ingredients did not match reborn_maid");
         BlockPos output = pos.offset(0, 0, 2);
         Path held = oldPath.resolveSibling(oldPath.getFileName() + ".held");
-        if (outcome == Outcome.PENDING) Files.move(oldPath, held);
+        if (outcome == Outcome.PENDING || outcome == Outcome.DIMENSION) Files.move(oldPath, held);
         try {
             recipe.getClass().getMethod("spawnOutputEntity", ServerLevel.class, BlockPos.class, List.class)
                     .invoke(recipe, level, output, inputs);
         } finally {
-            if (outcome == Outcome.PENDING) Files.move(held, oldPath);
+            if (outcome == Outcome.PENDING || outcome == Outcome.DIMENSION) Files.move(held, oldPath);
         }
         var spawned = level.getEntitiesOfClass(TamableAnimal.class, new AABB(output).inflate(0.5),
                 animal -> animal.getType() == type && animal.isAlive());
@@ -175,9 +182,21 @@ final class CfsResurrectionFixture {
         UUID target = revived.getUUID();
         require(!target.equals(old) && revived.isOwnedBy(owner) && level.getEntity(target) == revived,
                 "Altar did not add a new same-owner maid UUID");
-        if (outcome == Outcome.PENDING) {
+        if (outcome == Outcome.PENDING || outcome == Outcome.DIMENSION) {
             require(snapshot.invoke(saved, old) != null && snapshot.invoke(saved, target) == null,
                     "Failed rebind must leave the old record pending and the native entity alive");
+            if (outcome == Outcome.DIMENSION) {
+                var nether = level.getServer().getLevel(Level.NETHER);
+                require(nether != null, "Missing Nether for dimension retry");
+                revived.setNoAi(true);
+                revived.setNoGravity(true);
+                Entity moved = revived.teleport(new TeleportTransition(nether, new Vec3(8.5, 140, 8.5), Vec3.ZERO,
+                        0, 0, TeleportTransition.DO_NOTHING));
+                require(moved instanceof TamableAnimal && moved != revived && revived.isRemoved()
+                                && target.equals(moved.getUUID()) && nether.getEntity(target) == moved,
+                        "The real dimension transfer must replace the pending entity instance");
+                return new Revival(target, "");
+            }
             holdRetryUntilAfterShutdown(maids, old, revived, deathField.get(pending));
             Signals.write("maid-stop-pending", old + "\n" + target + "\n" + MODEL + "\n" + TEXTURE + "\n");
             return new Revival(target, "PENDING UNTIL STOP: " + old + " -> " + target + "; native maid alive.\n");
@@ -234,11 +253,11 @@ final class CfsResurrectionFixture {
         var retries = (Map<UUID, Object>) field(maids.getClass(), "pendingRevivals").get(maids);
         Object retry = retries.get(subject);
         require(retry != null, "Initial failure must have enqueued a real retry");
-        var constructor = retry.getClass().getDeclaredConstructor(TamableAnimal.class, death.getClass(), long.class, int.class);
+        var constructor = retry.getClass().getDeclaredConstructor(UUID.class, death.getClass(), long.class, int.class);
         constructor.setAccessible(true);
         int attempts = field(retry.getClass(), "attemptsLeft").getInt(retry);
         // Move only the regular tick deadline; the production shutdown callback must perform the rebind.
-        retries.put(subject, constructor.newInstance(maid, death, System.nanoTime() + TimeUnit.HOURS.toNanos(1), attempts));
+        retries.put(subject, constructor.newInstance(maid.getUUID(), death, System.nanoTime() + TimeUnit.HOURS.toNanos(1), attempts));
     }
 
     @SuppressWarnings("unchecked") // The registered recipe was confirmed to be Tsumugi's CraftingInput altar recipe.

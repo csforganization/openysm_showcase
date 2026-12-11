@@ -107,7 +107,7 @@ public final class ShowcaseServer {
             ShowcaseServer state = SERVERS.remove(server);
             if (state != null) {
                 state.refreshSettings();
-                state.maids.flushRevivalRetriesOnStop(state.maidDeathLookExpiryDays);
+                state.maids.flushRevivalRetriesOnStop(server, state.maidDeathLookExpiryDays);
                 state.checkpointMotion();
                 state.checkpointOnlineLooks();
                 state.transfers.close();
@@ -764,7 +764,7 @@ public final class ShowcaseServer {
         long now = System.nanoTime();
         // Destructive expiry uses the live setting, not the last management-page snapshot.
         int currentMaidExpiryDays = ServerConfig.getMaidDeathLookExpiryDays();
-        maids.tick(now, currentMaidExpiryDays);
+        maids.tick(server, now, currentMaidExpiryDays);
         maids.sweepDeaths(server, now, currentMaidExpiryDays);
         if (--untilMotionCheckpoint == 0) {
             untilMotionCheckpoint = MOTION_CHECKPOINT_TICKS;

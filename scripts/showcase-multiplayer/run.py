@@ -837,7 +837,7 @@ def run(args, work):
         if args.maid_resurrection:
             make_model(serv_dir, name="cfs-resurrection", size=32,
                        storage="openysm_showcase_server", source_dir="public-models")
-            maid_subjects = [uuid.uuid4(), uuid.uuid4()]
+            maid_subjects = [uuid.uuid4() for _ in range(2 if args.maid_crash_recovery else 3)]
             records = serv_dir / "world/openysm_showcase_server/saved-looks"
             records.mkdir(parents=True)
             for subject in maid_subjects:
@@ -1156,6 +1156,17 @@ def run(args, work):
                     report = signals / "maid-resurrection"
                 wait_for("native death-film altar resurrection assertions", report.is_file, watch, args.timeout)
                 proof = report.read_text(encoding="utf-8")
+                if not args.maid_crash_recovery:
+                    source, target = map(uuid.UUID, (signals / "maid-dimension-pending").read_text().split())
+                    old_record = records / f"maid-{source}.json"
+                    new_record = records / f"maid-{target}.json"
+                    wait_for("regular tick rebind after dimension transfer",
+                             lambda: new_record.is_file() and not old_record.exists(), watch, args.timeout)
+                    rebound = json.loads(new_record.read_text(encoding="utf-8"))
+                    if (rebound.get("model") != "cfs-resurrection" or rebound.get("texture") != "surface"
+                            or rebound.get("maidDeath", {}).get("subject") != str(source)):
+                        raise RuntimeError("The dimension retry did not preserve the original saved appearance")
+                    proof += f"DIMENSION REBIND: {source} -> {target}; regular tick restored the look before stop.\n"
                 with (work / "scenario.txt").open("a", encoding="utf-8") as scenario_report:
                     scenario_report.write(proof)
                 print(proof, end="", flush=True)

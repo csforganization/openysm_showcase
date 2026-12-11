@@ -125,6 +125,13 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
                 if (!CfsResurrectionFixture.checkCrash(server, java.util.UUID.fromString(ids[1]),
                         java.util.UUID.fromString(ids[2]), java.util.UUID.fromString(ids[3]),
                         java.util.UUID.fromString(ids[4]))) return false;
+            } else if (action.startsWith("maid-resurrection ") && action.split(" ").length == 4) {
+                if (helper != null) throw new IllegalStateException("Maid retry requires the isolated dedicated fixture");
+                var nether = server.getLevel(net.minecraft.world.level.Level.NETHER);
+                if (nether == null) throw new IllegalStateException("Missing Nether for maid retry");
+                nether.setChunkForced(0, 0, true);
+                if (!nether.areEntitiesLoaded(net.minecraft.world.level.ChunkPos.ZERO.pack())) return false;
+                apply(server, action.split(" "));
             } else if (action.startsWith("maid-storage-")) {
                 if (helper != null || !Boolean.getBoolean("showcase.test.maidStorage")) {
                     throw new IllegalStateException("Storage probe requires its isolated dedicated fixture");
@@ -225,7 +232,7 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
                     throw new IllegalStateException("CFS resurrection requires the isolated dedicated fixture");
                 }
                 CfsResurrectionFixture.run(server, java.util.UUID.fromString(input[1]), java.util.UUID.fromString(input[2]),
-                        input[0].equals("maid-crash"));
+                        input[0].equals("maid-crash"), input.length == 4 ? java.util.UUID.fromString(input[3]) : null);
             }
             case "maid-spawn" -> {
                 var level = server.overworld();

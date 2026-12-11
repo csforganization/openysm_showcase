@@ -1,6 +1,10 @@
 package org.openysm.showcase.publication.server;
 
+import net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry;
+import net.fabricmc.fabric.api.attachment.v1.AttachmentTarget;
+import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
 import net.fabricmc.fabric.api.networking.v1.PlayerLookup;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
@@ -55,6 +59,9 @@ final class ShowcaseMaidServer {
     private static final int MAX_PENDING_REVIVALS = 32;
     private static final int MAX_REVIVAL_RETRIES_PER_TICK = 4;
     private static final int REVIVAL_RETRIES = 3;
+    // Runtime-only: Fabric carries this across dimensions, but Tsumugi item storage does not serialize it.
+    private static final AttachmentType<MaidDeath> REVIVAL_RETRY = AttachmentRegistry.create(
+            Identifier.fromNamespaceAndPath("openysm_showcase_server", "maid_revival_retry"));
 
     private final ShowcaseFiles files;
     private final ShowcaseTransfers transfers;
@@ -66,7 +73,7 @@ final class ShowcaseMaidServer {
     private final Map<UUID, PendingRevival> pendingRevivals = new java.util.LinkedHashMap<>();
     private final MaidDeathSweep deathSweep = new MaidDeathSweep();
 
-    private record PendingRevival(TamableAnimal maid, MaidDeath death, long retryAt, int attemptsLeft) {}
+    private record PendingRevival(UUID target, MaidDeath death, long retryAt, int attemptsLeft) {}
 
     ShowcaseMaidServer(ShowcaseFiles files, ShowcaseTransfers transfers, ShowcaseMotionStore motion, Function<UUID, Peer> peers) {
         this.files = files;
@@ -531,8 +538,8 @@ final class ShowcaseMaidServer {
         return state.revision == revision ? state : null;
     }
 
-    void tick(long now, int expiryDays) {
-        retryRevivals(now, expiryDays, false);
+    void tick(MinecraftServer server, long now, int expiryDays) {
+        retryRevivals(server, now, expiryDays, false);
         for (var editor : editors.entrySet()) {
             Peer peer = editor.getKey();
             PendingUpload pending = editor.getValue().pending;
@@ -580,8 +587,18 @@ final class ShowcaseMaidServer {
         }
         if (pendingRevivals.containsKey(subject) || conflictingRevivalTarget(maid, death)) return;
         if (!commitRevival(maid, death, true) && pendingRevivals.size() < MAX_PENDING_REVIVALS) {
-            pendingRevivals.put(subject, new PendingRevival(maid, death, System.nanoTime() + REVIVAL_RETRY_DELAY, REVIVAL_RETRIES));
+            ((AttachmentTarget) maid).setAttached(REVIVAL_RETRY, death);
+            pendingRevivals.put(subject, new PendingRevival(maid.getUUID(), death,
+                    System.nanoTime() + REVIVAL_RETRY_DELAY, REVIVAL_RETRIES));
         }
+    }
+
+    private static @Nullable TamableAnimal loadedRetryTarget(MinecraftServer server, PendingRevival pending) {
+        for (var level : server.getAllLevels()) {
+            if (level.getEntity(pending.target()) instanceof TamableAnimal maid
+                    && ((AttachmentTarget) maid).getAttached(REVIVAL_RETRY) == pending.death()) return maid;
+        }
+        return null;
     }
 
     private boolean conflictingRevivalTarget(TamableAnimal maid, MaidDeath death) {
@@ -599,12 +616,12 @@ final class ShowcaseMaidServer {
         return true;
     }
 
-    void flushRevivalRetriesOnStop(int days) {
-        retryRevivals(System.nanoTime(), days, true);
+    void flushRevivalRetriesOnStop(MinecraftServer server, int days) {
+        retryRevivals(server, System.nanoTime(), days, true);
         pendingRevivals.clear();
     }
 
-    private void retryRevivals(long now, int days, boolean stopping) {
+    private void retryRevivals(MinecraftServer server, long now, int days, boolean stopping) {
         if (pendingRevivals.isEmpty()) return;
         long wallTime = System.currentTimeMillis();
         int attempted = 0;
@@ -612,20 +629,19 @@ final class ShowcaseMaidServer {
         while (iterator.hasNext() && attempted < MAX_REVIVAL_RETRIES_PER_TICK) {
             var entry = iterator.next();
             var pending = entry.getValue();
-            var maid = pending.maid();
             var death = pending.death();
-            if (files.saved.maidDeath(death.subject()) != death || death.expired(wallTime, days)
-                    || !liveMaid(maid) || !(maid.level() instanceof net.minecraft.server.level.ServerLevel level)
-                    || level.getEntity(maid.getUUID()) != maid
-                    || maid.getOwnerReference() == null || !maid.getOwnerReference().getUUID().equals(death.owner())
-                    || conflictingRevivalTarget(maid, death)) {
-                iterator.remove();
-                continue;
-            }
             if (!stopping && now - pending.retryAt() < 0) continue;
-            attempted++;
-            if (commitRevival(maid, death, !stopping) || stopping || pending.attemptsLeft() == 1) iterator.remove();
-            else entry.setValue(new PendingRevival(maid, death, now + REVIVAL_RETRY_DELAY, pending.attemptsLeft() - 1));
+            var maid = loadedRetryTarget(server, pending);
+            boolean invalid = maid == null || files.saved.maidDeath(death.subject()) != death || death.expired(wallTime, days)
+                    || !liveMaid(maid) || maid.getOwnerReference() == null || !maid.getOwnerReference().getUUID().equals(death.owner())
+                    || conflictingRevivalTarget(maid, death);
+            if (!invalid) attempted++;
+            if (invalid || commitRevival(maid, death, !stopping) || stopping || pending.attemptsLeft() == 1) {
+                if (maid != null) ((AttachmentTarget) maid).removeAttached(REVIVAL_RETRY);
+                iterator.remove();
+            } else {
+                entry.setValue(new PendingRevival(pending.target(), death, now + REVIVAL_RETRY_DELAY, pending.attemptsLeft() - 1));
+            }
         }
     }
 
