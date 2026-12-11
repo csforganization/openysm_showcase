@@ -1,14 +1,18 @@
 package org.openysm.showcase.client;
 
+import org.openysm.showcase.OpenYsmShowcase;
+
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InterruptedIOException;
-import java.util.function.BooleanSupplier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.function.BooleanSupplier;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardOpenOption.TRUNCATE_EXISTING;
+import static java.nio.file.StandardOpenOption.WRITE;
 import static org.openysm.showcase.network.message.S2CCatalogPart.MAX_BODY_BYTES;
 
 final class DirectoryCacheBody {
@@ -37,6 +41,17 @@ final class DirectoryCacheBody {
             }
             if (input.read() != -1) throw new IOException("Directory cache grew during read");
             return body;
+        }
+    }
+
+    /** A failed rewrite makes the staged file ineligible for promotion, not the downloaded bytes. */
+    static boolean stageConverted(Path temporary, byte[] encrypted) {
+        try {
+            Files.write(temporary, encrypted, WRITE, TRUNCATE_EXISTING, NOFOLLOW_LINKS);
+            return true;
+        } catch (IOException failure) {
+            OpenYsmShowcase.LOGGER.debug("Could not stage encrypted directory cache", failure);
+            return false;
         }
     }
 

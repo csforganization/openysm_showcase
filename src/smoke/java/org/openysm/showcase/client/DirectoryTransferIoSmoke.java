@@ -76,11 +76,30 @@ public final class DirectoryTransferIoSmoke {
             requireRejected(partial, 0);
             Files.write(partial, new byte[0]);
             requireRejected(partial, 0);
-            System.out.println("Directory transfer IO passed: bounded admission, ordered cleanup, exact cache reads and size checks");
+            checkOptionalCacheRewrite(partial, root);
+            System.out.println("Directory transfer IO passed: bounded admission, ordered cleanup, exact cache reads, size checks and optional cache rewrite");
         } finally {
             unblock.countDown();
             Files.deleteIfExists(partial);
             Files.delete(root);
+        }
+    }
+
+    private static void checkOptionalCacheRewrite(java.nio.file.Path partial, java.nio.file.Path unwritable)
+            throws Exception {
+        var clientKey = new byte[56];
+        new java.util.Random(31).nextBytes(clientKey);
+        var clear = new byte[] {4, 8, 15, 16, 23, 42};
+        var crypt = org.openysm.showcase.internal.security.YsmCrypt.encryptServerCache(clear, clientKey, 1, 2);
+        if (DirectoryCacheBody.stageConverted(unwritable, crypt)) {
+            throw new AssertionError("A refused cache rewrite must not be eligible for promotion");
+        }
+        if (!DirectoryCacheBody.stageConverted(partial, crypt) || !java.util.Arrays.equals(Files.readAllBytes(partial), crypt)) {
+            throw new AssertionError("A successful rewrite must stage the encrypted bytes exactly");
+        }
+        var payload = org.openysm.showcase.internal.security.YsmCrypt.readInPlace(crypt, clientKey, clear.length);
+        if (!java.util.Arrays.equals(payload.data(), clear)) {
+            throw new AssertionError("An optional cache write must not disturb the in-memory decode");
         }
     }
 

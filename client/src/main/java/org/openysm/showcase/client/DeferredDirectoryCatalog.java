@@ -192,10 +192,10 @@ final class DeferredDirectoryCatalog {
             if (t.cancelled) return;
             byte[] clientBytes = YsmCrypt.transcodeServerDataToClientCache(serverBytes, serverKey, clientKey, t.entry.hash1, t.entry.hash2);
             if (t.cancelled) return;
-            // Only encrypted copies are ever written to disk.
-            Files.write(t.temporary, clientBytes, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS);
+            // Stage only encrypted bytes: build decodes the buffer in place. Persistence is optional.
+            boolean staged = DirectoryCacheBody.stageConverted(t.temporary, clientBytes);
             loaded = build(t, clientBytes);
-            if (loaded != null && !t.cancelled) {
+            if (staged && loaded != null && !t.cancelled) {
                 try {
                     Files.move(t.temporary, t.cachedFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
                     t.ownsTemporary = false;
