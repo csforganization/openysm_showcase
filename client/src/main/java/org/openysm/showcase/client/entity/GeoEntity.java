@@ -51,6 +51,7 @@ public abstract class GeoEntity<T extends Entity> extends AnimatableEntity<T> {
 
     @Nullable
     private Future<AnimationEvent<?>> modelFuture;
+    private boolean reducedModelFuture;
 
     @Nullable
     public abstract GeoEntity.ModelWrapper buildRenderShape(ModelAssembly modelAssembly, boolean isDefault);
@@ -232,10 +233,15 @@ public abstract class GeoEntity<T extends Entity> extends AnimatableEntity<T> {
     }
 
     public void submitAsyncUpdate(float partialTick) {
+        submitAsyncUpdate(partialTick, false);
+    }
+
+    public void submitAsyncUpdate(float partialTick, boolean reducedPose) {
+        this.reducedModelFuture = reducedPose;
         UnsafeUtil.getUnsafe().storeFence();
         this.modelFuture = YSMThreadPool.submitCallable(() -> {
             try {
-                AnimationEvent<?> event = super.processAnimationImpl(partialTick, true);
+                AnimationEvent<?> event = super.processAnimationImpl(partialTick, true, reducedPose);
                 UnsafeUtil.getUnsafe().storeFence();
                 return event;
             } catch (Throwable th) {
@@ -249,11 +255,21 @@ public abstract class GeoEntity<T extends Entity> extends AnimatableEntity<T> {
     @Nullable
     public AnimationEvent<?> processAnimationImpl(float partialTick, boolean isFirstPerson) {
         RenderSystem.assertOnRenderThread();
-        if (isFirstPerson && this.modelFuture != null) {
+        if (isFirstPerson && this.modelFuture != null && !this.reducedModelFuture) {
             return awaitAsyncResult();
         }
         awaitAsyncResult();
         return super.processAnimationImpl(partialTick, isFirstPerson);
+    }
+
+    /** World body only. Preview and first-person renderers retain their virtual animation path. */
+    @Nullable
+    public final AnimationEvent<?> processReducedWorldPose(float partialTick) {
+        RenderSystem.assertOnRenderThread();
+        boolean usePreparedPose = this.modelFuture != null && this.reducedModelFuture;
+        var prepared = awaitAsyncResult();
+        return usePreparedPose && prepared != null ? prepared
+                : super.processAnimationImpl(partialTick, ModelPreviewRenderer.isFirstPersonOnRenderThread(), true);
     }
 
     public AnimationEvent<?> awaitAsyncResult() {

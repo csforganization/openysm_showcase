@@ -27,8 +27,8 @@ public final class CrowdRenderDetail {
             refreshKnown = false;
             return;
         }
-        // Geometry is connected now; the animation bit will be enabled when the pose path consumes it.
-        int effects = GeneralConfig.LOD_GEOMETRY.get() ? GEOMETRY : 0;
+        int effects = (GeneralConfig.LOD_GEOMETRY.get() ? GEOMETRY : 0)
+                | (GeneralConfig.LOD_ANIMATION.get() ? ANIMATION : 0);
         int crowd = GeneralConfig.LOD_CROWD_TRIGGER.get() ? GeneralConfig.LOD_CROWD_COUNT.get() : 0;
         int distance = GeneralConfig.LOD_DISTANCE_TRIGGER.get() ? GeneralConfig.LOD_DISTANCE_BLOCKS.get() : 0;
         boolean sampleFps = effects != 0 && GeneralConfig.LOD_FPS_TRIGGER.get()
@@ -56,11 +56,24 @@ public final class CrowdRenderDetail {
         FRAMES.end();
     }
 
-    /** Only call for a custom body about to be submitted, not for its layers or outline. */
-    public static boolean useReducedBody(Entity entity, EntityRenderState state) {
-        if (!FRAMES.active || ModelPreviewRenderer.isPreview()) return false;
+    public static int effects(Entity entity, EntityRenderState state) {
+        return !FRAMES.active || ModelPreviewRenderer.isPreview() ? 0 : effects(entity, state.distanceToCameraSq);
+    }
+
+    /** Animation workers use the same vanilla camera distance as entity-state extraction. */
+    public static boolean useReducedPlayerPose(Minecraft client, Entity entity) {
+        return FRAMES.active && (FRAMES.effects & ANIMATION) != 0 && entity != client.player && entity != client.getCameraEntity()
+                && (FRAMES.detail(false, client.getEntityRenderDispatcher().distanceToSqr(entity)) & ANIMATION) != 0;
+    }
+
+    private static int effects(Entity entity, double distanceSquared) {
         var client = Minecraft.getInstance();
-        return (FRAMES.body(entity == client.player || entity == client.getCameraEntity(), state.distanceToCameraSq) & GEOMETRY) != 0;
+        return FRAMES.detail(entity == client.player || entity == client.getCameraEntity(), distanceSquared);
+    }
+
+    /** Count the actual world body once, never the preview, outline or an animation prepass. */
+    public static void submittedBody() {
+        if (FRAMES.active && !ModelPreviewRenderer.isPreview()) FRAMES.countBody();
     }
 
     static final class Frame {
@@ -95,10 +108,12 @@ public final class CrowdRenderDetail {
             bodies = 0;
         }
 
-        int body(boolean protectedBody, double distanceSquared) {
-            if (!active) return 0;
-            if (bodies < crowdThreshold) bodies++;
-            if (protectedBody || distanceSquared < NEAR_PROTECTION_BLOCKS * NEAR_PROTECTION_BLOCKS
+        void countBody() {
+            if (active && bodies < crowdThreshold) bodies++;
+        }
+
+        int detail(boolean protectedBody, double distanceSquared) {
+            if (!active || protectedBody || distanceSquared < NEAR_PROTECTION_BLOCKS * NEAR_PROTECTION_BLOCKS
                     || !Double.isFinite(distanceSquared)) return 0;
             return crowded || slow || distanceSquared >= farSquared ? effects : 0;
         }

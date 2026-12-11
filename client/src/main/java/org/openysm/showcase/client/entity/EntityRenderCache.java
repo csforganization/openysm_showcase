@@ -1,5 +1,6 @@
 package org.openysm.showcase.client.entity;
 
+import org.openysm.showcase.client.renderer.CrowdRenderDetail;
 import org.openysm.showcase.config.GeneralConfig;
 import it.unimi.dsi.fastutil.objects.ObjectListIterator;
 import it.unimi.dsi.fastutil.objects.ReferenceArrayList;
@@ -22,7 +23,8 @@ public class EntityRenderCache {
     }
 
     public static void tick(float partialTick) {
-        if (Minecraft.getInstance().player == null) {
+        var client = Minecraft.getInstance();
+        if (client.player == null) {
             return;
         }
         ObjectListIterator<WeakReference<GeoEntity<?>>> it = weakRefs.iterator();
@@ -43,7 +45,7 @@ public class EntityRenderCache {
                                 strongRefs.add(geoEntity);
                             }
                         } else if (!GeneralConfig.DISABLE_OTHER_MODEL.get()) {
-                            geoEntity.submitAsyncUpdate(partialTick);
+                            geoEntity.submitAsyncUpdate(partialTick, CrowdRenderDetail.useReducedPlayerPose(client, entity));
                             strongRefs.add(geoEntity);
                         }
                     } else if (entity instanceof Projectile) {

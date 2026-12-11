@@ -173,7 +173,8 @@ public abstract class LivingAnimatable<T extends LivingEntity> extends GeoEntity
         }
         if (this.playerUpdateIValue != null) {
             this.updateExpressionArgs.set(0, isFirstPerson);
-            executeExpression(this.playerUpdateIValue, true, true, null);
+            // This runs at the usual cadence even when reusing the pose; it is not a new external event.
+            getEvaluationContext().execute(this.playerUpdateIValue, true, true, null);
         }
     }
 

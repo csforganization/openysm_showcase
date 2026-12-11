@@ -117,9 +117,11 @@ public abstract class GeoReplacedEntityRenderer<TEntity extends Player, T extend
             entity.setXRot(state.xRot);
             entity.xRotO = state.xRot;
         }
+        int detail = entity != null && t.isModelReady() ? CrowdRenderDetail.effects(entity, state) : 0;
         AnimationEvent<?> event;
         try {
-            event = t.processAnimation(partialTick);
+            event = (detail & CrowdRenderDetail.ANIMATION) != 0
+                    ? t.processReducedWorldPose(partialTick) : t.processAnimation(partialTick);
         } finally {
             if (syncRotationsForPreview) {
                 entity.yBodyRot = savedYBodyRot;
@@ -152,8 +154,9 @@ public abstract class GeoReplacedEntityRenderer<TEntity extends Player, T extend
             if (renderType != null) {
                 var bundle = t.getModelAssembly().getAnimationBundle();
                 var geometry = animatedGeoModel.getGeoModel();
-                if (t.isModelReady() && geometry == bundle.getMainModel() && CrowdRenderDetail.useReducedBody(entity, state)) {
-                    geometry = bundle.requestCrowdMesh();
+                if (t.isModelReady() && geometry == bundle.getMainModel()) {
+                    CrowdRenderDetail.submittedBody();
+                    if ((detail & CrowdRenderDetail.GEOMETRY) != 0) geometry = bundle.requestCrowdMesh();
                 }
                 renderBodyMesh(animatedGeoModel, geometry, t, renderType, identifier == null ? t.getTextureLocation() : identifier,
                         poseStack, multiBufferSource, packedLight, packOverlayCoords(entity, getHurtOverlayProgress(entity, partialTick)),

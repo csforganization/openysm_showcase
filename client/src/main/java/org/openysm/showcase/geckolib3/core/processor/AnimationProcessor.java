@@ -80,7 +80,8 @@ public class AnimationProcessor<TEntity extends Entity> {
         this.animatable = animatable;
     }
 
-    public void tickAnimation(AnimationEvent<AnimatableEntity<TEntity>> event, AnimationContext<?> context, boolean z, boolean z2) {
+    public void tickAnimation(AnimationEvent<AnimatableEntity<TEntity>> event, AnimationContext<?> context,
+                              boolean z, boolean z2, boolean samplePose) {
         context.setStorage(this.animationStorage);
         context.setRandom(this.random);
         context.setAudioPlayerManager(this.audioPlayerManager);
@@ -119,11 +120,18 @@ public class AnimationProcessor<TEntity extends Entity> {
                 var player = local.getEntity();
                 visibilityCapture.controller(controller, player, local.getModelConfig());
             }
-            controller.forEachTransform(this.transformConsumer);
+            if (samplePose) controller.forEachTransform(this.transformConsumer);
         }
         visibilityCapture = null;
         this.currentEvaluator = null;
         this.needsInit = false;
+        if (samplePose) settlePose(manager, seekTime);
+        context.setPlaybackFlags(null);
+        context.setAnimationControllerContext(null);
+        postProcess(evaluator);
+    }
+
+    private void settlePose(AnimationData manager, float seekTime) {
         Iterator<BoneTopLevelSnapshot> iterator = this.modelRendererList.iterator();
         while (iterator.hasNext()) {
             BoneTopLevelSnapshot topLevelSnapshot = iterator.next();
@@ -182,9 +190,6 @@ public class AnimationProcessor<TEntity extends Entity> {
                 iterator.remove();
             }
         }
-        context.setPlaybackFlags(null);
-        context.setAnimationControllerContext(null);
-        postProcess(evaluator);
     }
 
     private void applyTransform(BoneTransformProvider provider) {

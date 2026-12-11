@@ -61,12 +61,15 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
                 && next.texture().equals(getCurrentTextureName()) && getCurrentModel() != null;
     }
 
-    void animate(LivingEntityRenderState state, TsumugiMaidRenderAccess access) {
+    void animate(LivingEntityRenderState state, TsumugiMaidRenderAccess access, boolean reducedPose) {
         RenderSystem.assertOnRenderThread();
-        playback.bind(ShowcaseMaidClient.renderedPlayback(entity, look));
+        if (playback.bind(ShowcaseMaidClient.renderedPlayback(entity, look))) invalidateLodPose();
+        boolean nextSitting = access.sitting(state);
+        boolean nextFishing = access.fishing(state);
+        if (sitting != nextSitting || fishing != nextFishing) invalidateLodPose();
         begging = access.begging(state);
-        sitting = access.sitting(state);
-        fishing = access.fishing(state);
+        sitting = nextSitting;
+        fishing = nextFishing;
         backpack = access.hasBackpack(state);
         taskId = access.taskId(state);
         carriedByPlayer = access.carriedByPlayer(state);
@@ -92,7 +95,7 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
                 gait.moving(), false, data);
         var context = new AnimationContext<>(entity, this, event, data);
         context.setLogger(getLogger());
-        setCustomAnimations(context, event);
+        setCustomAnimations(context, event, reducedPose);
     }
 
     @Override

@@ -107,6 +107,7 @@ public abstract class CustomPlayerEntity extends LivingAnimatable<Player> implem
     /** Installs model-scoped snapshot changes without running model expressions. */
     public final void setShowcaseValues(Map<String, ?> values) {
         var changes = ShowcaseStateValues.changed(this.appliedShowcaseValues, values);
+        if (!changes.flat().isEmpty() || !changes.roaming().isEmpty()) invalidateLodPose();
         this.appliedShowcaseValues = values;
         this.pendingShowcaseValues.putAll(changes.flat());
         if (isLocalPlayerModel()) {
@@ -146,6 +147,7 @@ public abstract class CustomPlayerEntity extends LivingAnimatable<Player> implem
         this.incomingAction = incoming;
         this.timelineSink = sink;
         this.showcaseAction = showcase;
+        invalidateLodPose();
         this.isModelSwitching = true;
         this.isDisabled = true;
     }
@@ -183,6 +185,7 @@ public abstract class CustomPlayerEntity extends LivingAnimatable<Player> implem
     }
 
     public void clearModelSwitch() {
+        if (this.isModelSwitching) invalidateLodPose();
         this.isModelSwitching = false;
         this.isDisabled = false;
         this.incomingAction = null;

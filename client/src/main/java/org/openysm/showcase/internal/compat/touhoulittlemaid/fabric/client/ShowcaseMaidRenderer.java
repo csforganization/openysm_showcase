@@ -60,7 +60,8 @@ public final class ShowcaseMaidRenderer {
         if (!animatable.prepare(look)) return false;
         var animated = animatable.getCurrentModel();
 
-        animatable.animate(state, access);
+        int detail = CrowdRenderDetail.effects(maid, state);
+        animatable.animate(state, access, (detail & CrowdRenderDetail.ANIMATION) != 0);
         animatable.resetAnimationState();
         var texture = animatable.getTextureLocation();
         var layer = geometry.isTranslucentTexture(animatable.getTextureIndex())
@@ -94,7 +95,8 @@ public final class ShowcaseMaidRenderer {
             int overlay = LivingEntityRenderer.getOverlayCoords(state, 0.0f);
             boolean layersFirst = animatable.isRenderLayersFirst();
             if (layersFirst) access.submitGear(nativeRenderer, state, poses, collector, animated);
-            var bodyMesh = CrowdRenderDetail.useReducedBody(maid, state) ? bundle.requestCrowdMesh() : geometry;
+            CrowdRenderDetail.submittedBody();
+            var bodyMesh = (detail & CrowdRenderDetail.GEOMETRY) != 0 ? bundle.requestCrowdMesh() : geometry;
             NativeModelRenderer.submitMesh(collector, poses, layer, texture, bodyMesh,
                     animated.getMatrixData(), animated.getAbsPivotData(), 0,
                     state.lightCoords, overlay, 1, 1, 1, 1);
