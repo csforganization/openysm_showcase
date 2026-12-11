@@ -61,7 +61,9 @@ public final class ShowcaseMaidRenderer {
         var animated = animatable.getCurrentModel();
 
         int detail = CrowdRenderDetail.effects(maid, state);
-        animatable.animate(state, access, (detail & CrowdRenderDetail.ANIMATION) != 0 && animatable.canReduceWorldPose());
+        // Seat alignment reads the current pose to move the whole rendered body, not just an animated limb.
+        boolean seatContact = access.needsSeatContact(maid, state);
+        animatable.animate(state, access, !seatContact && (detail & CrowdRenderDetail.ANIMATION) != 0 && animatable.canReduceWorldPose());
         animatable.resetAnimationState();
         var texture = animatable.getTextureLocation();
         var layer = geometry.isTranslucentTexture(animatable.getTextureIndex())
@@ -78,7 +80,7 @@ public final class ShowcaseMaidRenderer {
             float width = animatable.getHeightScale();
             float height = animatable.getWidthScale();
             double verticalOffset = 0.01f;
-            if (access.needsSeatContact(maid, state)) {
+            if (seatContact) {
                 var vehicle = maid.getVehicle();
                 if (vehicle == null) {
                     // Minecraft's feet position is already resolved against the floor collision shape.

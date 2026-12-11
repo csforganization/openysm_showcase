@@ -12,6 +12,11 @@ public interface IValue {
         return false;
     }
 
+    /** Whether this value may read the rendered bone pose, independently of any other effects. */
+    default boolean readsRenderedPose() {
+        return true;
+    }
+
     default float evalAsFloat(ExpressionEvaluator<?> evaluator) {
         return ValueConversions.asFloat(evalSafe(evaluator));
     }

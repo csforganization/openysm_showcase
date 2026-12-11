@@ -1,5 +1,10 @@
 package org.openysm.showcase.molang;
 
+import org.openysm.showcase.client.animation.molang.FnBinding;
+import org.openysm.showcase.client.animation.molang.functions.ysm.BonePivotAbs;
+import org.openysm.showcase.client.animation.molang.functions.ysm.BonePosition;
+import org.openysm.showcase.client.animation.molang.functions.ysm.BoneRotation;
+import org.openysm.showcase.client.animation.molang.functions.ysm.BoneScale;
 import org.openysm.showcase.geckolib3.core.molang.binding.PrimaryBinding;
 import org.openysm.showcase.geckolib3.core.molang.builtin.MathBinding;
 import org.openysm.showcase.geckolib3.core.molang.builtin.QueryBinding;
@@ -11,13 +16,16 @@ import org.openysm.showcase.geckolib3.core.molang.value.RotationValue;
 import org.openysm.showcase.molang.parser.MolangParser;
 import org.openysm.showcase.molang.parser.ast.BinaryExpression;
 import org.openysm.showcase.molang.parser.ast.Expression;
+import org.openysm.showcase.molang.parser.ast.ExpressionVisitor;
 import org.openysm.showcase.molang.parser.ast.FloatExpression;
 import org.openysm.showcase.molang.runtime.AssignableVariable;
 import org.openysm.showcase.molang.runtime.ExecutionContext;
 import org.openysm.showcase.molang.runtime.ExpressionEvaluatorImpl;
-import org.openysm.showcase.molang.runtime.binding.ObjectBinding;
+import org.openysm.showcase.molang.runtime.Function;
 import org.openysm.showcase.molang.runtime.Variable;
+import org.openysm.showcase.molang.runtime.binding.ObjectBinding;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -25,8 +33,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class PoseExpressionSafetySmoke {
     public static void main(String[] args) throws Exception {
         require(FloatValue.ONE.canSkipPoseEvaluation(), "FloatValue is skippable");
+        require(!FloatValue.ONE.readsRenderedPose(), "FloatValue does not read the rendered pose");
         IValue unknown = evaluator -> { throw new AssertionError("classification must not evaluate"); };
         require(!unknown.canSkipPoseEvaluation(), "unknown IValue is not skippable");
+        require(unknown.readsRenderedPose(), "unknown IValue conservatively requires rendered pose");
 
         AtomicInteger writes = new AtomicInteger();
         AssignableVariable state = new AssignableVariable() {
@@ -83,13 +93,67 @@ public final class PoseExpressionSafetySmoke {
         Expression deep = FloatExpression.ONE;
         for (int i = 0; i < 63; i++) deep = plus(deep, FloatExpression.ONE);
         require(value(deep).canSkipPoseEvaluation(), "depth 64 is skippable");
+        require(!value(deep).readsRenderedPose(), "depth 64 has no pose dependency");
         require(!value(plus(deep, FloatExpression.ONE)).canSkipPoseEvaluation(), "depth 65 is not skippable");
+        require(value(plus(deep, FloatExpression.ONE)).readsRenderedPose(), "depth 65 fails closed for pose reads");
         for (int i = 0; i < 50_000; i++) deep = plus(deep, FloatExpression.ONE);
         require(!value(deep).canSkipPoseEvaluation(), "deep AST fails closed without stack overflow");
+        require(value(deep).readsRenderedPose(), "deep AST requires rendered pose without stack overflow");
 
         Expression wide = FloatExpression.ONE;
         for (int i = 0; i < 11; i++) wide = plus(wide, wide);
         require(!value(wide).canSkipPoseEvaluation(), "classification also bounds total AST work");
+        require(value(wide).readsRenderedPose(), "wide AST fails closed for pose reads");
+        require(new MolangValue(Collections.nCopies(1025, FloatExpression.ONE), true).readsRenderedPose(),
+                "all script roots share a pose read scan budget");
+        Expression unknownNode = new Expression() {
+            @Override
+            public <R> R visit(ExpressionVisitor<R> visitor) {
+                throw new AssertionError("unknown AST must not be evaluated or dispatched");
+            }
+        };
+        require(value(unknownNode).readsRenderedPose(), "unknown AST node fails closed");
+
+        checkRenderedPoseReads(bindings, writes);
+    }
+
+    private static void checkRenderedPoseReads(ObjectBinding bindings, AtomicInteger writes) throws Exception {
+        ObjectBinding resolved = new PrimaryBinding(Map.of(
+                "rig", (ObjectBinding) Map.of(
+                        "position", new BonePosition(), "rotation", new BoneRotation(),
+                        "scale", new BoneScale(), "pivot", new BonePivotAbs())::get,
+                "ysm", (ObjectBinding) key -> Function.NOOP,
+                "fn", new FnBinding(),
+                "state", bindings.getProperty("state")));
+        int initialWrites = writes.get();
+        for (String source : List.of("rig.position('seat')", "rig.rotation('seat')", "rig.scale('seat')",
+                "rig.pivot('seat')", "math.sin((rig.rotation('seat')).x)",
+                "fn.work((rig.scale('seat')).y)", "state = 1; return -(rig.pivot('seat')).x;",
+                "return 1; state = (rig.position('seat')).x;",
+                "loop(2, { state = (rig.position('seat')).z; });",
+                "for_each(t.item, t.items, { state = (rig.position('seat')).x; });",
+                "t.items[(rig.position('seat')).x]", "0 ? 1 : (rig.position('seat')).y")) {
+            checkPoseRead(source, resolved, true);
+        }
+        for (String source : List.of("", "'ysm.bone_pos'", "ysm.bone_pos('seat')", "fn.work(2)",
+                "v.timeline = 3; state = math.sin(q.anim_time);", "loop(2, { v.timeline = 3; continue; });")) {
+            checkPoseRead(source, resolved, false);
+        }
+        MolangValue timeline = checkPoseRead("v.timeline = 3;", resolved, false);
+        require(!timeline.canSkipPoseEvaluation(), "an assignment-only timeline is still effectful");
+        require(!new RotationValue(timeline, true).readsRenderedPose(), "rotation preserves no-pose dependency");
+        require(new RotationValue(checkPoseRead("(rig.rotation('seat')).x", resolved, true), false)
+                .readsRenderedPose(), "rotation preserves rendered pose dependency");
+        require(writes.get() == initialWrites, "pose read classification did not execute assignments");
+    }
+
+    private static MolangValue checkPoseRead(String source, ObjectBinding bindings, boolean expected) throws Exception {
+        var value = new MolangValue(MolangParser.parseExpressions(source, bindings), true);
+        require(value.readsRenderedPose() == expected, "rendered pose classification: " + source);
+        require(value.readsRenderedPose() == expected, "cached rendered pose classification: " + source);
+        require(new MolangValue(MolangParser.parsePublishedExpressions(source, bindings), true, true)
+                .readsRenderedPose() == expected, "published rendered pose classification: " + source);
+        return value;
     }
 
     private static MolangValue check(String source, ObjectBinding bindings, boolean expected) throws Exception {

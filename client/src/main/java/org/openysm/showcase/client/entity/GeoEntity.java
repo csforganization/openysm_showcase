@@ -239,7 +239,7 @@ public abstract class GeoEntity<T extends Entity> extends AnimatableEntity<T> {
     public final boolean canReduceWorldPose() {
         var model = getCurrentModel();
         var assembly = this.modelAssembly;
-        if (model == null || assembly == null) return false;
+        if (model == null || assembly == null || this.boneLookup != null) return false;
         var bundle = assembly.getAnimationBundle();
         return model.getGeoModel() == bundle.getMainModel() && bundle.canReduceWorldPose();
     }

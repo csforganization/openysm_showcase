@@ -195,7 +195,7 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
         return true;
     }
 
-    private static void spawnCrowdMaid(MinecraftServer server, java.util.UUID subject, double x, double z) {
+    private static net.minecraft.world.entity.TamableAnimal spawnCrowdMaid(MinecraftServer server, java.util.UUID subject, double x, double z) {
         var level = server.overworld();
         var owner = server.getPlayerList().getPlayer("ViewerA");
         var type = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getValue(
@@ -211,6 +211,7 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
         maid.setNoAi(true);
         maid.setPersistenceRequired();
         if (!level.addFreshEntity(maid)) throw new IllegalStateException("Could not stage crowd maid " + subject);
+        return maid;
     }
 
     private static void apply(MinecraftServer server, String... input) {
@@ -232,8 +233,21 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
             case "crowd-spawn" -> {
                 for (int i = 1; i < input.length; i++) {
                     int index = i - 2;
-                    spawnCrowdMaid(server, java.util.UUID.fromString(input[i]),
+                    var maid = spawnCrowdMaid(server, java.util.UUID.fromString(input[i]),
                             index < 0 ? -2 : (index % 6 - 2.5) * 2.1, index < 0 ? 5 : 12 + index / 6 * 3);
+                    if (Boolean.getBoolean("showcase.test.crowdMotion")) {
+                        if (i == 4) maid.setInSittingPose(true);
+                        if (i == 10) {
+                            var level = server.overworld();
+                            var mount = EntityTypes.MINECART.create(level, EntitySpawnReason.TRIGGERED);
+                            if (mount == null) throw new IllegalStateException("Missing crowd fixture mount");
+                            mount.setPos(maid.getX(), maid.getY(), maid.getZ());
+                            mount.setNoGravity(true);
+                            if (!level.addFreshEntity(mount) || !maid.startRiding(mount, true, true)) {
+                                throw new IllegalStateException("Could not mount a crowd fixture maid");
+                            }
+                        }
+                    }
                 }
             }
             case "maid-stage" -> {

@@ -26,6 +26,11 @@ public class FloatValue implements IValue {
     }
 
     @Override
+    public boolean readsRenderedPose() {
+        return getClass() != FloatValue.class;
+    }
+
+    @Override
     public float evalAsFloat(ExpressionEvaluator<?> evaluator) {
         return this.value;
     }

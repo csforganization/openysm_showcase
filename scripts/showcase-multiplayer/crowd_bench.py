@@ -41,10 +41,20 @@ def stage_crowd(server, client, mode, verify_motion=False):
         if verify_motion:
             if i == 1:
                 idle["timeline"] = {str(tick / 20): ["v.crowd_events = (v.crowd_events ?? 0) + 1;"] for tick in range(1, 80)}
+            if i == 2:
+                # The controller event consumes the currently applied pose, not just an animation-clock value.
+                idle["timeline"] = {str(tick / 20): ["v.crowd_bone_read = ysm.bone_rot('strand_0').x;"] for tick in range(1, 80)}
+            if i == 3:
+                bones.append({"name": "SeatLocator", "pivot": [0, 12, 0]})
+                pose["SeatLocator"] = {"position": [0, "math.sin(q.anim_time * 220) * 2", 0]}
+                sit_pose = dict(pose, strand_0=dict(pose["strand_0"], position=[0, "math.sin(q.anim_time * 220) * 2", 0]))
             if i == MODELS - 1:
                 pose["strand_0"]["rotation"][2] = "v.crowd_bone_writes = (v.crowd_bone_writes ?? 0) + 1; return 0;"
         path.write_text(json.dumps(geometry), encoding="utf-8")
-        (folder / "main.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": {"idle": idle}}), encoding="utf-8")
+        animations = {"idle": idle}
+        if verify_motion and i == 3:
+            animations["sit"] = {"loop": True, "animation_length": 4, "bones": sit_pose}
+        (folder / "main.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": animations}), encoding="utf-8")
     records = server / "world/openysm_showcase_server/saved-looks"
     records.mkdir(parents=True)
     for index, subject in enumerate(subjects):
@@ -162,9 +172,17 @@ def run_crowd(args, work, signals, watch, marker, wait_for, subjects):
               "steady_reduced_bodies_per_frame": expected_reduced}
     if args.crowd_verify_motion:
         observations = {key: sum(row[key] for row in steady) for key in (
-            "timeline_on_reuse", "moving_pose", "changed_on_reuse", "bone_checks", "bone_misses")}
+            "timeline_on_reuse", "moving_pose", "changed_on_reuse", "bone_checks", "bone_misses",
+            "read_checks", "read_misses", "seat_checks", "seat_misses", "seat_offset_changes",
+            "rider_checks", "rider_misses", "rider_offset_changes")}
         require(observations["bone_checks"] == STEADY_FRAMES and observations["bone_misses"] == 0,
                 f"Unsafe bone expression did not retain full sampling and writes: {observations}")
+        require(observations["read_checks"] == STEADY_FRAMES and observations["read_misses"] == 0,
+                f"Pose-reading timeline did not retain full sampling: {observations}")
+        require(observations["seat_checks"] == STEADY_FRAMES and observations["seat_misses"] == 0
+                and observations["seat_offset_changes"] > 1, f"Seated model did not preserve fresh root correction: {observations}")
+        require(observations["rider_checks"] == STEADY_FRAMES and observations["rider_misses"] == 0
+                and observations["rider_offset_changes"] > 1, f"Mounted model did not preserve fresh root correction: {observations}")
         require(observations["moving_pose"] > 1 and observations["changed_on_reuse"] == 0,
                 f"Submitted pose did not move only when sampled: {observations}")
         if args.crowd_bench in ("both", "animation"):

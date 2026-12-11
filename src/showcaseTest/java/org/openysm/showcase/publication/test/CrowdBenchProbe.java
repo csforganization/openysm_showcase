@@ -103,7 +103,8 @@ public final class CrowdBenchProbe {
         if (current != null && current.motion != null) current.motion.evaluated(current.frame, maid, context, tick, sampled);
     }
 
-    public static void submittedBody(int id, double distanceSquared, GeoModel original, GeoModel selected, float[] transform) {
+    public static void submittedBody(int id, double distanceSquared, GeoModel original, GeoModel selected, float[] transform,
+                                     float rootOffset) {
         var current = activeFrame;
         if (current == null) return;
         int index = current.frame;
@@ -115,7 +116,7 @@ public final class CrowdBenchProbe {
             if (near) current.nearReducedBodies[index]++;
         }
         current.meshVertices[index] += current.submittedMeshVertices(selected);
-        if (current.motion != null) current.motion.submitted(index, id, selected, transform);
+        if (current.motion != null) current.motion.submitted(index, id, selected, transform, rootOffset);
     }
 
     public static void poseSample(double distanceSquared) {

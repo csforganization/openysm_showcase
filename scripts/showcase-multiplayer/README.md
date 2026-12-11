@@ -167,10 +167,10 @@ separately timed. The steady window is the last 80 of 360 capture frames; its p9
 is also its maximum. Mesh vertices are counted from the selected body meshes, not
 from compositor pixels or driver output.
 
-Add `--crowd-verify-motion` to exercise a timeline and a model that writes a
-variable inside a bone channel. This variant checks that timeline events can run
-while a rendered pose is reused, later samples move the actual submitted pose,
-and bone-channel writes keep full cadence. Its counts are not interchangeable
+Add `--crowd-verify-motion` to exercise ordinary timeline events during pose reuse,
+actual submitted pose motion, and full sampling where a model reads a bone or
+writes a variable in a bone channel. The variant also checks that sitting and
+riding maids keep fresh whole-body offsets. Its counts are not interchangeable
 with the plain benchmark, where all six models are eligible for animation LOD.
 
 ## Package-stage benchmark

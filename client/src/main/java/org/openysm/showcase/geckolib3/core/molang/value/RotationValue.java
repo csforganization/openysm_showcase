@@ -27,6 +27,11 @@ public final class RotationValue implements IValue {
     }
 
     @Override
+    public boolean readsRenderedPose() {
+        return this.inner.readsRenderedPose();
+    }
+
+    @Override
     public float evalAsFloat(ExpressionEvaluator<?> evaluator) {
         return convert(this.inner.evalAsFloat(evaluator), this.inverse);
     }

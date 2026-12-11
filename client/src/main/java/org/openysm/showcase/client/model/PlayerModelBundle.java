@@ -72,7 +72,7 @@ public class PlayerModelBundle {
         if (armModel != mainModel) indexDedicatedArmParts(authoredArmAnimations);
         this.mainAnimations = mainAnimations;
         this.armAnimations = armAnimations;
-        this.canReduceWorldPose = canReduceWorldPose(mainModel, mainAnimations.values());
+        this.canReduceWorldPose = WorldPoseEligibility.canReduce(mainModel, mainAnimations.values(), animationEntries.values(), modelResourceBundle);
         this.conditionManager = conditionManager;
         this.animationEntries = animationEntries;
         this.modelProcessor = modelProcessor;
@@ -82,18 +82,6 @@ public class PlayerModelBundle {
         this.playerControllerInstaller = PlayerAnimationController.buildControllers(this, modelResourceBundle);
         this.armControllerInstaller = FirstPersonArmAnimationController.buildControllers(this, modelResourceBundle);
         this.maidControllerInstaller = TouhouLittleMaidCompat.buildControllers(this, modelResourceBundle);
-    }
-
-    private static boolean canReduceWorldPose(GeoModel main, Iterable<Animation> animations) {
-        var targets = new IntOpenHashSet();
-        for (var bone : main.topLevelBones()) targets.add(bone.getBoneId());
-        // Match the runtime's target lookup: a stock/inherited animation cannot run an absent bone's expression.
-        for (Animation animation : animations) {
-            for (var track : animation.boneAnimations) {
-                if (targets.contains(track.boneId) && !track.canSkipEvaluation()) return false;
-            }
-        }
-        return true;
     }
 
     public boolean canReduceWorldPose() {
