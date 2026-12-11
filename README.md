@@ -19,7 +19,7 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 ## 当前 CFS 与待验收发布候选
 
 - **上一套 CFS 局域网测试服（已退役）：**当时验收配对为客户端 `1.2.0-dev.40+mc26.2`、服务端 `1.2.0-dev.41+mc26.2`。仓库目前不运行局域网测试服。
-- **当前候选（未发布、未上线）：**客户端 `1.2.0-dev.48+mc26.2`、服务端 `1.2.0-dev.51+mc26.2`、共享核心 `1.0.0-dev.10`。[三模块基线验收](<docs/verification/showcase-compile-time-modules.md>)。上一套女仆保留策略见[历史候选验收](<docs/verification/showcase-maid-death-expiry.md>)。
+- **当前候选（未发布、未上线）：**客户端 `1.2.0-dev.48+mc26.2`、服务端 `1.2.0-dev.52+mc26.2`、共享核心 `1.0.0-dev.10`。[三模块基线验收](<docs/verification/showcase-compile-time-modules.md>)。上一套女仆保留策略见[历史候选验收](<docs/verification/showcase-maid-death-expiry.md>)。
 - **当前协议：**公开外观 `appearance_v17`，正文 LOOK v5，服务端模型目录 `directory_v2`。两端外包独立定版；版本号相同不是协议检查的替代品。缺少匹配的公开频道时不能公开，仍可用本地外观；频道已匹配但尚未收到回复时，客户端会低频重试。[历史协议与安装实测](<docs/verification/showcase-split-compatibility.md>)只证明其中列出的组合。若日志报 Zstandard 加载故障，查看首条 Showcase 异常的 `Caused by`，区分缺失本地库与接口版本冲突。
 
 相较上一套候选，客户端 **dev.41 → dev.42** 与服务端 **dev.42 → dev.43** 分别改用独立模块构建，保留女仆过期功能和现有联机协议。下一次开服用经过配套验收的两端；同 JVM 共装必须使用同核心。正式切换前按[发布与回退手册](<docs/verification/showcase-release-runbook.md>)隔离验收。

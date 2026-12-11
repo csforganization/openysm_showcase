@@ -6,9 +6,11 @@ import org.openysm.showcase.network.message.S2CCatalogPart;
 
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -99,9 +101,12 @@ final class ServerDirectoryCatalog {
             if (!canContinue.getAsBoolean()) return;
             UUID id = message.hash();
             Path file = cache.resolve(String.format("%016x%016x", id.getMostSignificantBits(), id.getLeastSignificantBits()));
+            var attributes = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            long size = attributes.size();
+            if (!attributes.isRegularFile() || size <= 0 || size > MAX_BODY_BYTES
+                    || (expectedTotal != 0 && size != expectedTotal) || message.offset() >= size) return;
             try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
-                long size = channel.size();
-                if (size <= 0 || size > MAX_BODY_BYTES || (expectedTotal != 0 && size != expectedTotal) || message.offset() >= size) return;
+                if (channel.size() != size) return;
                 int totalBytes = (int) size;
                 int end = Math.min(totalBytes, message.offset() + WINDOW_BYTES);
                 channel.position(message.offset());

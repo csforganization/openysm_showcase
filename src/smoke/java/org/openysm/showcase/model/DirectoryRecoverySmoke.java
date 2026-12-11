@@ -82,7 +82,35 @@ public final class DirectoryRecoverySmoke {
             jobs.removeFirst().run();
             require(replies.size() == 1 && replies.getFirst().total() == 0, "A timed-out write terminates the window");
             checkTransportBackpressure();
-            System.out.println("Directory recovery passed: rejection, continuation, window deadline and transport backpressure");
+
+            replies.clear();
+            Files.delete(body);
+            Files.createDirectory(body);
+            var invalid = new ServerDirectoryCatalog(1, Set.of(hash), root, jobs::add, clock::get);
+            invalid.request(initial, () -> true, (part, proceed) -> {
+                throw new AssertionError("A directory must not be streamed as a model cache");
+            }, replies::add);
+            jobs.removeFirst().run();
+            require(replies.size() == 1 && replies.getFirst().total() == 0, "Non-regular cache reports unavailable");
+
+            replies.clear();
+            Files.delete(body);
+            Files.createFile(body);
+            clock.addAndGet(second);
+            invalid.request(new C2SCatalogRequest(1, 2, hash, 0), () -> true, (part, proceed) -> {
+                throw new AssertionError("An empty cache must not produce a body part");
+            }, replies::add);
+            jobs.removeFirst().run();
+            require(replies.size() == 1 && replies.getFirst().total() == 0, "Empty cache reports unavailable");
+
+            replies.clear();
+            Files.write(body, new byte[] {42});
+            clock.addAndGet(second);
+            invalid.request(new C2SCatalogRequest(1, 3, hash, 0), () -> true, (part, proceed) -> replies.add(part), replies::add);
+            jobs.removeFirst().run();
+            require(replies.size() == 1 && replies.getFirst().total() == 1 && replies.getFirst().bytes()[0] == 42,
+                    "A repaired local cache can serve a new request");
+            System.out.println("Directory recovery passed: rejection, continuation, deadlines, backpressure and cache replacement");
         } finally {
             Files.deleteIfExists(body);
             Files.delete(root);
