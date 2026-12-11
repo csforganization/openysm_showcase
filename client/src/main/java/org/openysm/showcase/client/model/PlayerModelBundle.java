@@ -27,6 +27,8 @@ public class PlayerModelBundle {
 
     private final GeoModel armModel;
 
+    private final CrowdGeometry crowdGeometry;
+
     private final Int2IntOpenHashMap dedicatedArmParts = new Int2IntOpenHashMap();
     private int animatedArmParts;
     private FirstPersonParts firstPersonParts;
@@ -65,6 +67,7 @@ public class PlayerModelBundle {
                              String defaultTextureName, AbstractTexture defaultTexture, ModelResourceBundle modelResourceBundle) {
         this.mainModel = mainModel;
         this.armModel = armModel;
+        this.crowdGeometry = new CrowdGeometry(mainModel);
         if (armModel != mainModel) indexDedicatedArmParts(authoredArmAnimations);
         this.mainAnimations = mainAnimations;
         this.armAnimations = armAnimations;
@@ -83,12 +86,18 @@ public class PlayerModelBundle {
         return this.mainModel;
     }
 
+    /** For the world body only; gameplay and animation always use the original model. */
+    public GeoModel requestCrowdMesh() {
+        return crowdGeometry.request();
+    }
+
     public synchronized FirstPersonParts firstPersonParts() {
         if (firstPersonParts == null) firstPersonParts = new FirstPersonParts(mainModel, mainAnimations);
         return firstPersonParts;
     }
 
     public synchronized void freeNativeCaches() {
+        crowdGeometry.close();
         if (firstPersonParts != null) firstPersonParts.freeNativeCaches();
         mainModel.freeNativeCache();
         armModel.freeNativeCache();

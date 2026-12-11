@@ -1,5 +1,6 @@
 package org.openysm.showcase;
 
+import org.openysm.showcase.client.model.CrowdGeometrySmoke;
 import org.openysm.showcase.geckolib3.geo.NativeModelRenderer;
 import org.openysm.showcase.geckolib3.geo.render.built.CrowdMeshSimplifier;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoBone;
@@ -88,6 +89,7 @@ public final class NativeSmoke {
         mesh.freeNativeCache();
         System.out.println(requireNative ? "OpenYSM JNI smoke: native geometry matches Java" : "OpenYSM JNI smoke: disabled, Java geometry verified");
         reducedGeometry(requireNative);
+        CrowdGeometrySmoke.run(requireNative);
         if (args.length > 1 && args[1].equals("pressure")) {
             forwardParents(requireNative);
             pressure(requireNative);

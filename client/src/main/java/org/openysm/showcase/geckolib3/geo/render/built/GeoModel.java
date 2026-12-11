@@ -240,11 +240,7 @@ public class GeoModel {
 
     public static native void nComputeBoneMatricesLocal(long handle, float[] animArray, int packedLight, ByteBuffer outBoneBuffer);
 
-    public synchronized void buildNativeCache() {
-        if (!NativeLibLoader.isLoaded() || nativeCacheAttempted || bakedBones.isEmpty()) return;
-        nativeCacheAttempted = true;
-
-        int totalBones = bakedBones.size();
+    public long packedNativeCacheBytes() {
         long totalCubes = 0;
         long totalQuads = 0;
 
@@ -256,8 +252,14 @@ public class GeoModel {
         }
 
         // openysm.cpp 3e86bb01: no per-quad translucency byte (92 bytes per quad).
-        long packedSize = 4L + 25L * totalBones + 5L * totalCubes + 92L * totalQuads;
-        if (packedSize > 128L * 1024 * 1024 || totalBones > 16384) {
+        return 4L + 25L * bakedBones.size() + 5L * totalCubes + 92L * totalQuads;
+    }
+
+    public synchronized void buildNativeCache() {
+        if (!NativeLibLoader.isLoaded() || nativeCacheAttempted || bakedBones.isEmpty()) return;
+        nativeCacheAttempted = true;
+        long packedSize = packedNativeCacheBytes();
+        if (packedSize > 128L * 1024 * 1024 || bakedBones.size() > 16384) {
             OpenYsmShowcase.LOGGER.warn("Model exceeds the SIMD cache limits; using Java rendering");
             return;
         }
