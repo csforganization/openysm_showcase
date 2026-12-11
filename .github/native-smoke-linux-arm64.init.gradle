@@ -1,0 +1,16 @@
+// CI only: Loom 1.17.19 makes LWJGL exclusive to Maven Central on Linux ARM64.
+// Central has the ARM64 FreeType natives only under the unsuffixed LWJGL version.
+// Remove this once the project's Loom includes the upstream ARM64 normalization.
+gradle.beforeProject { project ->
+    if (project != project.rootProject) return
+    project.configurations.configureEach {
+        resolutionStrategy.eachDependency { dependency ->
+            def requested = dependency.requested
+            if (requested.group == 'org.lwjgl' && requested.name == 'lwjgl-freetype' &&
+                    requested.version == '3.4.1-mojang-2.15.0.3') {
+                dependency.useVersion('3.4.1')
+                dependency.because('Loom 1.17 Linux ARM64 CI: use the Maven Central FreeType coordinate')
+            }
+        }
+    }
+}
