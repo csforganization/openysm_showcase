@@ -66,6 +66,11 @@ def stage_crowd(server, client, mode, verify_motion=False, texture_size=256, mes
             "model": f"crowd-{index % MODELS}", "texture": "surface", "maidMode": "PUBLIC",
         }), encoding="utf-8")
 
+    configure_client(client, mode)
+    return subjects
+
+
+def configure_client(client, mode):
     config = client / "config/openysm_showcase_client-client.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text("[general]\n" + "\n".join(f"{key} = {value}" for key, value in {
@@ -76,7 +81,6 @@ def stage_crowd(server, client, mode, verify_motion=False, texture_size=256, mes
         "LodDistanceTrigger": "false", "LodFpsTrigger": "false",
         "UseCompatibilityRenderer": "false", "ShowcaseModelMemoryMB": "64",
     }.items()) + "\n", encoding="utf-8")
-    return subjects
 
 
 def frame_summary(frames):
@@ -106,7 +110,7 @@ def cold_resources(frames):
     }
 
 
-def run_crowd(args, work, signals, watch, marker, wait_for, subjects):
+def capture_reveal(args, signals, watch, marker, wait_for, subjects):
     def server(action):
         marker(signals, "server-action", action)
         proof = signals / "server-applied"
@@ -124,8 +128,16 @@ def run_crowd(args, work, signals, watch, marker, wait_for, subjects):
     server("crowd-reveal")
     data = signals / "crowd-bench-frames"
     wait_for("cold and steady crowd frames", data.is_file, watch, args.timeout)
+    return read_frames(data)
+
+
+def read_frames(data):
     with data.open(newline="", encoding="utf-8") as handle:
-        frames = [{key: int(value) for key, value in row.items()} for row in csv.DictReader(handle)]
+        return [{key: int(value) for key, value in row.items()} for row in csv.DictReader(handle)]
+
+
+def run_crowd(args, work, signals, watch, marker, wait_for, subjects):
+    frames = capture_reveal(args, signals, watch, marker, wait_for, subjects)
     require(len(frames) >= STEADY_FRAMES + 30, f"Too few recorded frames ({len(frames)})")
     complete = [i for i, row in enumerate(frames) if row["near_bodies"] == 1 and row["far_bodies"] == BODIES - 1]
     require(complete, f"No frame submitted all {BODIES} bodies; maximum was "

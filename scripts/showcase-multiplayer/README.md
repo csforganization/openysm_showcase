@@ -180,6 +180,16 @@ all 24 bodies must still become drawable without reconnecting. The 1024×1024
 player and maid LOOK replacement scenarios separately exercise cutover after a
 delayed pull.
 
+For a fixed-view replay of real looks, use `--crowd-bench off --native` and repeat
+`--crowd-real-look /path/to/maid-record.json` exactly six times. Each input must
+be an authorized Public LOOK record with its sibling `.look` body. The fixture
+checks lengths and SHA-256, stages only the bodies and detached test selections,
+and never writes the source records. It runs off / animation only / geometry only /
+both / off in one scene and reports steady frame intervals, maid animation and
+Native draw wall time, pose samples and selected mesh size. Whole-frame timing
+includes the software OpenGL renderer; the draw timer does not include drawing
+unrelated render layers or the GPU. The first and last off windows show drift.
+
 Add `--crowd-verify-motion` to exercise ordinary timeline events during pose reuse,
 actual submitted pose motion, and full sampling where a model reads a bone or
 writes a variable in a bone channel. The variant also checks that sitting and

@@ -17,8 +17,9 @@ abstract class CrowdBenchBackendMixin {
             + "renderNative(Lcom/mojang/blaze3d/vertex/VertexConsumer;[F[FIIIFFFF)Z"))
     private static boolean observeNative(GeoModel mesh, VertexConsumer consumer, float[] matrices, float[] animation,
                                          int mask, int light, int overlay, float red, float green, float blue, float alpha) {
+        long start = CrowdBenchProbe.REAL_MODELS && CrowdBenchProbe.isMeasuring() ? System.nanoTime() : 0;
         boolean emitted = mesh.renderNative(consumer, matrices, animation, mask, light, overlay, red, green, blue, alpha);
-        if (emitted) CrowdBenchProbe.draw(mesh, true);
+        if (emitted) CrowdBenchProbe.draw(mesh, true, start == 0 ? 0 : System.nanoTime() - start);
         return emitted;
     }
 

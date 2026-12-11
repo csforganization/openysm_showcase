@@ -24,6 +24,10 @@ final class CrowdPolicyReplay {
             case "or-distance" -> config(true, true, true, 128, 10, 0);
             case "or-crowd" -> config(true, true, true, 8, 32, 0);
             case "master-off" -> config(false, true, true, 8, 10, 0);
+            case "real-off-a", "real-off-b" -> config(false, true, true, 8, 0, 0);
+            case "real-animation" -> config(true, true, false, 8, 0, 0);
+            case "real-geometry" -> config(true, false, true, 8, 0, 0);
+            case "real-both" -> config(true, true, true, 8, 0, 0);
             case "fps-threshold-low" -> config(true, true, true, 0, 0, 10);
             case "fps-ready" -> config(true, true, true, 0, 0, 28);
             case "fps-slow", "fps-recover" -> { /* Change only cadence, keeping the established FPS history. */ }
@@ -32,7 +36,7 @@ final class CrowdPolicyReplay {
         return switch (phase) {
             case "fps-ready" -> 120;
             case "fps-slow", "fps-threshold-low" -> 55;
-            case "fps-recover" -> 360;
+            case "fps-recover", "real-off-a", "real-animation", "real-geometry", "real-both", "real-off-b" -> 360;
             default -> 46;
         };
     }

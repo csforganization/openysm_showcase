@@ -18,7 +18,9 @@ public final class CrowdBenchProbe {
     private static final int EXTENDED_MAX_FRAMES = 5_400;
     private static final int EXTENDED_COMPLETE_FRAMES = 160;
     private static final int TEXTURE_SIZE = Integer.getInteger("showcase.test.crowdTextureSize", 256);
-    private static final boolean EXTENDED = TEXTURE_SIZE > 256 || Integer.getInteger("showcase.test.crowdMeshDetails", 8) > 8;
+    public static final boolean REAL_MODELS = Boolean.getBoolean("showcase.test.crowdReal");
+    private static final boolean EXTENDED = REAL_MODELS || TEXTURE_SIZE > 256
+            || Integer.getInteger("showcase.test.crowdMeshDetails", 8) > 8;
     private static final int EXPECTED_REDUCED_BODIES = Boolean.getBoolean("showcase.test.crowdReducedGeometry")
             ? TRACKED_MAIDS - 2 : 0;
     private static final double NEAR_DISTANCE_SQUARED = 64.0;
@@ -185,17 +187,27 @@ public final class CrowdBenchProbe {
         }
     }
 
+    public static void animation(long elapsed) {
+        var current = activeFrame;
+        if (current != null) current.maidAnimation[current.frame] += elapsed;
+    }
+
     public static void draw(GeoModel mesh, boolean nativeDraw) {
+        draw(mesh, nativeDraw, 0L);
+    }
+
+    public static void draw(GeoModel mesh, boolean nativeDraw, long elapsed) {
         var current = activeFrame;
         if (current != null && current.meshVertexCounts.containsKey(mesh)) {
             (nativeDraw ? current.nativeDraws : current.javaDraws)[current.frame]++;
+            current.maidDraw[current.frame] += elapsed;
         }
     }
 
     private static final class Capture {
         final long[] intervals;
         final int[] nearBodies, farBodies, reducedBodies, nearReducedBodies;
-        final long[] meshVertices;
+        final long[] meshVertices, maidAnimation, maidDraw;
         final int[] poseSamples, nearPoseSamples, reducedPoses, nearReducedPoses, nativeDraws, javaDraws;
         final int[][] coldCounts;
         final long[][] coldNanos;
@@ -219,6 +231,8 @@ public final class CrowdBenchProbe {
             reducedBodies = new int[length];
             nearReducedBodies = new int[length];
             meshVertices = new long[length];
+            maidAnimation = new long[length];
+            maidDraw = new long[length];
             poseSamples = new int[length];
             nearPoseSamples = new int[length];
             reducedPoses = new int[length];
@@ -253,6 +267,7 @@ public final class CrowdBenchProbe {
                     .append(",revealed,texture_count,texture_ns,native_cache_count,native_cache_ns,directory_install_count,directory_install_ns")
                     .append(",texture_upload_count,texture_upload_ns,reduced_pose_bodies,near_reduced_pose_bodies")
                     .append(",texture_large_upload_count,texture_large_sync_count,texture_large_worker_count");
+            if (REAL_MODELS) csv.append(",maid_animation_ns,maid_draw_ns");
             if (motion != null) csv.append(CrowdBenchMotion.COLUMNS);
             csv.append('\n');
             for (int i = 0; i < frame; i++) {
@@ -267,6 +282,7 @@ public final class CrowdBenchProbe {
                 }
                 csv.append(',').append(reducedPoses[i]).append(',').append(nearReducedPoses[i])
                         .append(',').append(largeUploads[i]).append(',').append(largeSync[i]).append(',').append(largeWorker[i]);
+                if (REAL_MODELS) csv.append(',').append(maidAnimation[i]).append(',').append(maidDraw[i]);
                 if (motion != null) motion.append(csv, i);
                 csv.append('\n');
             }

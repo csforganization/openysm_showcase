@@ -393,6 +393,8 @@ def main():
     parser.add_argument("--maid-model", type=Path, metavar="YSM", help="With --maid-mod, replay sitting and standing using a supplied .ysm in an isolated client.")
     parser.add_argument("--crowd-bench", choices=("off", "animation", "geometry", "both"),
                         help="With --maid-mod or --cfs-mods, measure one fixed 24-maid scene in a fresh JVM.")
+    parser.add_argument("--crowd-real-look", action="append", type=Path, default=[], metavar="MAID_JSON",
+                        help="Supply six saved Public LOOK records for a fixed-camera steady-state replay with --crowd-bench off.")
     parser.add_argument("--crowd-texture-size", type=int, choices=(256, 1024, 2048), default=256,
                         help="Square fixture texture size; the crowd geometry and camera are unchanged.")
     parser.add_argument("--crowd-mesh-details", type=int, choices=(8, 64), default=8,
@@ -447,6 +449,10 @@ def main():
         parser.error("--crowd-bench requires split JARs, --evidence-dir and a maid source; do not combine scenarios")
     if args.lod_player_smoke and (not args.server_mod or not args.evidence_dir or args.evidence_dir.exists()):
         parser.error("--lod-player-smoke requires split JARs and a new --evidence-dir")
+    if args.crowd_real_look and (len(args.crowd_real_look) != 6 or args.crowd_bench != "off" or not args.native
+                                 or args.crowd_verify_policy or args.crowd_verify_motion or args.crowd_expect_worker_textures
+                                 or args.crowd_texture_size != 256 or args.crowd_mesh_details != 8):
+        parser.error("--crowd-real-look requires six records, --crowd-bench off and --native without synthetic fixture options")
     if args.crowd_texture_size != 256 and not args.crowd_bench:
         parser.error("--crowd-texture-size requires --crowd-bench")
     if args.crowd_mesh_details != 8 and not args.crowd_bench:
@@ -901,7 +907,10 @@ def run(args, work):
             sound = (assets / "objects" / digest[:2] / digest).read_bytes()
             if hashlib.sha1(sound).hexdigest() != digest:
                 raise RuntimeError(f"Invalid cached audio asset {asset}")
-        if args.crowd_bench:
+        if args.crowd_real_look:
+            from real_crowd import stage_real
+            crowd_subjects = stage_real(serv_dir, client_dirs["ViewerA"], args.crowd_real_look)
+        elif args.crowd_bench:
             from crowd_bench import stage_crowd
             crowd_subjects = stage_crowd(serv_dir, client_dirs["ViewerA"], args.crowd_bench,
                                          args.crowd_verify_motion, args.crowd_texture_size, args.crowd_mesh_details)
@@ -1030,7 +1039,8 @@ def run(args, work):
                 f"-Dshowcase.test.wideMaidTracking={str(bool(args.maid_model)).lower()}",
                  f"-Dshowcase.test.modelMotion={str(args.model_motion).lower()}",
                  f"-Dshowcase.test.crowdMotion={str(args.crowd_verify_motion).lower()}",
-                f"-Dshowcase.test.crowdPolicy={str(args.crowd_verify_policy).lower()}",
+                f"-Dshowcase.test.crowdPolicy={str(args.crowd_verify_policy or bool(args.crowd_real_look)).lower()}",
+                f"-Dshowcase.test.crowdReal={str(bool(args.crowd_real_look)).lower()}",
                 f"-Dshowcase.test.crowdTextureSize={args.crowd_texture_size}",
                 f"-Dshowcase.test.crowdWorkerRetry={str(args.crowd_test_worker_retry).lower()}",
                 f"-Dshowcase.test.crowdMeshDetails={args.crowd_mesh_details}",
@@ -1208,6 +1218,9 @@ def run(args, work):
             print(message, flush=True)
         elif args.old_peer:
             run_old_peer_scenario(args, work, signals, watch, marker, wait_for)
+        elif args.crowd_real_look:
+            from real_crowd import run_real
+            run_real(args, work, signals, watch, marker, wait_for, crowd_subjects)
         elif args.crowd_bench:
             from crowd_bench import run_crowd
             run_crowd(args, work, signals, watch, marker, wait_for, crowd_subjects)
