@@ -985,10 +985,14 @@ def run(args, work):
             if regular_dedicated:
                 wait_for("dedicated fixture passed", (signals / "passed").is_file,
                          [("Server", server_process)], args.timeout)
-                stop_regular_server(server_process)
                 suffix = signals.name.removeprefix("signals")
                 log = work / f"server{suffix}.log"
-                if server_process.returncode or "All dimensions are saved" not in log.read_text(errors="replace"):
+                with log.open("rb") as output:
+                    output.seek(0, os.SEEK_END)
+                    stop_regular_server(server_process)
+                    shutdown = output.read().decode(errors="replace")
+                if (server_process.returncode or "All dimensions are saved" not in shutdown
+                        or "Exception stopping the server" in shutdown):
                     raise RuntimeError("The CFS dedicated server did not stop and save normally")
             elif server_process.wait(timeout=30) != 0 or not (signals / "passed").is_file():
                 raise RuntimeError("Fabric GameTest did not pass")
@@ -1137,7 +1141,31 @@ def run(args, work):
             run_stress(args.stress_rounds, STRESS_PUBLISHERS, work, signals, watch, restart, marker, wait_for, args.timeout)
         else:
             run_scenario(args, work, signals, watch, restart, marker, wait_for)
+        if args.maid_resurrection:
+            # Let player removal settle before world shutdown; CFS chunk tracking can otherwise fail during stop.
+            connected_roles = [role for role, _ in watch[1:]]
+            for role in connected_roles:
+                server_process.stdin.write(f"kick {role} Showcase-stop-fixture\n".encode())
+            server_process.stdin.flush()
+            presence = signals / "server-presence"
+            wait_for("CFS players leave before save", lambda: presence.is_file() and not presence.read_bytes(),
+                     [("Server", server_process)], args.timeout)
+            source, target, model, texture = (signals / "maid-stop-pending").read_text(encoding="utf-8").splitlines()
+            records = serv_dir / "world/openysm_showcase_server/saved-looks"
+            source_path = records / f"maid-{uuid.UUID(source)}.json"
+            target_path = records / f"maid-{uuid.UUID(target)}.json"
+            if not source_path.is_file() or target_path.exists():
+                raise RuntimeError("Maid look must still be pending before the real stop callback")
         finish_server(server_process, signals)
+        if args.maid_resurrection:
+            persisted = json.loads(target_path.read_text(encoding="utf-8"))
+            if (source_path.exists() or persisted.get("model") != model or persisted.get("texture") != texture
+                    or persisted.get("maidDeath", {}).get("subject") != source):
+                raise RuntimeError("Shutdown did not atomically rebind the queued maid appearance")
+            message = "SHUTDOWN REBIND: old record retired; queued appearance committed during the real stop callback.\n"
+            with (work / "scenario.txt").open("a", encoding="utf-8") as scenario_report:
+                scenario_report.write(message)
+            print(message, end="", flush=True)
         if sentinels:
             for _, process in watch[1:]:
                 terminate(process)

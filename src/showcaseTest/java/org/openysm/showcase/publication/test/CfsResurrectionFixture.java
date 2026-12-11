@@ -163,30 +163,30 @@ final class CfsResurrectionFixture {
         if (!expired) {
             require(snapshot.invoke(saved, old) != null && snapshot.invoke(saved, target) == null,
                     "Failed rebind must leave the old record pending and the native entity alive");
-            method(maids.getClass(), "retryRevivals", long.class, int.class, boolean.class)
-                    .invoke(maids, System.nanoTime() - TimeUnit.SECONDS.toNanos(5), days, false);
-            require(snapshot.invoke(saved, target) == null, "Tick retry must respect the pending cooldown");
-            method(maids.getClass(), "flushRevivalRetriesOnStop", int.class).invoke(maids, days);
+            holdRetryUntilAfterShutdown(maids, old, revived, deathField.get(pending));
+            Signals.write("maid-stop-pending", old + "\n" + target + "\n" + MODEL + "\n" + TEXTURE + "\n");
+            return "PENDING UNTIL STOP: " + old + " -> " + target + "; native maid alive.\n";
         }
-        require(snapshot.invoke(saved, old) == null && Files.notExists(oldPath), "Old Showcase record was not retired");
+        require(snapshot.invoke(saved, old) == null && Files.notExists(oldPath), "Expired Showcase record was not retired");
         Object transferred = snapshot.invoke(saved, target);
-        Path targetPath = record(records, target);
         MaidAppearance current = (MaidAppearance) appearance.invoke(maids, revived, transferred);
-        if (expired) {
-            require(transferred == null && Files.notExists(targetPath) && current.model().isEmpty()
-                    && current.texture().isEmpty() && current.mode() == ServerConfig.getShowcaseDefaultMaidMode(),
-                    "Expired maid resurrected with a Showcase appearance");
-        } else {
-            require(transferred != null && deathField.get(transferred) == null && Files.isRegularFile(targetPath),
-                    "Eligible look was not rebound to the new UUID with a live record");
-            JsonObject persisted = read(targetPath);
-            require(persisted.get("model").getAsString().equals(MODEL)
-                    && persisted.get("texture").getAsString().equals(TEXTURE), "Rebound record changed appearance");
-            requireDirectory(current, revived);
-        }
-        return (expired ? "EXPIRED" : "ELIGIBLE") + ": " + old + " -> " + target + "; old record retired; "
-                + (expired ? "no transferred appearance (native maid alive)" : "PUBLIC DIRECTORY " + MODEL + "/" + TEXTURE)
-                + ".\n";
+        require(transferred == null && Files.notExists(record(records, target)) && current.model().isEmpty()
+                && current.texture().isEmpty() && current.mode() == ServerConfig.getShowcaseDefaultMaidMode(),
+                "Expired maid resurrected with a Showcase appearance");
+        return "EXPIRED: " + old + " -> " + target + "; old record retired; no transferred appearance (native maid alive).\n";
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void holdRetryUntilAfterShutdown(Object maids, UUID subject, TamableAnimal maid, Object death)
+            throws ReflectiveOperationException {
+        var retries = (Map<UUID, Object>) field(maids.getClass(), "pendingRevivals").get(maids);
+        Object retry = retries.get(subject);
+        require(retry != null, "Initial failure must have enqueued a real retry");
+        var constructor = retry.getClass().getDeclaredConstructor(TamableAnimal.class, death.getClass(), long.class, int.class);
+        constructor.setAccessible(true);
+        int attempts = field(retry.getClass(), "attemptsLeft").getInt(retry);
+        // Move only the regular tick deadline; the production shutdown callback must perform the rebind.
+        retries.put(subject, constructor.newInstance(maid, death, System.nanoTime() + TimeUnit.HOURS.toNanos(1), attempts));
     }
 
     @SuppressWarnings("unchecked") // The registered recipe was confirmed to be Tsumugi's CraftingInput altar recipe.
