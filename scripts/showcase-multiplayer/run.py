@@ -134,7 +134,8 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
     elif mode == "release-smoke":
         files = [file for file in files if file.name in ("ReleaseProbeClient.java", "Signals.java")]
     elif mode in ("smoke", "handshake"):
-        names = {"ShowcaseGameTest.java", "CfsResurrectionFixture.java", "FixtureClient.java", "Signals.java", "GameTestServerMixin.java"}
+        names = {"ShowcaseGameTest.java", "CfsResurrectionFixture.java", "CfsMaidStorageFixture.java",
+                 "FixtureClient.java", "Signals.java", "GameTestServerMixin.java"}
         if mode == "handshake":
             names.update(("HandshakeFixtureClient.java", "WireTap.java", "ConnectionMixin.java"))
         files = [file for file in files if file.name in names]
@@ -378,6 +379,8 @@ def main():
                         help="With --cfs-mods --maid-item-smoke, verify native death-film altar revival with and without look expiry.")
     parser.add_argument("--maid-crash-recovery", action="store_true",
                         help="With --maid-resurrection, reproduce both save orders across an abrupt isolated JVM restart.")
+    parser.add_argument("--maid-storage-probe", action="store_true",
+                        help="With --cfs-mods --maid-item-smoke, compare native slab and photo storage with a normal world reload.")
     parser.add_argument("--cfs-mods", type=Path, metavar="DIR",
                         help="Stage the CFS source mods read-only for split --maid-item-smoke, --release-smoke, or --experience --bundled-models --model-motion.")
     parser.add_argument("--maid-config-api", type=Path, metavar="PATH",
@@ -414,6 +417,8 @@ def main():
                                        args.coinstall, args.actions, args.experience, args.local_model, args.staged_upload,
                                        args.stress_rounds, args.default_mode, args.restart_policy, args.migrate_policy)):
             parser.error("CFS --maid-item-smoke cannot be combined with another scenario")
+    if args.maid_storage_probe and not (args.cfs_mods and args.maid_item_smoke and not args.maid_resurrection):
+        parser.error("--maid-storage-probe requires --cfs-mods --maid-item-smoke without --maid-resurrection")
     if args.maid_crash_recovery and not args.maid_resurrection:
         parser.error("--maid-crash-recovery requires --maid-resurrection")
     if args.maid_resurrection and not (args.cfs_mods and args.maid_item_smoke):
@@ -963,7 +968,8 @@ def run(args, work):
                     f"server-ip=127.0.0.1\nserver-port={port}\nonline-mode=false\nmax-players={len(roles)}\n"
                     "allow-flight=true\nenable-rcon=false\nenable-query=false\nlevel-type=minecraft:flat\n"
                     "level-seed=249670925\ngenerate-structures=false\nview-distance=6\nsimulation-distance=5\n")
-                mode_options = ["-Dshowcase.test.regularDedicated=true"]
+                mode_options = ["-Dshowcase.test.regularDedicated=true",
+                                f"-Dshowcase.test.maidStorage={str(args.maid_storage_probe).lower()}"]
             else:
                 mode_options = [*(["-Dfabric-api.gametest.filter=openysm-showcase-test:*"] if maid else []),
                                 "-Dfabric-api.gametest", "-Dfabric-api.gametest.disableControl=true",
@@ -1050,6 +1056,15 @@ def run(args, work):
                 (signals / name).unlink(missing_ok=True)
             watch.insert(index, (role, boot_client(role, suffix)))
             wait_for(f"{role} reconnect", (signals / f"joined-{role}").is_file, watch, args.timeout)
+
+        def drain_maid_players():
+            # Let player removal settle before world shutdown; CFS chunk tracking can otherwise fail during stop.
+            for role, _ in watch[1:]:
+                server_process.stdin.write(f"kick {role} Showcase-stop-fixture\n".encode())
+            server_process.stdin.flush()
+            presence = signals / "server-presence"
+            wait_for("CFS players leave before save", lambda: presence.is_file() and not presence.read_bytes(),
+                     [("Server", server_process)], args.timeout)
 
         reboots = 0
 
@@ -1142,6 +1157,20 @@ def run(args, work):
                 with (work / "scenario.txt").open("a", encoding="utf-8") as scenario_report:
                     scenario_report.write(proof)
                 print(proof, end="", flush=True)
+            elif args.maid_storage_probe:
+                marker(signals, "server-action", "maid-storage-prepare")
+                prepared = signals / "maid-storage-prepared"
+                wait_for("native slab and photo capture and release", prepared.is_file, watch, args.timeout)
+                ids = prepared.read_text(encoding="utf-8")
+                drain_maid_players()
+                reboot(joining=initial_roles)
+                marker(signals, "server-action", "maid-storage-check " + ids)
+                report = signals / "maid-storage-report"
+                wait_for("storage markers after normal restart", report.is_file, watch, args.timeout)
+                proof = report.read_text(encoding="utf-8")
+                with (work / "scenario.txt").open("a", encoding="utf-8") as scenario_report:
+                    scenario_report.write(proof)
+                print(proof, end="", flush=True)
         elif args.local_model or args.staged_upload:
             run_local_model(args, work, signals, watch, marker, wait_for)
         elif restart_policy or args.default_mode:
@@ -1158,15 +1187,8 @@ def run(args, work):
             run_stress(args.stress_rounds, STRESS_PUBLISHERS, work, signals, watch, restart, marker, wait_for, args.timeout)
         else:
             run_scenario(args, work, signals, watch, restart, marker, wait_for)
-        if args.maid_resurrection:
-            # Let player removal settle before world shutdown; CFS chunk tracking can otherwise fail during stop.
-            connected_roles = [role for role, _ in watch[1:]]
-            for role in connected_roles:
-                server_process.stdin.write(f"kick {role} Showcase-stop-fixture\n".encode())
-            server_process.stdin.flush()
-            presence = signals / "server-presence"
-            wait_for("CFS players leave before save", lambda: presence.is_file() and not presence.read_bytes(),
-                     [("Server", server_process)], args.timeout)
+        if args.maid_resurrection or args.maid_storage_probe:
+            drain_maid_players()
         if args.maid_resurrection and not args.maid_crash_recovery:
             source, target, model, texture = (signals / "maid-stop-pending").read_text(encoding="utf-8").splitlines()
             records = serv_dir / "world/openysm_showcase_server/saved-looks"

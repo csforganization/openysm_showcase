@@ -44,6 +44,7 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
     @Override
     public void onInitializeServer() {
         if (!Boolean.getBoolean("showcase.test.regularDedicated")) return;
+        if (Boolean.getBoolean("showcase.test.maidStorage")) CfsMaidStorageFixture.register();
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             checkDedicated();
             if (server.usesAuthentication() || !"127.0.0.1".equals(server.getLocalIp())
@@ -124,6 +125,14 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
                 if (!CfsResurrectionFixture.checkCrash(server, java.util.UUID.fromString(ids[1]),
                         java.util.UUID.fromString(ids[2]), java.util.UUID.fromString(ids[3]),
                         java.util.UUID.fromString(ids[4]))) return false;
+            } else if (action.startsWith("maid-storage-")) {
+                if (helper != null || !Boolean.getBoolean("showcase.test.maidStorage")) {
+                    throw new IllegalStateException("Storage probe requires its isolated dedicated fixture");
+                }
+                if (action.equals("maid-storage-prepare")) CfsMaidStorageFixture.prepare(server);
+                else if (action.startsWith("maid-storage-check ")) {
+                    if (!CfsMaidStorageFixture.checkReload(server, action.split(" "))) return false;
+                } else throw new IllegalStateException("Unknown storage probe action");
             } else if (action.startsWith("maid-pace ")) {
                 if (helper == null) throw new IllegalStateException("maid-pace requires the Fabric GameTest fixture");
                 paceMaid(helper, server, action.substring("maid-pace ".length()));
