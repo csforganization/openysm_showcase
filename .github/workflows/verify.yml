@@ -22,12 +22,17 @@ jobs:
           printf '02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239  %s\n' "$RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.15.2" >> "$GITHUB_PATH"
-      - name: Install the pinned Android NDK
-        run: sdkmanager --install 'ndk;28.2.13676358'
+      - name: Install pinned Android NDK r28c
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/android-ndk-r28c-linux.zip"
+          curl -fLsS --retry 3 -o "$archive" https://dl.google.com/android/repository/android-ndk-r28c-linux.zip
+          printf 'dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa552f  %s\n' "$archive" | sha256sum -c --strict
+          unzip -q "$archive" -d "$RUNNER_TEMP"
+          printf 'ANDROID_NDK_HOME=%s\n' "$RUNNER_TEMP/android-ndk-r28c" >> "$GITHUB_ENV"
       - name: Build and verify the Fabric distributions
         shell: bash
         run: |
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           bash scripts/build-native.sh all
           ./gradlew build assembleShowcaseDistributions nativeSmokeTest --no-daemon
           cd build/showcase-distributions
