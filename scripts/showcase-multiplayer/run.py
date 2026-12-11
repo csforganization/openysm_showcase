@@ -115,7 +115,7 @@ def classpath(paths):
 
 
 def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), compile_sides=(), requirements=None,
-                  regular_dedicated=False):
+                  regular_dedicated=False, maid_storage_probe=False):
     api_jars = []
     with zipfile.ZipFile(api) as archive:
         for entry in archive.namelist():
@@ -155,6 +155,8 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
     if regular_dedicated:
         metadata["entrypoints"]["server"] = metadata["entrypoints"].pop("fabric-gametest")
         mixins.pop("server")  # The normal dedicated player limit is set in server.properties.
+        if maid_storage_probe:
+            mixins["server"] = ["MaidRegionProofMixin"]
     if mode == "release-smoke":
         metadata["environment"] = "client"
         metadata["entrypoints"] = {"client": ["org.openysm.showcase.publication.test.ReleaseProbeClient"]}
@@ -745,7 +747,7 @@ def run(args, work):
     # same fixture assertions without replacing the server with GameTestServer.
     regular_dedicated = bool(cfs) and not args.release_smoke
     fixture = build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods, compile_sides, requirements,
-                            regular_dedicated=regular_dedicated)
+                            regular_dedicated=regular_dedicated, maid_storage_probe=args.maid_storage_probe)
     if args.release_smoke:
         if not compile_sides:
             raise RuntimeError("--release-smoke requires split client and server JARs")

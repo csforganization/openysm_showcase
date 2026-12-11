@@ -9,13 +9,16 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.TamableAnimal;
 import net.minecraft.world.item.ItemStack;
@@ -25,12 +28,20 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Test-only marker: compare ordinary world reload with native Tsumugi item storage. */
-final class CfsMaidStorageFixture {
+public final class CfsMaidStorageFixture {
     private static final Identifier MARKER_ID = Identifier.parse("openysm_showcase_test:maid_storage_probe");
+    private static final String WORLD_KEY = "openysm_showcase_test:region_only";
+    private static final AttachmentType<String> WRITE_PROOF = AttachmentRegistry.create(Identifier.parse(WORLD_KEY));
+    private static final Set<UUID> WRITTEN_PROOFS = new HashSet<>(); // test server thread only
+    private static final Map<UUID, String> READ_PROOFS = new ConcurrentHashMap<>();
     private static final AttachmentType<String> MARKER = AttachmentRegistry.createPersistent(MARKER_ID, Codec.STRING);
     private static final InteractionHand HAND = InteractionHand.MAIN_HAND;
     private static final Identifier MAID = id("maid");
@@ -47,8 +58,14 @@ final class CfsMaidStorageFixture {
         var level = server.overworld();
         var owner = owner(server);
 
-        // Take the photo first so the native camera ray can only hit the intended maid.
         var photo = spawn(level, owner, new BlockPos(8, 81, 9), "photo");
+        var slab = spawn(level, owner, new BlockPos(10, 81, 9), "slab");
+        var control = spawn(level, owner, new BlockPos(13, 81, 11), "control");
+        require(server.saveEverything(true, true, true), "Could not flush the original world records");
+        require(WRITTEN_PROOFS.containsAll(List.of(control.getUUID(), slab.getUUID(), photo.getUUID())),
+                "All three original entity records must receive the world-only marker before capture");
+
+        // Aim at the nearest maid so the native camera ray captures the intended target.
         var camera = stack("camera");
         owner.setItemInHand(HAND, camera);
         owner.lookAt(EntityAnchorArgument.Anchor.EYES, photo.getBoundingBox().getCenter());
@@ -57,14 +74,12 @@ final class CfsMaidStorageFixture {
         var photoItem = take(owner, id("photo"));
         var fromPhoto = release(level, owner, photo, photoItem, new BlockPos(6, 80, 11), "photo");
 
-        var slab = spawn(level, owner, new BlockPos(10, 81, 9), "slab");
         owner.setItemInHand(HAND, stack("smart_slab_empty"));
         slab.interact(owner, HAND, Vec3.ZERO);
         require(slab.isRemoved() && BuiltInRegistries.ITEM.getKey(owner.getItemInHand(HAND).getItem())
                 .equals(id("smart_slab_has_maid")), "The native empty slab did not capture its target");
         var fromSlab = release(level, owner, slab, owner.getItemInHand(HAND), new BlockPos(10, 80, 11), "slab");
 
-        var control = spawn(level, owner, new BlockPos(13, 81, 11), "control");
         Signals.write("maid-storage-prepared", idOf(control) + " " + idOf(fromSlab) + " " + idOf(fromPhoto));
     }
 
@@ -81,9 +96,12 @@ final class CfsMaidStorageFixture {
             require(level.getEntity(uuid) instanceof TamableAnimal maid && maid.isAlive() && maid.isOwnedBy(owner)
                             && ((EntityLoadData) maid).isLoadedFromDisk() && path.equals(marker(maid)),
                     "The " + path + " maid did not return from world storage with its marker: " + uuid);
+            String region = READ_PROOFS.get(uuid);
+            require(i == 0 ? path.equals(region) : region == null,
+                    "Unexpected world-only proof for " + path + ": " + region);
             report.append(path).append(": ").append(uuid)
-                    .append(i == 0 ? " kept marker on direct world reload.\n"
-                            : " carried marker through item, fresh spawn and world reload.\n");
+                    .append(i == 0 ? " retained both generic and world-only markers on direct world reload.\n"
+                            : " carried only the generic marker through item, fresh spawn and world reload.\n");
         }
         Signals.write("maid-storage-report", report.toString());
         return true;
@@ -99,14 +117,19 @@ final class CfsMaidStorageFixture {
         maid.setNoAi(true);
         maid.setPersistenceRequired();
         ((AttachmentTarget) maid).setAttached(MARKER, proof);
+        ((AttachmentTarget) maid).setAttached(WRITE_PROOF, proof);
         require(level.addFreshEntity(maid) && !((EntityLoadData) maid).isLoadedFromDisk(), "Expected a fresh maid spawn");
         return maid;
     }
 
     private static TamableAnimal release(ServerLevel level, ServerPlayer owner, TamableAnimal original,
                                           ItemStack item, BlockPos base, String proof) {
-        require(proof.equals(storedMarker(item)) && proof.equals(storedMarker(item.copy())),
-                "Expected the " + proof + " item and its copy to contain the test marker");
+        for (var copy : List.of(item, item.copy())) {
+            var tag = storedData(copy);
+            require(proof.equals(tag.getCompoundOrEmpty(AttachmentTarget.NBT_ATTACHMENT_KEY).getStringOr(MARKER_ID.toString(), ""))
+                            && !tag.contains(WORLD_KEY),
+                    "Expected the " + proof + " item to contain only the generic marker");
+        }
         owner.setItemInHand(HAND, item);
         var hit = new BlockHitResult(Vec3.upFromBottomCenterOf(base, 1), Direction.UP, base, false);
         require(item.getItem().useOn(new UseOnContext(owner, HAND, hit)).consumesAction(), "Release did not consume action: " + proof);
@@ -114,7 +137,8 @@ final class CfsMaidStorageFixture {
                 || !released.isAlive() || !released.isOwnedBy(owner)) {
             throw new IllegalStateException("Native " + proof + " release did not restore the maid UUID and owner");
         }
-        require(proof.equals(marker(released)) && !((EntityLoadData) released).isLoadedFromDisk(),
+        require(proof.equals(marker(released)) && ((AttachmentTarget) released).getAttached(WRITE_PROOF) == null
+                        && !((EntityLoadData) released).isLoadedFromDisk(),
                 "Expected a fresh entity carrying the " + proof + " marker");
         return released;
     }
@@ -123,12 +147,30 @@ final class CfsMaidStorageFixture {
         return ((AttachmentTarget) maid).getAttached(MARKER);
     }
 
-    private static String storedMarker(ItemStack item) {
+    public static void markWorldRecord(Entity entity, CompoundTag tag) {
+        if (entity instanceof TamableAnimal maid) {
+            String proof = ((AttachmentTarget) maid).getAttached(WRITE_PROOF);
+            if (proof != null) {
+                tag.putString(WORLD_KEY, proof);
+                WRITTEN_PROOFS.add(maid.getUUID());
+            }
+        }
+    }
+
+    public static void observeWorldRecords(CompoundTag chunk) {
+        for (var tag : chunk.getListOrEmpty("Entities")) {
+            if (tag instanceof CompoundTag entity && entity.contains(WORLD_KEY)) {
+                entity.read("UUID", UUIDUtil.CODEC).ifPresent(uuid -> READ_PROOFS.put(uuid, entity.getStringOr(WORLD_KEY, "")));
+            }
+        }
+    }
+
+    private static CompoundTag storedData(ItemStack item) {
         try {
             var owner = Class.forName("com.github.tartaricacid.touhoulittlemaid.init.InitDataComponent");
             var component = (DataComponentType<?>) owner.getField("MAID_INFO").get(null);
-            if (!(item.get(component) instanceof CustomData data)) return "";
-            return data.copyTag().getCompoundOrEmpty(AttachmentTarget.NBT_ATTACHMENT_KEY).getStringOr(MARKER_ID.toString(), "");
+            if (!(item.get(component) instanceof CustomData data)) throw new IllegalStateException("Missing native maid item data");
+            return data.copyTag();
         } catch (ReflectiveOperationException failure) {
             throw new IllegalStateException("Could not inspect Tsumugi's item data component", failure);
         }
