@@ -43,7 +43,10 @@ public final class CfsMaidStorageFixture {
     private static final String WORLD_KEY = "openysm_showcase_test:region_only";
     private static final AttachmentType<String> WRITE_PROOF = AttachmentRegistry.create(Identifier.parse(WORLD_KEY));
     private static final Set<UUID> WRITTEN_PROOFS = new HashSet<>(); // test server thread only
-    private static final AttachmentType<String> READ_PROOF = AttachmentRegistry.create(
+    private record RegionProof(UUID writer, String marker) {}
+
+    private static final UUID WRITER = UUID.randomUUID();
+    private static final AttachmentType<RegionProof> READ_PROOF = AttachmentRegistry.create(
             Identifier.parse("openysm_showcase_test:region_read"));
     private static final ThreadLocal<ServerLevel> REGION_DECODE = new ThreadLocal<>();
     private static final AttachmentType<String> MARKER = AttachmentRegistry.createPersistent(MARKER_ID, Codec.STRING);
@@ -58,6 +61,7 @@ public final class CfsMaidStorageFixture {
         var version = FabricLoader.getInstance().getModContainer("touhou_little_maid").orElseThrow()
                 .getMetadata().getVersion().getFriendlyString();
         require(version.equals("1.0.24+mc26.2"), "Storage fixture requires Tsumugi 1.0.24+mc26.2");
+        Signals.write("maid-storage-writer", WRITER.toString());
     }
 
     static boolean prepare(MinecraftServer server) {
@@ -109,7 +113,10 @@ public final class CfsMaidStorageFixture {
         // Wait for the players' overworld chunk and the forced Nether chunk to finish loading entities.
         if (!level.areEntitiesLoaded(ChunkPos.ZERO.pack()) || !nether.areEntitiesLoaded(ChunkPos.ZERO.pack())) return false;
         var owner = owner(server);
-        var report = new StringBuilder("CFS Tsumugi 1.0.24+mc26.2; normal stop and world reload.\n");
+        UUID previousWriter = UUID.fromString(ids[7]);
+        require(!WRITER.equals(previousWriter), "Reload must run in a different JVM");
+        var report = new StringBuilder("CFS Tsumugi 1.0.24+mc26.2; normal world reload, writer ")
+                .append(previousWriter).append(", reader ").append(WRITER).append(".\n");
         var paths = List.of("control", "slab", "photo", "mounted");
         for (int i = 0; i < paths.size(); i++) {
             var uuid = UUID.fromString(ids[i + 1]);
@@ -120,8 +127,8 @@ public final class CfsMaidStorageFixture {
             }
             boolean mounted = path.equals("mounted");
             boolean carriedByItem = path.equals("slab") || path.equals("photo");
-            String region = ((AttachmentTarget) maid).getAttached(READ_PROOF);
-            require(carriedByItem ? region == null : path.equals(region),
+            RegionProof region = ((AttachmentTarget) maid).getAttached(READ_PROOF);
+            require(carriedByItem ? region == null : new RegionProof(previousWriter, path).equals(region),
                     "Unexpected world-only proof for " + path + ": " + region);
             if (mounted) {
                 Entity vehicle = maid.getVehicle();
@@ -134,7 +141,7 @@ public final class CfsMaidStorageFixture {
                             : mounted ? " retained both markers in its original minecart passenger record.\n"
                             : " retained both markers on direct world reload.\n");
         }
-        checkDestination(level, nether, owner, UUID.fromString(ids[6]), report);
+        checkDestination(level, nether, owner, UUID.fromString(ids[6]), previousWriter, report);
         Signals.write("maid-storage-report", report.toString());
         return true;
     }
@@ -157,12 +164,12 @@ public final class CfsMaidStorageFixture {
     }
 
     private static void checkDestination(ServerLevel source, ServerLevel destination, ServerPlayer owner, UUID uuid,
-                                         StringBuilder report) {
+                                         UUID previousWriter, StringBuilder report) {
         if (!(destination.getEntity(uuid) instanceof TamableAnimal maid) || !maid.isAlive() || !sameOwner(maid, owner)
                 || !((EntityLoadData) maid).isLoadedFromDisk() || !TRANSFER.equals(marker(maid)) || source.getEntity(uuid) != null) {
             throw new IllegalStateException("The transferred maid did not return only in its destination: " + uuid);
         }
-        require(TRANSFER.equals(((AttachmentTarget) maid).getAttached(READ_PROOF)),
+        require(new RegionProof(previousWriter, TRANSFER).equals(((AttachmentTarget) maid).getAttached(READ_PROOF)),
                 "The destination record did not retain the world-only marker");
         report.append(TRANSFER).append(": ").append(uuid)
                 .append(" retained the world-only marker after Fabric's automatic handoff and Nether reload.\n");
@@ -223,7 +230,10 @@ public final class CfsMaidStorageFixture {
         if (entity instanceof TamableAnimal maid) {
             String proof = ((AttachmentTarget) maid).getAttached(WRITE_PROOF);
             if (proof != null) {
-                tag.putString(WORLD_KEY, proof);
+                var record = new CompoundTag();
+                record.putString("writer", WRITER.toString());
+                record.putString("marker", proof);
+                tag.put(WORLD_KEY, record);
                 WRITTEN_PROOFS.add(maid.getUUID());
             }
         }
@@ -257,7 +267,20 @@ public final class CfsMaidStorageFixture {
     public static void observeWorldEntity(Level level, ValueInput input, Entity entity) {
         if (REGION_DECODE.get() != level || !(entity instanceof TamableAnimal maid)
                 || !MAID.equals(BuiltInRegistries.ENTITY_TYPE.getKey(maid.getType()))) return;
-        input.getString(WORLD_KEY).ifPresent(proof -> ((AttachmentTarget) maid).setAttached(READ_PROOF, proof));
+        var record = input.child(WORLD_KEY).orElse(null);
+        if (record == null) return;
+        String marker = record.getStringOr("marker", "");
+        UUID writer;
+        try {
+            writer = UUID.fromString(record.getStringOr("writer", ""));
+        } catch (IllegalArgumentException invalid) {
+            return;
+        }
+        if (marker.isEmpty()) return;
+        var target = (AttachmentTarget) maid;
+        // Reading is not consumption: retain the marker for another save if left pending.
+        target.setAttached(WRITE_PROOF, marker);
+        if (!WRITER.equals(writer)) target.setAttached(READ_PROOF, new RegionProof(writer, marker));
     }
 
     private static CompoundTag storedData(ItemStack item) {

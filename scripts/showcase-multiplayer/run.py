@@ -1164,15 +1164,17 @@ def run(args, work):
                 prepared = signals / "maid-storage-prepared"
                 wait_for("native slab and photo capture and release", prepared.is_file, watch, args.timeout)
                 ids = prepared.read_text(encoding="utf-8")
-                drain_maid_players()
-                reboot(joining=initial_roles)
-                marker(signals, "server-action", "maid-storage-check " + ids)
-                report = signals / "maid-storage-report"
-                wait_for("storage markers after normal restart", report.is_file, watch, args.timeout)
-                proof = report.read_text(encoding="utf-8")
-                with (work / "scenario.txt").open("a", encoding="utf-8") as scenario_report:
-                    scenario_report.write(proof)
-                print(proof, end="", flush=True)
+                for attempt in (1, 2):
+                    writer = uuid.UUID((signals / "maid-storage-writer").read_text(encoding="utf-8"))
+                    drain_maid_players()
+                    reboot(joining=initial_roles)
+                    marker(signals, "server-action", f"maid-storage-check {ids} {writer}")
+                    report = signals / "maid-storage-report"
+                    wait_for(f"storage markers after normal restart {attempt}", report.is_file, watch, args.timeout)
+                    proof = report.read_text(encoding="utf-8")
+                    with (work / "scenario.txt").open("a", encoding="utf-8") as scenario_report:
+                        scenario_report.write(proof)
+                    print(proof, end="", flush=True)
         elif args.local_model or args.staged_upload:
             run_local_model(args, work, signals, watch, marker, wait_for)
         elif restart_policy or args.default_mode:
