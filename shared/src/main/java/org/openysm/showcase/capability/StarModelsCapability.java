@@ -7,11 +7,14 @@ import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.world.entity.player.Player;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.Optional;
 import java.util.Set;
 
 public class StarModelsCapability {
+    private static final int MAX_FAVORITES = 512;
+    private static final int MAX_KEY_BYTES = 1024;
 
     private Set<String> starModels = Sets.newHashSet();
 
@@ -21,6 +24,13 @@ public class StarModelsCapability {
 
     public void addModel(String str) {
         this.starModels.add(str);
+    }
+
+    /** For new UI and network writes only; saved and synced legacy entries are preserved as-is. */
+    public boolean tryAddFavorite(String key) {
+        if (key == null || key.isEmpty() || key.length() > MAX_KEY_BYTES || starModels.size() >= MAX_FAVORITES
+                || key.getBytes(StandardCharsets.UTF_8).length > MAX_KEY_BYTES) return false;
+        return starModels.add(key);
     }
 
     public void copyFrom(StarModelsCapability other) {

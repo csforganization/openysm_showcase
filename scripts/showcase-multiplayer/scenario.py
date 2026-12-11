@@ -464,6 +464,12 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
         client(private, "experience-pick directory apply")
         wait("the directory choice is confirmed on the first click", lambda: get(private, "viewerAKind") == "DIRECTORY"
              and get(private, "viewerAModel") == "directory-fixture" and bool(get(private, "viewerATexture")))
+        client(private, "model-menu directory-favorite")
+        client(private, "toggle-favorite directory-add")
+        wait("the real star button bookmarks the directory card", lambda: get(private, "favoriteDirectoryFixture") == "true")
+        client(private, "toggle-favorite directory-remove")
+        wait("the real star button removes the directory bookmark", lambda: get(private, "favoriteDirectoryFixture") == "false")
+        note("The real star button added and removed the selected directory model bookmark.")
         client(staff, "admin-refresh directory")
         wait("saved custom and directory models are listed", lambda:
              set(get(staff, "roster").split(",")) == {"Publisher:true:CUSTOM:showcase-fixture",

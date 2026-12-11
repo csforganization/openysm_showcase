@@ -130,7 +130,7 @@ public final class ServerDirectoryPackets {
     private static void setStarModel(C2SSetStarModelPacket message, ServerPlayer sender) {
         StarModelsCapability.get(sender).ifPresent(cap -> {
             if (message.isAdd()) {
-                cap.addModel(message.modelId());
+                cap.tryAddFavorite(message.modelId());
             } else {
                 cap.removeModel(message.modelId());
             }

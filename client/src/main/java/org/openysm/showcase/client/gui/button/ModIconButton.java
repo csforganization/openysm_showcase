@@ -66,8 +66,7 @@ public class ModIconButton extends FlatColorButton {
                     removeFavorite(stars, key);
                     removeFavorite(stars, ClientModelCatalog.legacyLocalFavoriteKey(id));
                     ClientModelManager.legacyBundledFavorites(id).forEach(alias -> removeFavorite(stars, alias));
-                } else {
-                    stars.addModel(key);
+                } else if (stars.tryAddFavorite(key)) {
                     YSMChannelClientImpl.sendToServer(C2SSetStarModelPacket.add(key));
                 }
             });

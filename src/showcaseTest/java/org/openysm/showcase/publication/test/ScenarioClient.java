@@ -219,6 +219,7 @@ public final class ScenarioClient implements ClientModInitializer {
                         ? ClientModelCatalog.displayPath(selfCapability.getModelId()) : "").append('\n')
                 .append("favoriteLocalCard=").append(ClientModelCatalog.isFavorite(MODEL, false, favorites::containsModel)).append('\n')
                 .append("favoriteDirectoryCard=").append(ClientModelCatalog.isFavorite(MODEL_PATH, true, favorites::containsModel)).append('\n')
+                .append("favoriteDirectoryFixture=").append(ClientModelCatalog.isFavorite("directory-fixture", true, favorites::containsModel)).append('\n')
                 .append("syntheticLocalFolder=").append(syntheticLocalFolder).append('\n')
                 .append("modelCollisionSafe=").append(!ClientModelManager.hasLocalShowcaseSource(MODEL_PATH)
                         && ClientModelManager.hasLocalShowcaseSource(MODEL)).append('\n')
