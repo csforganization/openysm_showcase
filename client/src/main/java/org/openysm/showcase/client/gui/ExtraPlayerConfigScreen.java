@@ -19,6 +19,8 @@ import org.openysm.showcase.internal.gui.components.IntegerOptionRow;
 import org.openysm.showcase.internal.gui.components.SliderOptionRow;
 
 import java.util.List;
+import java.util.function.BooleanSupplier;
+import java.util.stream.Stream;
 
 public class ExtraPlayerConfigScreen extends OptionScreen {
     private static final SystemToast.SystemToastId SAVE_FAILED = new SystemToast.SystemToastId();
@@ -38,17 +40,29 @@ public class ExtraPlayerConfigScreen extends OptionScreen {
                 .bounds(panelRight - buttonWidth - 2, panelTop + 1, buttonWidth, 16).build());
     }
 
+    private Stream<OptionRow<?>> rows() {
+        return groups.stream().flatMap(group -> group.getRows().stream());
+    }
+
+    private static boolean hasValidDraft(OptionRow<?> row) {
+        return !(row instanceof IntegerOptionRow integerRow) || integerRow.isValid();
+    }
+
     @Override
     protected boolean canApply() {
-        return groups.stream().flatMap(group -> group.getRows().stream())
-                .noneMatch(row -> row instanceof IntegerOptionRow integerRow && !integerRow.isValid());
+        return rows().filter(OptionRow::isShown).allMatch(ExtraPlayerConfigScreen::hasValidDraft);
+    }
+
+    @Override
+    protected boolean anyDirty() {
+        return rows().filter(ExtraPlayerConfigScreen::hasValidDraft).anyMatch(row -> row.getOption().isDirty());
     }
 
     @Override
     protected boolean onApply() {
         if (!canApply()) return false;
-        var options = groups.stream().flatMap(group -> group.getRows().stream())
-                .<Option<?>>map(OptionRow::getOption).toList();
+        // A collapsed, unfinished number stays a draft, not a config value or an invisible save error.
+        var options = rows().filter(ExtraPlayerConfigScreen::hasValidDraft).<Option<?>>map(OptionRow::getOption).toList();
         try {
             Option.applyAndSave(options, GeneralConfig::save);
             return true;
@@ -102,6 +116,11 @@ public class ExtraPlayerConfigScreen extends OptionScreen {
                 .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("disable_external_first_person_anim", GeneralConfig.DISABLE_EXTERNAL_FP_ANIM)));
 
         Component megabytes = Component.literal("MB");
+        var lod = Option.ofBoolean("lod_optimization", GeneralConfig.LOD_OPTIMIZATION);
+        BooleanSupplier showLod = lod::get;
+        Component models = Component.translatable("gui.openysm_showcase.config.lod_models");
+        Component blocks = Component.translatable("gui.openysm_showcase.config.lod_blocks");
+        Component fps = Component.literal("FPS");
         OptionGroup performance = new OptionGroup("performance")
                 .add(new IntegerOptionRow(0, 0, 0, 22, "showcase_model_memory", GeneralConfig.SHOWCASE_MODEL_MEMORY_MB,
                         megabytes, megabytes))
@@ -109,7 +128,16 @@ public class ExtraPlayerConfigScreen extends OptionScreen {
                         Component.translatable("gui.openysm_showcase.config.cache_days"),
                         Component.translatable("gui.openysm_showcase.config.cache_forever")))
                 .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("lazy_model_loading", GeneralConfig.LAZY_MODEL_LOADING)))
-                .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("use_compatibility_renderer", GeneralConfig.USE_COMPATIBILITY_RENDERER)));
+                .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("use_compatibility_renderer", GeneralConfig.USE_COMPATIBILITY_RENDERER)))
+                .add(new BooleanOptionRow(0, 0, 0, 22, lod))
+                .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("lod_animation", GeneralConfig.LOD_ANIMATION)).visibleWhen(showLod))
+                .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("lod_geometry", GeneralConfig.LOD_GEOMETRY)).visibleWhen(showLod))
+                .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("lod_crowd_trigger", GeneralConfig.LOD_CROWD_TRIGGER)).visibleWhen(showLod))
+                .add(new IntegerOptionRow(0, 0, 0, 22, "lod_crowd_count", GeneralConfig.LOD_CROWD_COUNT, models, models).visibleWhen(showLod))
+                .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("lod_distance_trigger", GeneralConfig.LOD_DISTANCE_TRIGGER)).visibleWhen(showLod))
+                .add(new IntegerOptionRow(0, 0, 0, 22, "lod_distance_blocks", GeneralConfig.LOD_DISTANCE_BLOCKS, blocks, blocks).visibleWhen(showLod))
+                .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("lod_fps_trigger", GeneralConfig.LOD_FPS_TRIGGER)).visibleWhen(showLod))
+                .add(new IntegerOptionRow(0, 0, 0, 22, "lod_min_fps", GeneralConfig.LOD_MIN_FPS, fps, fps).visibleWhen(showLod));
 
         OptionGroup misc = new OptionGroup("misc")
                 .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("print_animation_roulette_msg", GeneralConfig.PRINT_ANIMATION_ROULETTE_MSG)))

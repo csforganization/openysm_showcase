@@ -7,8 +7,20 @@ import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 
+import java.util.function.BooleanSupplier;
+
 public abstract class OptionRow<T> extends AbstractWidget {
     protected final Option<T> option;
+    private BooleanSupplier visibility;
+
+    public OptionRow<T> visibleWhen(BooleanSupplier condition) {
+        this.visibility = condition;
+        return this;
+    }
+
+    public boolean isShown() {
+        return visibility == null || visibility.getAsBoolean();
+    }
 
     protected OptionRow(int x, int y, int width, int height, Option<T> option) {
         super(x, y, width, height, option == null ? Component.empty() : option.getLabel());

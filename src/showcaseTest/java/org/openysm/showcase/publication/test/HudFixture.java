@@ -31,6 +31,9 @@ final class HudFixture {
     private static final String FIRST_PERSON = "enable_first_person_appearance";
     private static final String MODEL_MEMORY = "showcase_model_memory";
     private static final String CACHE_EXPIRY = "showcase_cache_expiry";
+    private static final String LOD = "lod_optimization";
+    private static final String[] LOD_SETTINGS = {"lod_animation", "lod_geometry", "lod_crowd_trigger",
+            "lod_crowd_count", "lod_distance_trigger", "lod_distance_blocks", "lod_fps_trigger", "lod_min_fps"};
 
     private HudFixture() {}
 
@@ -113,6 +116,7 @@ final class HudFixture {
                 screen.typePerformance(MODEL_MEMORY, "64");
                 screen.typePerformance(CACHE_EXPIRY, "0");
                 screen.checkPerformance(64, 0);
+                screen.editLod(client);
             }
             case "save" -> {
                 screen.draft("general", "sound_volume", 63.0);
@@ -120,6 +124,9 @@ final class HudFixture {
                 screen.checkPerformance(64, 0);
                 screen.typePerformance(CACHE_EXPIRY, "7");
                 screen.checkPerformance(64, 7);
+                screen.checkLod(true);
+                screen.togglePerformance(LOD);
+                screen.checkLod(false);
             }
             case "cancel" -> {
                 var volume = screen.option("general", "sound_volume");
@@ -143,6 +150,8 @@ final class HudFixture {
             screen.checkPerformance(64, 0);
             check(!screen.option("performance", MODEL_MEMORY).isDirty() && !screen.option("performance", CACHE_EXPIRY).isDirty(),
                     "Apply did not commit the performance drafts");
+            screen.checkLod(true);
+            for (String key : LOD_SETTINGS) check(!screen.option("performance", key).isDirty(), "Apply left a dirty LOD draft: " + key);
         }
     }
 
@@ -160,6 +169,12 @@ final class HudFixture {
                 "Apply lost the enum setting");
         check(screen.option("general", "sound_volume").get().equals(63.0), "Save lost sound volume or a draft leaked");
         screen.checkPerformance(64, 7);
+        screen.showPerformance();
+        screen.checkLod(false);
+        screen.togglePerformance(LOD);
+        screen.checkLod(true);
+        clickCenter(screen, widget(screen, "gui.openysm_showcase.config.undo"));
+        screen.checkLod(false);
         client.gui.setScreen(null);
     }
 
@@ -186,8 +201,25 @@ final class HudFixture {
             check(activeGroup == tab.getGroup(), "Performance tab did not open");
         }
 
-        void typePerformance(String key, String value) {
+        private OptionRow<?> showPerformanceRow(String key) {
             var row = optionRow("performance", key);
+            check(activeRows.contains(row), "Hidden/inactive performance row: " + key);
+            int center = row.getY() + row.getHeight() / 2;
+            // Settle the scroll offset immediately so controls can be clicked in a single fixture tick.
+            if (center - rowScrollDisplay < rowAreaTop || center - rowScrollDisplay >= rowAreaBottom) {
+                rowScrollOffset = Math.clamp(center - (rowAreaTop + rowAreaBottom) / 2, 0, maxRowScroll);
+                rowScrollDisplay = rowScrollOffset;
+            }
+            return row;
+        }
+
+        void togglePerformance(String key) {
+            var row = showPerformanceRow(key);
+            click(this, row.getRight() - 12, row.getY() + row.getHeight() / 2.0 - rowScrollDisplay);
+        }
+
+        void typePerformance(String key, String value) {
+            var row = showPerformanceRow(key);
             // The field is right-aligned, just to the left of its unit label.
             click(this, row.getRight() - 64, row.getY() + row.getHeight() / 2.0 - rowScrollDisplay);
             check(getFocused() == row, "Could not focus the performance field " + key);
@@ -196,6 +228,55 @@ final class HudFixture {
             for (int point : value.codePoints().toArray()) {
                 check(charTyped(new CharacterEvent(point)), "Could not type into " + key);
             }
+        }
+
+        private void checkLodRows(boolean expanded) {
+            check(Boolean.valueOf(expanded).equals(option("performance", LOD).get()), "Unexpected LOD master value");
+            for (String key : LOD_SETTINGS) {
+                check(activeRows.contains(optionRow("performance", key)) == expanded, "Unexpected LOD row visibility: " + key);
+            }
+        }
+
+        void checkLod(boolean expanded) {
+            checkLodRows(expanded);
+            checkLodValues(false, false, true, false, true, 11, 27, 48);
+        }
+
+        private void checkLodValues(boolean animation, boolean geometry, boolean crowd, boolean distance, boolean fps,
+                                    int count, int blocks, int minimumFps) {
+            Object[] expected = {animation, geometry, crowd, count, distance, blocks, fps, minimumFps};
+            for (int i = 0; i < expected.length; i++) {
+                String key = LOD_SETTINGS[i];
+                check(expected[i].equals(option("performance", key).get()), "Unexpected LOD value: " + key);
+            }
+        }
+
+        void editLod(Minecraft client) {
+            checkLodRows(false);
+            togglePerformance(LOD);
+            checkLodRows(true);
+            checkLodValues(true, true, true, true, true, 8, 20, 30);
+            for (String key : new String[]{"lod_animation", "lod_geometry", "lod_distance_trigger"}) togglePerformance(key);
+            togglePerformance("lod_crowd_trigger");
+            check(Boolean.FALSE.equals(option("performance", "lod_crowd_trigger").get()), "Crowd toggle did not change");
+            togglePerformance("lod_crowd_trigger");
+            togglePerformance("lod_fps_trigger");
+            check(Boolean.FALSE.equals(option("performance", "lod_fps_trigger").get()), "FPS toggle did not change");
+            togglePerformance("lod_fps_trigger");
+            typePerformance("lod_crowd_count", "11");
+            typePerformance("lod_distance_blocks", "27");
+            rejectPerformance(client, "lod_min_fps", "241");
+            togglePerformance(LOD);
+            checkLodRows(false);
+            check(canApply(), "Hidden unfinished LOD input blocked other settings");
+            togglePerformance(LOD);
+            checkLodRows(true);
+            check(option("performance", "lod_min_fps").get() == null && !canApply(), "Collapsed invalid LOD draft was lost");
+            typePerformance("lod_min_fps", "48");
+            togglePerformance(LOD);
+            checkLod(false);
+            togglePerformance(LOD);
+            checkLod(true);
         }
 
         void checkPerformance(int memory, int expiry) {

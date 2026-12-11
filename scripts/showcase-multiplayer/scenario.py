@@ -1248,6 +1248,13 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
     def client_config():
         return tomllib.loads(config_path.read_text(encoding="utf-8"))
 
+    def verify_lod_config(config, master):
+        expected = {"LodOptimization": master, "LodAnimation": False, "LodGeometry": False,
+                    "LodCrowdTrigger": True, "LodCrowdCount": 11, "LodDistanceTrigger": False,
+                    "LodDistanceBlocks": 27, "LodFpsTrigger": True, "LodMinFps": 48}
+        require(all(config["general"].get(key) == value for key, value in expected.items()),
+                f"LOD master, modes or thresholds did not persist: {config['general']}")
+
     def verify_settings_controls():
         require(client_config()["general"]["EnableFirstPersonAppearance"] is False, "Fresh client first-person appearance was enabled")
         send(viewer, "settings-disclaimer")
@@ -1264,8 +1271,10 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
                 "Apply did not persist settings across groups")
         require((applied["general"]["ShowcaseModelMemoryMB"], applied["general"]["ShowcaseCacheExpiryDays"]) == (64, 0),
                 "Apply did not persist both performance settings")
+        verify_lod_config(applied, True)
         send(viewer, "settings-edit save")
         saved_config = client_config()
+        verify_lod_config(saved_config, False)
         require(saved_config["general"]["SoundVolume"] == 63, "Save did not persist the configure-only edit")
         require((saved_config["general"]["ShowcaseModelMemoryMB"], saved_config["general"]["ShowcaseCacheExpiryDays"]) == (64, 7),
                 "Save did not persist the revised cache expiry")
@@ -1274,6 +1283,7 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
         send(viewer, "settings-read saved")
         note("First-person appearance defaulted off. Its checkbox and Apply wrote the client TOML. Undo and Cancel discarded drafts.")
         note("The performance fields accepted keyboard input at 320x200, rejected invalid drafts, applied 64 MB and no time expiry, and reopened with the saved 64 MB and 7 days.")
+        note("The LOD master expanded/collapsed both modes and three trigger controls; hidden drafts survived and the TOML reloaded 11 models, 27 blocks, and 48 FPS.")
 
     await_state("three upgraded clients ready", lambda: all(state(role).get("ready") == "1" for role in (PUBLISHER, *VIEWERS)))
     if args.settings_only:
@@ -1285,7 +1295,8 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
         require((client_config()["general"]["ShowcaseModelMemoryMB"],
                  client_config()["general"]["ShowcaseCacheExpiryDays"]) == (64, 7),
                 "Performance settings did not survive a fresh client JVM")
-        note("A fresh client JVM read the saved 64 MB and 7-day settings through the game panel.")
+        verify_lod_config(client_config(), False)
+        note("A fresh client JVM read the saved model budget, cache expiry, and collapsed LOD settings through the game panel.")
         return
     assert_legacy_config_hashes(work, signals)
     require_legacy_configs_unchanged(work)

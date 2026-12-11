@@ -230,9 +230,20 @@ public abstract class OptionScreen extends Screen {
             tabScrollOffset = Mth.clamp(tabScrollOffset, 0, maxTabScroll);
         }
 
+        layoutRows();
+    }
+
+    private void layoutRows() {
+        if (activeGroup == null) return;
+        activeRows.clear();
         int rowY = rowAreaTop;
         int rowW = rowAreaRight - rowAreaLeft;
-        for (OptionRow<?> template : group.getRows()) {
+        for (OptionRow<?> template : activeGroup.getRows()) {
+            if (!template.isShown()) {
+                template.closeOverlay();
+                if (getFocused() == template) setFocused(null);
+                continue;
+            }
             template.setX(rowAreaLeft);
             template.setY(rowY);
             template.setWidth(rowW);
@@ -269,7 +280,10 @@ public abstract class OptionScreen extends Screen {
     }
 
     protected void onUndo() {
-        if (activeGroup != null) activeGroup.undo();
+        if (activeGroup != null) {
+            activeGroup.undo();
+            layoutRows();
+        }
     }
 
     @Override
@@ -504,6 +518,7 @@ public abstract class OptionScreen extends Screen {
                 if (row.mouseClicked(translated, doubleClick)) {
                     setFocused(row);
                     setDragging(true);
+                    layoutRows();
                     return true;
                 }
             }
