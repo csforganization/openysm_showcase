@@ -12,6 +12,7 @@ import org.openysm.showcase.client.animation.predicate.ArmorPredicate;
 import org.openysm.showcase.client.entity.LivingAnimatable;
 import org.openysm.showcase.client.event.ClientTickEvent;
 import org.openysm.showcase.client.model.ModelAssembly;
+import org.openysm.showcase.client.model.processor.ControllerRoots;
 import org.openysm.showcase.geckolib3.core.AnimatableEntity;
 import org.openysm.showcase.geckolib3.core.builder.ILoopType;
 import org.openysm.showcase.geckolib3.core.controller.CompositeAnimationController;
@@ -218,6 +219,8 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
         String maidKey = "maid." + slot;
         String playerKey = "player." + slot;
         String key = hasAuthoring(maidKey) ? maidKey : playerKey;
+        // Resolve namespace priority first: only the chosen controller's parent can own this slot.
+        if (ControllerRoots.isDeclaredChild(key, getModelAssembly().getAnimationBundle().getAnimationEntries())) return;
         addAnimationController(new CompositeAnimationController<>(this, key, transition, predicate));
     }
 

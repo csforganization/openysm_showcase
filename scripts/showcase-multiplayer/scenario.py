@@ -2692,7 +2692,8 @@ def make_maid_models(instance, sound):
                           "cubes": [{"origin": [-2, 10, -2], "size": [4, 4, 4], "uv": [0, 0]}]})
             if name == "maid-a":
                 bones.append({"name": "SeatLocator", "parent": support, "pivot": [0, 10, 0]})
-            for probe in ("health_probe", "roaming_probe", "number_probe", "string_probe"):
+            for probe in ("health_probe", "roaming_probe", "number_probe", "string_probe",
+                          "maid_child_probe", "fallback_child_probe", "dotted_root_probe", "shadowed_probe"):
                 bones.append({"name": probe, "pivot": [0, 0, 0]})
             path.write_text(json.dumps(geometry))
         extra_path = folder / "extra.animation.json"
@@ -2736,6 +2737,24 @@ def make_maid_models(instance, sound):
             for bone, expr in probes.items():
                 clip["bones"][bone] = {"position": [expr, 0, 0]}
         extra_path.write_text(json.dumps(extra))
+        for clip, offset in (("maid_child", 2), ("fallback_child", 3), ("dotted_root", 4), ("shadowed", 5)):
+            motions[clip] = {"loop": True, "animation_length": 1, "bones": {clip + "_probe": {"position": [offset, 0, 0]}}}
+
+        def seated(entry):
+            return {"initial_state": "idle", "states": {
+                "idle": {"transitions": [{entry: "tlm.is_sitting"}]},
+                entry: {"transitions": [{"idle": "!tlm.is_sitting"}]}}}
+
+        def looping(clip):
+            return {"initial_state": "play", "states": {"play": {"animations": [clip]}}}
+        (folder / "slots.controller.json").write_text(json.dumps({"format_version": "1.10.0", "animation_controllers": {
+            "maid.post_main_fixture": seated("ysm-entry-seat"),
+            "maid.post_main_fixture.seat": looping("maid_child"),
+            "player.post_main_fixture": looping("shadowed"),
+            "player.parallel_fixture": seated("ysm-entry-seat.deep"),
+            "player.parallel_fixture.seat.deep": looping("fallback_child"),
+            "maid.post_main_fixture.independent": looping("dotted_root"),
+        }}))
         (folder / "main.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": motions}))
         (folder / "arrow.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": {
             "arrow_pose": {"loop": True, "animation_length": 1, "bones": {
@@ -2755,6 +2774,7 @@ def make_maid_models(instance, sound):
                                                              "Cobalt": "v.fixture_radio = 'cobalt';"}}]}]},
             "files": {"player": {"model": {"main": "main.json", "arm": "arm.json"},
                                  "texture": ["surface.png", "accent.png"],
+                                 "animation_controllers": ["slots.controller.json"],
                                  "animation": {"main": "main.animation.json", "extra": "extra.animation.json"}},
                       "projectiles": {"minecraft:arrow": {"model": "main.json", "texture": "accent.png",
                                                            "animation": "arrow.animation.json", "controller": "arrow.controller.json"}}},
@@ -3048,15 +3068,32 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
                 note(f"{role} {description}: no matching submitted frames over {time.monotonic() - began:.2f}s.")
         return coverage
 
+    def check_slots(role, stage, seated):
+        keys = ("maid_child_probe0", "fallback_child_probe0", "dotted_root_probe0", "shadowed_probe0")
+        expected = (2, 3, 4, 0) if seated else (0, 0, 4, 0)
+        def matches():
+            report = state(role)
+            return report.get("sitting0") == str(seated).lower() and all(
+                abs(abs(float(report.get(key, "nan"))) - value) < 0.05 for key, value in zip(keys, expected))
+        try:
+            wait(f"{role} maid slots {stage} match {expected}", matches, 8)
+        finally:
+            report = state(role)
+            note(f"{role} {stage} sitting={report.get('sitting0')} maid/fallback/dotted/shadowed: "
+                 f"{tuple(report.get(key) for key in keys)}")
+
     idle_y = sample_roll(owner, "idle", 0.16, 0.72, covered="footWorldY0")
+    check_slots(owner, "LOCAL idle", False)
     server("maid-sit")
     sit_y = sample_roll(owner, "seated on the floor", 1.57, 1.94, sitting=True, covered="footWorldY0")
+    check_slots(owner, "LOCAL seated", True)
     require(all(abs(y - 0.135) < 0.04 for y, _ in idle_y)
             and all(abs(y) < 0.04 and abs(lift + 6.0) < 0.05 for y, lift in sit_y),
             f"Expected standing to preserve authored offset and seated feet to meet the floor: standing={idle_y}, seated={sit_y}")
     note(f"Standing retains the authored offset {idle_y}. The floor solver raised the seated hips fixture's low foot to floor height {sit_y}.")
     server("maid-stand")
     sample_roll(owner, "standing again", 0.16, 0.72)
+    check_slots(owner, "LOCAL standing again", False)
 
     def paced(gait, stage, role=owner, low=None, high=None):
         server(f"maid-pace {gait} {stage.replace(' ', '-')}")
@@ -3124,6 +3161,10 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     first_draw = get(observer, "draw0")
     digest = first_draw.split(":")[1]
     wait("both clients draw the exact published body", lambda: get(owner, "draw0") == first_draw)
+    for seated in (False, True, False):
+        server("maid-sit slots" if seated else "maid-stand slots")
+        for role in (owner, observer):
+            check_slots(role, "PUBLIC seated" if seated else "PUBLIC standing", seated)
     first = transfer(owner)
     cold = transfer(observer)
     require(len(digest) == 64 and first[0] == 1 and first[1] > 0 and cold[2:] == (1, first[1]),
