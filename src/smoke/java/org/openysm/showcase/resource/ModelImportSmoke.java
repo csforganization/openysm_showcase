@@ -62,6 +62,7 @@ public final class ModelImportSmoke {
             verifyDeclaredGlobalResources(work);
             verifyIncompleteAttachments();
             verifyImplicitAnimationLength(work);
+            verifyAuthorAvatars();
             System.out.println("Portable references, authored global paths, legacy descriptor arrow, and animation lengths passed");
         } finally {
             try (var paths = Files.walk(work)) {
@@ -381,9 +382,76 @@ public final class ModelImportSmoke {
         }
     }
 
+    private static RawYsmModel authors(String first, String second) throws IOException {
+        var files = descriptor("");
+        String json = new String(files.get("ysm.json"), StandardCharsets.UTF_8);
+        String metadata = """
+                {"metadata":{"authors":[{"name":"No image"},
+                  {"name":"Same","role":"Model","avatar":"%s"},
+                  {"name":"Other","avatar":"green.png"},
+                  {"name":"Same","role":"Art","avatar":"%s"}]},
+                """.formatted(first, second);
+        files.put("ysm.json", utf8(metadata + json.substring(1)));
+        files.put("red.png", texture(0xffff0000));
+        files.put("green.png", texture(0xff00ff00));
+        files.put("blue.png", texture(0xff0000ff));
+        return read(files);
+    }
+
+    private static RawYsmModel cachedAuthors(RawYsmModel source) throws Exception {
+        try (var body = YSMBinarySerializer.serialize(source, 32, true);
+             var reader = new YSMBinaryDeserializer(body.toArray(), 32)) {
+            return reader.deserializeKeepOpen();
+        }
+    }
+
+    private static void verifyAuthorAvatars() throws Exception {
+        var both = authors("red.png", "blue.png");
+        var cached = cachedAuthors(both);
+        var one = authors("", "blue.png");
+        var other = authors("blue.png", "");
+        for (var source : List.of(one, other)) {
+            source.metadata.authors.remove(2); // No intervening named image to disambiguate the two rows.
+        }
+        var left = cachedAuthors(one).metadata.authors;
+        var right = cachedAuthors(other).metadata.authors;
+        check(left.get(0).avatarImage.name.equals("Same") && right.get(0).avatarImage.name.equals("Same")
+                && java.util.Arrays.equals(left.get(0).avatarImage.data, right.get(0).avatarImage.data)
+                && left.get(1).avatarImage == null && right.get(1).avatarImage == null
+                && left.get(2).avatarImage == null && right.get(2).avatarImage == null, "sparse legacy ambiguity");
+        System.out.println("Swapping the only avatar between adjacent same-name rows gives indistinguishable cached avatar records");
+        int red = 0xffff0000, green = 0xff00ff00, blue = 0xff0000ff;
+        checkAvatarPixels(cached, 0, red, green, blue);
+        checkAvatarPixels(both, 0, red, green, blue);
+        checkAvatarPixels(one, 0, 0, blue);
+        checkAvatarPixels(other, 0, blue, 0);
+        checkAvatarPixels(cachedAuthors(one), 0, blue, blue); // Ambiguous: original lookup, not a guessed assignment.
+        checkAvatarPixels(cachedAuthors(authors("", "blue.png")), 0, 0, green, blue);
+        checkAvatarPixels(cachedAuthors(authors("red.png", "")), 0, red, green, 0);
+        java.util.Collections.swap(cached.metadata.authors, 0, 1); // Images no longer follow display order.
+        checkAvatarPixels(cached, blue, 0, green, blue);
+        System.out.println("Author avatar pixels passed: same-name rows, sparse sources, ordered, ambiguous and unordered caches");
+    }
+
+    private static void checkAvatarPixels(RawYsmModel model, int... expected) {
+        var images = YSMClientMapper.buildAvatarTextures(model.metadata, model.formatVersion);
+        for (int i = 0; i < expected.length; i++) {
+            int actual = 0;
+            if (images.get(i) != null) {
+                try (var image = images.get(i).decode()) { actual = image.getPixel(0, 0); }
+            }
+            check(actual == expected[i], "format " + model.formatVersion + " author " + i + " expected "
+                    + Integer.toHexString(expected[i]) + " got " + Integer.toHexString(actual));
+        }
+    }
+
     private static byte[] texture() throws IOException {
+        return texture(0xffff0000);
+    }
+
+    private static byte[] texture(int color) throws IOException {
         var image = new BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB);
-        image.setRGB(0, 0, 0xffff0000);
+        image.setRGB(0, 0, color);
         try (var output = new ByteArrayOutputStream()) {
             check(ImageIO.write(image, "png", output), "PNG writer");
             return output.toByteArray();

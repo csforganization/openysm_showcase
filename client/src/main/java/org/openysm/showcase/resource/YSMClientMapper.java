@@ -433,24 +433,56 @@ public class YSMClientMapper {
 
     static Map<Integer, OuterFileTexture> buildAvatarTextures(RawYsmModel.RawMetadata metadata, int format) {
         Map<Integer, OuterFileTexture> indexed = new LinkedHashMap<>();
-        Map<String, OuterFileTexture> named = new LinkedHashMap<>();
+        List<RawYsmModel.RawImage> named = new ArrayList<>();
         for (int i = 0; i < metadata.authors.size(); i++) {
             var author = metadata.authors.get(i);
             var avatar = author.avatarImage;
             if (avatar == null) continue;
-            OuterFileTexture texture = toTexture(avatar.data, avatar.format, avatar.width, avatar.height);
-            if (format >= 32 && Objects.equals(avatar.name, author.avatar) && MxcAuthorAvatar.authorIndex(avatar.name) == i) {
-                indexed.put(i, texture);
+            // Imports still have their original rows. MXC also preserves them in format 32.
+            if (format == 65535 || (format >= 32 && Objects.equals(avatar.name, author.avatar)
+                    && MxcAuthorAvatar.authorIndex(avatar.name) == i)) {
+                indexed.put(i, toTexture(avatar.data, avatar.format, avatar.width, avatar.height));
             } else {
-                named.put(avatar.name, texture);
+                named.add(avatar);
             }
         }
-        // Older models look up avatar image names globally by the author's display name.
-        for (int i = 0; i < metadata.authors.size() && !named.isEmpty(); i++) {
-            OuterFileTexture texture = named.get(metadata.authors.get(i).name);
+        if (named.isEmpty()) return indexed;
+        // Legacy serialization skips missing images but retains author order. Keep historical
+        // name lookup for ambiguous images without discarding other, unambiguous positions.
+        int[] rows = uniqueAvatarRows(metadata, named, indexed.keySet());
+        Map<String, OuterFileTexture> fallback = new HashMap<>();
+        for (int i = 0; i < named.size(); i++) {
+            var avatar = named.get(i);
+            var texture = toTexture(avatar.data, avatar.format, avatar.width, avatar.height);
+            if (rows != null && rows[i] >= 0) indexed.put(rows[i], texture);
+            else fallback.put(avatar.name, texture);
+        }
+        for (int i = 0; i < metadata.authors.size() && !fallback.isEmpty(); i++) {
+            OuterFileTexture texture = fallback.get(metadata.authors.get(i).name);
             if (texture != null) indexed.putIfAbsent(i, texture);
         }
         return indexed;
+    }
+
+    private static int[] uniqueAvatarRows(RawYsmModel.RawMetadata metadata, List<RawYsmModel.RawImage> images,
+                                          Set<Integer> reserved) {
+        var authors = metadata.authors;
+        int[] rows = new int[images.size()];
+        int next = 0;
+        for (int row = 0; row < authors.size() && next < images.size(); row++) {
+            if (!reserved.contains(row) && Objects.equals(authors.get(row).name, images.get(next).name)) {
+                rows[next++] = row;
+            }
+        }
+        if (next != images.size()) return null;
+        // Compare each earliest match with its latest possible match, in two linear passes.
+        for (int row = authors.size() - 1; row >= 0 && next > 0; row--) {
+            if (!reserved.contains(row) && Objects.equals(authors.get(row).name, images.get(next - 1).name)) {
+                next--;
+                if (rows[next] != row) rows[next] = -1;
+            }
+        }
+        return rows;
     }
 
     private static GeoModel buildMesh(RawYsmModel.RawGeometry rawGeo, GeometryDescription context, int textureCount, TranslucencyScanner scanner, boolean allCutout) {

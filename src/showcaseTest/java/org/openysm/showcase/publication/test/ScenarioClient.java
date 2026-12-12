@@ -737,6 +737,18 @@ public final class ScenarioClient implements ClientModInitializer {
                 }
             }
             case "motion-toggle-lock" -> org.openysm.showcase.client.event.AnimationLockEvent.toggleLock();
+            case "check-author-avatars" -> {
+                var assembly = PlayerCapability.get(Minecraft.getInstance().player).orElseThrow().getModelAssembly();
+                var registry = assembly.getTextureRegistry();
+                if (assembly.getModelData().getExtraInfo().getAuthors().size() != 3 || registry.getAuthorAvatar(0) != null) {
+                    throw new IllegalStateException("Unexpected LOCAL author rows");
+                }
+                try (var first = registry.getAuthorAvatar(1).decode(); var second = registry.getAuthorAvatar(2).decode()) {
+                    if (first.getWidth() != 32 || second.getWidth() != 256) {
+                        throw new IllegalStateException("Incorrect LOCAL avatar widths: " + first.getWidth() + ", " + second.getWidth());
+                    }
+                }
+            }
             case "motion-roaming" -> {
                 var cap = PlayerCapability.get(Minecraft.getInstance().player).orElseThrow();
                 cap.awaitAsyncResult();

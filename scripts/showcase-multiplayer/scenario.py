@@ -156,7 +156,9 @@ def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
         "fixture_parallel_child": {"loop": True, "bones": {"fixture_parallel_child_pose": {"scale": 5}}},
     }}), encoding="utf-8")
     (model / "ysm.json").write_text(json.dumps({
-        "metadata": {"name": "Generated parity fixture"},
+        "metadata": {"name": "Generated parity fixture", "authors": [
+            {"name": "No image"}, {"name": "Same", "avatar": "attached.png"},
+            {"name": "Same", "avatar": f"{texture_name}.png"}]},
         "properties": {"default_texture": texture_name, "width_scale": 0.625, "height_scale": 0.75,
                        "extra_animation": {"extra0": "Long turn", "extra1": "Short turn"},
                        "extra_animation_buttons": [{"id": "fixture_palette", "name": "Fixture palette",
@@ -1702,6 +1704,8 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
                         and state(PUBLISHER).get("parityGrandchildScale") == ("4.0" if choice == 0 else "1.0")
                         and state(PUBLISHER).get("parityParallelChildScale") == ("5.0" if choice == 0 else "1.0"))
             check_math((PUBLISHER,), choice, "LOCAL")
+        send(PUBLISHER, "check-author-avatars")
+        note("LOCAL details registry after restart: absent, 32px, 256px for two same-name creators after a blank row.")
         require(state(PUBLISHER)["up"] == uploaded, "The LOCAL outfit change uploaded a body")
         note("The LOCAL arrow inherited 2e6, followed outfit zero and one, and retained its own initialization without uploading.")
         send(PUBLISHER, "model-menu local-outfit")
