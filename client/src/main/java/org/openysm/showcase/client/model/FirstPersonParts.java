@@ -268,13 +268,20 @@ public final class FirstPersonParts {
         return openedByAction.get(action);
     }
 
-    public Selection select(float[] pose, FirstPersonVisibility visibility, @Nullable String mainAction, @Nullable String offAction,
+    private @Nullable ItemBinding binding(@Nullable ItemAction action, boolean otherGripHidden) {
+        return action == null ? null : binding(action.clip(), action.matchedHold(), otherGripHidden);
+    }
+
+    /** A hold may still be evaluated during a transition without belonging to the current stack. */
+    public record ItemAction(String clip, @Nullable String matchedHold) {}
+
+    public Selection select(float[] pose, FirstPersonVisibility visibility, @Nullable ItemAction mainAction, @Nullable ItemAction offAction,
                             boolean mainGripHidden, boolean offGripHidden) {
-        var main = binding(mainAction, visibility.activeHold(InteractionHand.MAIN_HAND), offGripHidden);
-        var off = binding(offAction, visibility.activeHold(InteractionHand.OFF_HAND), mainGripHidden);
+        var main = binding(mainAction, offGripHidden);
+        var off = binding(offAction, mainGripHidden);
         boolean shared = main != null && off != null && main.mesh().intersects(off.mesh());
-        boolean continueMain = !shared && pausedHold(main, mainAction, visibility, InteractionHand.MAIN_HAND);
-        boolean continueOff = !shared && pausedHold(off, offAction, visibility, InteractionHand.OFF_HAND);
+        boolean continueMain = !shared && pausedHold(main, mainAction == null ? null : mainAction.clip(), visibility, InteractionHand.MAIN_HAND);
+        boolean continueOff = !shared && pausedHold(off, offAction == null ? null : offAction.clip(), visibility, InteractionHand.OFF_HAND);
         boolean drawMain = !shared && main != null && (mainGripHidden || continueMain);
         boolean drawOff = !shared && off != null && (offGripHidden || continueOff);
         float[] itemPose = continueMain || continueOff ? pose.clone() : pose;
@@ -290,6 +297,10 @@ public final class FirstPersonParts {
             reserveItemTracks(itemTracks, visibility.activeUse(hand), true, hold);
             reserveItemTracks(itemTracks, visibility.activeSwing(hand), true, null);
         }
+        // Transition history only excludes old props from FX. Also protect the current hand binding's roots
+        // when it differs from what the still-evaluated hold would associate with the same use clip.
+        if (main != null) itemTracks.or(main.roots());
+        if (off != null) itemTracks.or(off.roots());
         var bones = source.bakedBones();
         boolean[] rawVisible = new boolean[bones.size()];
         boolean[] itemVisible = new boolean[bones.size()];

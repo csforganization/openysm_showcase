@@ -46,8 +46,9 @@ public class ParallelProcessor<T extends GeoEntity<?>, TModel> implements ModelP
 
     @Override
     public ControllerFactory<T> process(TModel modelData, ModelResourceBundle resourceBundle) {
-        Object2ReferenceRBTreeMap matchedSlots = new Object2ReferenceRBTreeMap();
-        Object2ReferenceMaps.fastForEach(this.animationDataProvider.getAnimationEntries(modelData, resourceBundle), entry -> {
+        Object2ReferenceRBTreeMap<String, String> matchedSlots = new Object2ReferenceRBTreeMap<>();
+        var animationEntries = this.animationDataProvider.getAnimationEntries(modelData, resourceBundle);
+        Object2ReferenceMaps.fastForEach(animationEntries, entry -> {
             if (this.animationEntryMatcher.test(entry.getKey())) {
                 matchedSlots.put(entry.getKey(), null);
             }
@@ -76,9 +77,10 @@ public class ParallelProcessor<T extends GeoEntity<?>, TModel> implements ModelP
                 matchedSlots.put(String.format("%s.%s_%s", this.prefix, this.slotName, animEntry.getKey().substring(this.slotName.length())), animEntry.getKey());
             }
         });
+        ControllerRoots.excludeDeclaredChildren(matchedSlots.keySet(), animationEntries);
         return (entity, consumer) -> {
             Object2ReferenceMaps.fastForEach(matchedSlots, slot -> {
-                consumer.accept(this.controllerFactory.apply((String) slot.getKey(), entity, (String) slot.getValue()));
+                consumer.accept(this.controllerFactory.apply(slot.getKey(), entity, slot.getValue()));
             });
         };
     }

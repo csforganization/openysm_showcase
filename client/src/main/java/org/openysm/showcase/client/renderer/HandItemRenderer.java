@@ -41,7 +41,7 @@ public class HandItemRenderer {
         heldItems = null;
     }
 
-    private static @Nullable String itemBinding(LocalPlayer player, PlayerCapability cap, FirstPersonParts parts,
+    private static FirstPersonParts.@Nullable ItemAction itemBinding(LocalPlayer player, PlayerCapability cap, FirstPersonParts parts,
                                                 FirstPersonVisibility visibility, InteractionHand hand, boolean gripHidden,
                                                 boolean otherGripHidden, float[] pose) {
         if (GeneralConfig.DISABLE_SELF_HANDS.get()) return null;
@@ -54,7 +54,10 @@ public class HandItemRenderer {
         boolean holding = hold.equals(visibility.activeHold(hand));
         if (gripHidden && player.isUsingItem() && player.getUsedItemHand() == hand) {
             String use = (main ? config.getUseMainhand() : config.getUseOffhand()).doTest(stack);
-            if (use.equals(visibility.activeUse(hand)) && parts.hasUseBinding(use, holding ? hold : null, otherGripHidden)) return use;
+            String matchedHold = holding ? hold : null;
+            if (use.equals(visibility.activeUse(hand)) && parts.hasUseBinding(use, matchedHold, otherGripHidden)) {
+                return new FirstPersonParts.ItemAction(use, matchedHold);
+            }
         }
         boolean boundHold = holding && parts.hasBinding(hold);
         String activeSwing = visibility.activeSwing(hand);
@@ -62,11 +65,13 @@ public class HandItemRenderer {
             String swing = (main ? config.getSwingMainhand() : config.getSwingOffhand()).doTest(stack);
             if (activeSwing.equals(swing)) {
                 // Authored clips can outlast the vanilla arm swing. Keep a proven replacement until its pose releases it.
-                if (boundHold && gripHidden && parts.swingReplacesHold(swing, hold, pose)) return swing;
-                if (!boundHold && player.swinging && player.swingingArm == hand && parts.hasBinding(swing)) return swing;
+                if (boundHold ? gripHidden && parts.swingReplacesHold(swing, hold, pose)
+                        : player.swinging && player.swingingArm == hand && parts.hasBinding(swing)) {
+                    return new FirstPersonParts.ItemAction(swing, null);
+                }
             }
         }
-        return boundHold ? hold : null;
+        return boundHold ? new FirstPersonParts.ItemAction(hold, null) : null;
     }
 
     @Nullable GeoModel prepareItemsAndEffects(LocalPlayer player, PlayerCapability capability, AnimatedGeoModel model,

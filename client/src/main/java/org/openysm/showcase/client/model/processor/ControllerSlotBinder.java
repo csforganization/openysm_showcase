@@ -31,7 +31,8 @@ public class ControllerSlotBinder<T extends GeoEntity<?>, TModel> implements Mod
     @Override
     public ControllerFactory<T> process(TModel modelData, ModelResourceBundle resourceBundle) {
         ObjectRBTreeSet<String> controllerNames = new ObjectRBTreeSet<>();
-        Object2ReferenceMaps.fastForEach(this.animationDataProvider.getAnimationEntries(modelData, resourceBundle), entry -> {
+        var animationEntries = this.animationDataProvider.getAnimationEntries(modelData, resourceBundle);
+        Object2ReferenceMaps.fastForEach(animationEntries, entry -> {
             if (this.controllerNameMatcher.test(entry.getKey())) {
                 controllerNames.add(entry.getKey());
             }
@@ -41,6 +42,7 @@ public class ControllerSlotBinder<T extends GeoEntity<?>, TModel> implements Mod
                 controllerNames.add(entry.getKey().replace("_ctrl_", "."));
             }
         });
+        ControllerRoots.excludeDeclaredChildren(controllerNames, animationEntries);
         return (entity, consumer) -> {
             for (String controllerName : controllerNames) {
                 consumer.accept(this.controllerFactory.apply(controllerName, entity));

@@ -117,12 +117,19 @@ def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
                 "controller": "attached.controller.json"}
     geometry["minecraft:geometry"][0]["bones"].append({"name": "fixture_outfit", "pivot": [0, 19, 0],
                                                        "cubes": [{"origin": [-4, 16, -3], "size": [8, 6, 6], "uv": [0, 0]}]})
+    for name in ("fixture_child_pose", "fixture_dotted_root_pose", "fixture_grandchild_pose", "fixture_parallel_child_pose"):
+        geometry["minecraft:geometry"][0]["bones"].append({"name": name, "pivot": [0, 18, 0],
+                                                           "cubes": [{"origin": [0, 18, 0], "size": [2, 2, 2], "uv": [0, 0]}]})
     (model / "main.json").write_text(json.dumps(geometry), encoding="utf-8")
     (model / "main.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": {
         "parallel7": {"loop": True, "animation_length": 1,
                       "bones": {"fixture_outfit": {"scale": "(v.roaming.fixture_outfit ?? 1) * (v.roaming.fixture_local_init > 1000000)"}}},
         "hold_mainhand$minecraft:stick": {"loop": True, "animation_length": 1},
         "fixture_secondary": {"loop": True, "animation_length": 1},
+        "fixture_child": {"loop": True, "bones": {"fixture_child_pose": {"scale": 2}}},
+        "fixture_dotted_root": {"loop": True, "bones": {"fixture_dotted_root_pose": {"scale": 3}}},
+        "fixture_grandchild": {"loop": True, "bones": {"fixture_grandchild_pose": {"scale": 4}}},
+        "fixture_parallel_child": {"loop": True, "bones": {"fixture_parallel_child_pose": {"scale": 5}}},
     }}), encoding="utf-8")
     (model / "ysm.json").write_text(json.dumps({
         "metadata": {"name": "Generated parity fixture"},
@@ -147,6 +154,25 @@ def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
             "running": {"animations": ["parity_loop"], "on_entry": ["v.fixture_running = 37;"]},
         }}, "player.hold_mainhand": {"initial_state": "hold", "states": {
             "hold": {"animations": ["hold_mainhand$minecraft:stick", {"fixture_secondary": "(v.roaming.fixture_outfit ?? 1) == 0"}]},
+        }}, "player.post_main_fixture": {"initial_state": "idle", "states": {
+            "idle": {"transitions": [{"ysm-entry-raise": "(v.roaming.fixture_outfit ?? 1) == 0"}]},
+            "ysm-entry-raise": {"transitions": [{"idle": "(v.roaming.fixture_outfit ?? 1) != 0"}]},
+        }}, "player.post_main_fixture.raise": {"initial_state": "raised", "states": {
+            "raised": {"animations": ["fixture_child"]},
+        }}, "player.post_main_fixture.unrelated": {"initial_state": "idle", "states": {
+            "idle": {"animations": ["fixture_dotted_root"]},
+        }}, "player.post_hold": {"initial_state": "idle", "states": {
+            "idle": {"transitions": [{"ysm-entry-outer": "(v.roaming.fixture_outfit ?? 1) == 0"}]},
+            "ysm-entry-outer": {"transitions": [{"idle": "(v.roaming.fixture_outfit ?? 1) != 0"}]},
+        }}, "player.post_hold.outer": {"initial_state": "ysm-entry-inner", "states": {
+            "ysm-entry-inner": {},
+        }}, "player.post_hold.outer.inner": {"initial_state": "inner", "states": {
+            "inner": {"animations": ["fixture_grandchild"]},
+        }}, "player.parallel_fixture": {"initial_state": "idle", "states": {
+            "idle": {"transitions": [{"ysm-entry-raise": "(v.roaming.fixture_outfit ?? 1) == 0"}]},
+            "ysm-entry-raise": {"transitions": [{"idle": "(v.roaming.fixture_outfit ?? 1) != 0"}]},
+        }}, "player.parallel_fixture.raise": {"initial_state": "raised", "states": {
+            "raised": {"animations": ["fixture_parallel_child"]},
         }}},
     }), encoding="utf-8")
     (model / "functions").mkdir()
@@ -154,6 +180,8 @@ def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
         "t.total = 0; loop(3, { t.total = t.total + 2; }); "
         "return t.total == 6 ? math.random(16, 17) + t.total : 0;", encoding="utf-8")
     (model / "functions/fixture_send.molang").write_text("ysm.sync(41);", encoding="utf-8")
+    (model / "functions/fixture_alias@player_ctrl_post_hold_ctrl_outer_ctrl_inner.molang").write_text(
+        "v.fixture_alias_seen = 1;", encoding="utf-8")
     # This valid model-local value intentionally exceeds the separate network scalar limit.
     (model / "functions/outfit@player_init.molang").write_text("v.roaming.fixture_local_init = 2000000;", encoding="utf-8")
     (model / "functions/fixture_receive@sync.molang").write_text("v.fixture_sync = args[0];", encoding="utf-8")
@@ -1466,6 +1494,10 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
     if not args.action_source:
         await_state("unassigned roaming outfit uses the model default on both observers", lambda: all(
             state(role).get("parityOutfit") == "1.0" for role in VIEWERS))
+        await_state("the unselected child is inactive but an unrelated dotted dynamic controller plays", lambda: all(
+            state(role).get("parityChildScale") == "1.0" and state(role).get("parityDottedRootScale") == "3.0"
+            and state(role).get("parityGrandchildScale") == "1.0"
+            and state(role).get("parityParallelChildScale") == "1.0" for role in action_roles))
         note("Both public observers rendered the authored default for an unassigned roaming outfit.")
     send(PUBLISHER, "authored-radio cobalt off")
     await_state("live authored radio form and scoped string reach both observers with persistence OFF", lambda: all(
@@ -1494,6 +1526,11 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
             clip = "hold_mainhand$minecraft:stick" if choice == 1 else "(ambiguous)"
             await_state(f"held clip selector at outfit choice {choice}", lambda: all(
                 state(role).get("parityHold") == clip for role in action_roles))
+            await_state(f"referenced child follows only the parent state at outfit choice {choice}", lambda: all(
+                state(role).get("parityChildScale") == ("2.0" if choice == 0 else "1.0")
+                and state(role).get("parityDottedRootScale") == "3.0"
+                and state(role).get("parityGrandchildScale") == ("4.0" if choice == 0 else "1.0")
+                and state(role).get("parityParallelChildScale") == ("5.0" if choice == 0 else "1.0") for role in action_roles))
         note("The outfit checkbox propagated zero and one, and the hold selector distinguished one active clip from two, on all clients.")
     send(PUBLISHER, "authored-radio ochre on")
     await_state("the ON radio edit changes both observers to ochre", lambda: all(
@@ -1594,6 +1631,11 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
                         and state(PUBLISHER).get("arrowPrivateScale") == "3.0"
                         and state(PUBLISHER).get("arrowOwnerLocalScale") == "2.0"
                         and state(PUBLISHER).get("arrowLatchedScale") == "2.0")
+            await_state(f"the LOCAL child follows its parent at outfit choice {choice}", lambda:
+                        state(PUBLISHER).get("parityChildScale") == ("2.0" if choice == 0 else "1.0")
+                        and state(PUBLISHER).get("parityDottedRootScale") == "3.0"
+                        and state(PUBLISHER).get("parityGrandchildScale") == ("4.0" if choice == 0 else "1.0")
+                        and state(PUBLISHER).get("parityParallelChildScale") == ("5.0" if choice == 0 else "1.0"))
         require(state(PUBLISHER)["up"] == uploaded, "The LOCAL outfit change uploaded a body")
         note("The LOCAL arrow inherited 2e6, followed outfit zero and one, and retained its own initialization without uploading.")
         send(PUBLISHER, "model-menu local-outfit")
