@@ -80,7 +80,7 @@ public class CustomPlayerParrotLayer extends GeoLayerRenderer<CustomPlayerEntity
         parrotState.xRot = pitch;
         bufferSource.submitModel(parrotModel, parrotState, poseStack,
                 parrotModel.renderType(ParrotRenderer.getVariantTexture(variant)), packedLight,
-                OverlayTexture.NO_OVERLAY, -1, null);
+                OverlayTexture.NO_OVERLAY, state.outlineColor, null);
         poseStack.popPose();
     }
 

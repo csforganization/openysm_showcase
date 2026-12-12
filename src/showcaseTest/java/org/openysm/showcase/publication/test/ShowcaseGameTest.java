@@ -533,6 +533,22 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
             case "directory" -> command(server, "openysm_showcase model set Publisher showcase-directory surface");
             case "force-directory-fixture" -> command(server, "openysm_showcase model set ViewerA directory-fixture surface");
             case "clear-directory-fixture" -> command(server, "openysm_showcase model clear ViewerA");
+            case "outline-probe" -> {
+                var player = server.getPlayerList().getPlayer("Publisher");
+                var stack = net.minecraft.world.item.Items.ELYTRA.getDefaultInstance();
+                if (!input[1].equals("standard")) stack.remove(net.minecraft.core.component.DataComponents.EQUIPPABLE);
+                boolean clear = input[1].equals("clear");
+                player.setItemSlot(net.minecraft.world.entity.EquipmentSlot.CHEST, clear ? net.minecraft.world.item.ItemStack.EMPTY : stack);
+                player.setShoulderParrotLeft(clear ? java.util.Optional.empty() : java.util.Optional.of(
+                        net.minecraft.world.entity.animal.parrot.Parrot.Variant.values()[0]));
+                if (input[1].equals("glowing")) {
+                    command(server, "team add outlineProbe");
+                    command(server, "team modify outlineProbe color aqua");
+                    command(server, "team join outlineProbe Publisher");
+                }
+                player.setGlowingTag(input[1].equals("glowing"));
+                if (clear) command(server, "team remove outlineProbe");
+            }
             case "attachments" -> {
                 var publisher = server.getPlayerList().getPlayer("Publisher");
                 var level = server.overworld();

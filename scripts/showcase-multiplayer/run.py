@@ -204,7 +204,7 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
         mixins["client"].append("AnimationObservationMixin")
     if mode == "experience":
         mixins["client"].extend(("PackObservationMixin", "WorldAppearanceObservationMixin", "VanillaAppearanceObservationMixin", "FixtureSkinMixin",
-                                 "CartCutoverMixin", "ArrowCutoverMixin"))
+                                 "CartCutoverMixin", "ArrowCutoverMixin", "WingOutlineMixin", "ShoulderOutlineMixin"))
     if mode in ("experience", "restart-policy"):
         mixins["client"].append("AdminPreviewObservationMixin")
     with zipfile.ZipFile(fixture, "w", zipfile.ZIP_DEFLATED) as archive:

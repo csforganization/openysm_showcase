@@ -14,24 +14,17 @@ public class DieRollInteger extends ContextFunction<Object> {
     @Override
     protected Object eval(ExecutionContext<IContext<Object>> context, ArgumentCollection arguments) {
         int i = Math.round(arguments.getAsFloat(context, 0));
-        int min = arguments.getAsInt(context, 1);
-        int range = arguments.getAsInt(context, 2);
-        if(min > range) {
-            int temp = min;
-            min = range;
-            range = temp - range;
-        } else {
-            range -= min;
-        }
-        int total = 0;
+        int first = arguments.getAsInt(context, 1);
+        int second = arguments.getAsInt(context, 2);
+        long total = 0;
         RandomSource rnd = context.entity().random();
         if (context.restricted()) {
             i = Math.min(Math.max(i, 0), 1_024);
             context.spend(i);
         }
-        while (i-- > 0) {
-            total += min + rnd.nextInt(range);
-        }
-        return total;
+        if (first == second) total = (long) Math.max(i, 0) * first;
+        else while (i-- > 0) total += RandomInteger.sample(rnd, first, second);
+        if (total >= Integer.MIN_VALUE && total <= Integer.MAX_VALUE) return (int) total;
+        return (double) total;
     }
 }

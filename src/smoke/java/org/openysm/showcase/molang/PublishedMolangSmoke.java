@@ -56,6 +56,48 @@ public final class PublishedMolangSmoke {
         roamingDefaults(evaluator);
         roamingSnapshotBudget(evaluator);
         privateProjectileSnapshots();
+        modelMath();
+    }
+
+    private static void modelMath() throws Exception {
+        var context = new org.openysm.showcase.geckolib3.core.molang.context.AnimationContext<>(new Object(), null, null, null);
+        context.random = net.minecraft.util.RandomSource.create(42);
+        var evaluator = new ExpressionEvaluatorImpl<>(context);
+        ObjectBinding bindings = key -> key.equals("math")
+                ? org.openysm.showcase.geckolib3.core.molang.builtin.MathBinding.INSTANCE : null;
+        var cases = java.util.Map.ofEntries(
+                java.util.Map.entry("hermite_blend(0)", 0f), java.util.Map.entry("hermite_blend(1)", 1f),
+                java.util.Map.entry("hermite_blend(0.25)", 0.15625f), java.util.Map.entry("hermite(0.75)", 0.84375f),
+                java.util.Map.entry("hermite_blend(-0.5)", 1f), java.util.Map.entry("hermite_blend(1.5)", 0f),
+                java.util.Map.entry("random_integer(7,7)", 7f), java.util.Map.entry("randomi(-3,-3)", -3f),
+                java.util.Map.entry("die_roll_integer(3,2,2)", 6f), java.util.Map.entry("rolli(3,-2,-2)", -6f),
+                java.util.Map.entry("rolli(0,2,2)", 0f), java.util.Map.entry("rolli(1100,2,2)", 2048f),
+                java.util.Map.entry("rolli(3,1000000000,1000000000)", 3_000_000_000f),
+                java.util.Map.entry("atan2(1,0)", (float) (Math.PI / 2)), java.util.Map.entry("min_angle(540)", -180f));
+        int errors = 0;
+        for (var entry : cases.entrySet()) {
+            float actual = published("return math." + entry.getKey() + ";", bindings).evalAsFloat(evaluator);
+            if (actual != entry.getValue()) {
+                System.out.println(entry.getKey() + ": expected " + entry.getValue() + ", got " + actual);
+                errors++;
+            }
+        }
+        var reference = net.minecraft.util.RandomSource.create(42);
+        for (String call : java.util.List.of("randomi(5,2)", "die_roll_integer(1,2,5)")) {
+            var expression = published("return math." + call + ";", bindings);
+            for (int i = 0; i < 32; i++) {
+                require(expression.evalAsFloat(evaluator) == 2 + reference.nextInt(3), "ordinary RNG sequence: " + call);
+            }
+        }
+        for (String call : java.util.List.of("random_integer(-1500000000,1500000000)", "rolli(1,1500000000,-1500000000)")) {
+            var expression = published("return math." + call + ";", bindings);
+            for (int i = 0; i < 32; i++) {
+                float expected = (float) (-1500000000L + (long) (reference.nextDouble() * 3000000000L));
+                require(expression.evalAsFloat(evaluator) == expected, "wide RNG sequence: " + call);
+            }
+        }
+        require(errors == 0, "model math mismatches: " + errors);
+        System.out.println("Published model math passed: " + cases.size() + " cases including aliases and roll cap.");
     }
 
     private static void privateProjectileSnapshots() {

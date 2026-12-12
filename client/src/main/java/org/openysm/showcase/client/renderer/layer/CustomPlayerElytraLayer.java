@@ -64,7 +64,7 @@ public class CustomPlayerElytraLayer extends GeoLayerRenderer<CustomPlayerEntity
                         elytraModel, state, stack, poseStack, bufferSource, packedLightIn, cloakTextureLocation, state.outlineColor, 0);
             } else {
                 bufferSource.submitModel(elytraModel, state, poseStack, RenderTypes.armorCutoutNoCull(cloakTextureLocation),
-                        packedLightIn, OverlayTexture.NO_OVERLAY, -1, null);
+                        packedLightIn, OverlayTexture.NO_OVERLAY, state.outlineColor, null);
             }
             poseStack.popPose();
         }

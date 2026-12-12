@@ -66,6 +66,17 @@ public final class ScenarioClient implements ClientModInitializer {
     private static final List<String> STRESS_PUBLISHERS = List.of("Publisher", "LoadA", "LoadB", "LoadC");
     private static final List<UUID> STRESS_IDS = STRESS_PUBLISHERS.stream().map(UUIDUtil::createOfflinePlayerUUID).toList();
     private static final String TEXTURE = "surface";
+    private static String wing = "";
+    private static int shoulderColor, shoulderDraws;
+
+    public static void wingOutline(String path, net.minecraft.client.renderer.entity.state.AvatarRenderState state, int color) {
+        wing = path + ":" + state.outlineColor + ":" + color;
+    }
+
+    public static void shoulderOutline(int color) {
+        shoulderColor = color;
+        shoulderDraws++;
+    }
     private static final String LOOK_MENU = "gui.openysm_showcase.showcase.";
     private static final String ADMIN_BUTTON = LOOK_MENU + "admin.title";
     private static final String LIMITS_TITLE = LOOK_MENU + "limits.title";
@@ -314,7 +325,15 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("paritySync=").append(animation == null ? Float.NaN : animation.sync()).append('\n')
                 .append("parityParticle=").append(animation != null && animation.particle()).append('\n')
                 .append("parityRadio=").append(animation == null ? "" : animation.radio()).append('\n')
+                .append("wingOutline=").append(wing).append('\n')
+                .append("shoulderDraws=").append(shoulderDraws).append('\n')
+                .append("shoulderColor=").append(shoulderColor).append('\n')
                 .append("parityOutfit=").append(outfitScale(publisherCapability)).append('\n')
+                .append("parityMath=").append(boneScale(publisherCapability, "fixture_curve")).append(',')
+                .append(boneScale(publisherCapability, "fixture_alias")).append(',')
+                .append(boneScale(publisherCapability, "fixture_fixed")).append(',')
+                .append(boneScale(publisherCapability, "fixture_dice")).append(',')
+                .append(boneScale(publisherCapability, "fixture_angle")).append('\n')
                 .append("parityChildScale=").append(boneScale(publisherCapability, "fixture_child_pose")).append('\n')
                 .append("parityDottedRootScale=").append(boneScale(publisherCapability, "fixture_dotted_root_pose")).append('\n')
                 .append("parityGrandchildScale=").append(boneScale(publisherCapability, "fixture_grandchild_pose")).append('\n')

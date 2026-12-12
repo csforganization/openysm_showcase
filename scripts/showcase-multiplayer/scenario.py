@@ -63,6 +63,9 @@ def make_model(instance, name="showcase-fixture", with_action=False, storage="op
                   else png((b"\0" + b"\x28\xa9\xdc\xff" * size) * size))
         (model / "accent.png").write_bytes(accent)
     if cutover_attachments:
+        for locator in ("ElytraLocator", "LeftShoulderLocator"):
+            geometry["minecraft:geometry"][0]["bones"].append({"name": locator, "pivot": [0, 21, 2]})
+        (model / "main.json").write_text(json.dumps(geometry), encoding="utf-8")
         attached = {"model": "main.json", "texture": "accent.png"}
         (model / "ysm.json").write_text(json.dumps({
             "metadata": {"name": "showcase-fixture"},
@@ -131,10 +134,20 @@ def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
     for name in ("fixture_child_pose", "fixture_dotted_root_pose", "fixture_grandchild_pose", "fixture_parallel_child_pose"):
         geometry["minecraft:geometry"][0]["bones"].append({"name": name, "pivot": [0, 18, 0],
                                                            "cubes": [{"origin": [0, 18, 0], "size": [2, 2, 2], "uv": [0, 0]}]})
+    math_probes = {
+        "fixture_curve": "math.hermite_blend((v.roaming.fixture_outfit ?? 1) * 0.5 + 0.25)",
+        "fixture_alias": "math.hermite(0.5)",
+        "fixture_fixed": "math.random_integer(3, 3)",
+        "fixture_dice": "math.die_roll_integer(3, 2, 2)",
+        "fixture_angle": "math.atan2(1, 0)",
+    }
+    for name in math_probes:
+        geometry["minecraft:geometry"][0]["bones"].append({"name": name, "pivot": [0, 0, 0]})
     (model / "main.json").write_text(json.dumps(geometry), encoding="utf-8")
     (model / "main.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": {
         "parallel7": {"loop": True, "animation_length": 1,
-                      "bones": {"fixture_outfit": {"scale": "(v.roaming.fixture_outfit ?? 1) * (v.roaming.fixture_local_init > 1000000)"}}},
+                      "bones": {"fixture_outfit": {"scale": "(v.roaming.fixture_outfit ?? 1) * (v.roaming.fixture_local_init > 1000000)"},
+                                **{name: {"scale": expr} for name, expr in math_probes.items()}}},
         "hold_mainhand$minecraft:stick": {"loop": True, "animation_length": 1},
         "fixture_secondary": {"loop": True, "animation_length": 1},
         "fixture_child": {"loop": True, "bones": {"fixture_child_pose": {"scale": 2}}},
@@ -861,6 +874,22 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
     restart(viewer, suffix="-experience-cutover")
     server("experience-near cold-replacement")
     wait("the observer submits the existing body before replacement", lambda: draws_public(viewer))
+    outlines = []
+    for stage in ("standard", "fallback", "glowing"):
+        server(f"outline-probe {stage}")
+        path = "standard" if stage == "standard" else "fallback"
+        wait(f"observer sees {stage} wing path", lambda:
+             get(viewer, "wingOutline").startswith(path + ":")
+             and (get(viewer, "wingOutline").split(":")[1] != "0") == (stage == "glowing"))
+        start = int(get(viewer, "shoulderDraws"))
+        wait("the shoulder parrot is actually submitted", lambda: int(get(viewer, "shoulderDraws")) >= start + 5)
+        report = state(viewer)
+        _, expected, actual = report["wingOutline"].split(":")
+        note(f"Outline {stage}: player={expected} wings={actual} parrot={report['shoulderColor']}")
+        outlines.append(expected == actual == report["shoulderColor"]
+                        and (stage != "glowing" or int(expected) & 0xffffff == 0x55ffff))
+    server("outline-probe clear")
+    require(all(outlines), "Wings or shoulder parrot did not follow player outline")
     server("attachments")
     wait("old player cart and arrow use the approved assembly", lambda:
          get(viewer, "cartState") == get(viewer, "arrowState") == "remote")
@@ -1509,6 +1538,14 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
                 all(state(role).get("parityParticle") == "true" for role in VIEWERS))
     note("The published timeline's ysm.particle call succeeded on both observers.")
 
+    def check_math(roles, choice, mode):
+        expected = (0.84375 if choice else 0.15625, 0.5, 3, 6, math.pi / 2)
+        for role in roles:
+            values = tuple(map(float, state(role)["parityMath"].split(",")))
+            note(f"{mode} {role} outfit={choice} curve/alias/fixed/dice/angle={values}")
+            require(all(abs(a - b) < 0.0001 for a, b in zip(values, expected, strict=True)),
+                    f"{role} MoLang bone scales differ from {expected}")
+
     if not args.action_source:
         await_state("the authored init makes the outfit visible before a state update", lambda: all(
             state(role).get("parityOutfit") == "1.0" for role in VIEWERS))
@@ -1524,6 +1561,7 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
             state(role).get("parityChildScale") == "1.0" and state(role).get("parityDottedRootScale") == "3.0"
             and state(role).get("parityGrandchildScale") == "1.0"
             and state(role).get("parityParallelChildScale") == "1.0" for role in action_roles))
+        check_math(action_roles, 1, "PUBLIC default")
         note("Both public observers rendered the authored default for an unassigned roaming outfit.")
     send(PUBLISHER, "authored-radio cobalt off")
     await_state("live authored radio form and scoped string reach both observers with persistence OFF", lambda: all(
@@ -1557,6 +1595,7 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
                 and state(role).get("parityDottedRootScale") == "3.0"
                 and state(role).get("parityGrandchildScale") == ("4.0" if choice == 0 else "1.0")
                 and state(role).get("parityParallelChildScale") == ("5.0" if choice == 0 else "1.0") for role in action_roles))
+            check_math(action_roles, choice, "PUBLIC")
         note("The outfit checkbox propagated zero and one, and the hold selector distinguished one active clip from two, on all clients.")
     send(PUBLISHER, "authored-radio ochre on")
     await_state("the ON radio edit changes both observers to ochre", lambda: all(
@@ -1662,6 +1701,7 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
                         and state(PUBLISHER).get("parityDottedRootScale") == "3.0"
                         and state(PUBLISHER).get("parityGrandchildScale") == ("4.0" if choice == 0 else "1.0")
                         and state(PUBLISHER).get("parityParallelChildScale") == ("5.0" if choice == 0 else "1.0"))
+            check_math((PUBLISHER,), choice, "LOCAL")
         require(state(PUBLISHER)["up"] == uploaded, "The LOCAL outfit change uploaded a body")
         note("The LOCAL arrow inherited 2e6, followed outfit zero and one, and retained its own initialization without uploading.")
         send(PUBLISHER, "model-menu local-outfit")
