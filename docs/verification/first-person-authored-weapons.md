@@ -17,4 +17,4 @@
 
 [完整构建](<../../.upstream-probe/first-person-authored-weapons-proof/verified-build.log>)与[三客户端隔离联机回归](<../../.upstream-probe/first-person-authored-weapons-proof/tcp.log>)通过，未换专服包。测试客户端与原专服内嵌核心[逐字节相同](<../../.upstream-probe/first-person-authored-weapons-proof/fingerprints.txt>)。
 
-不承诺所有自定义动作编排。快速换手时共用分支的淡出、复杂居中双手用物仍需专门夹具；本轮不猜测性改写这些路径，不发布、不部署。
+不承诺所有自定义动作编排。后续源码审查发现两处待实测边界：快速切到盾牌并立即使用时，暂停的旧持物动作可能参与居中绑定的二次选择；两手共用的作者网格在一侧退出时，仍在淡出的未标记子骨可能被当成独立特效。分别用「选盾与使用同一输入 tick」和「持续副手格挡时主手切到无绑定物品」构造对照。须等待实际原版提交新物品且旧动作仍活跃的同一帧，检查具体骨骼去了手持还是世界特效通道；未观测到该窗口不能当作复现。本轮没有改这两条路径，不发布、不部署。

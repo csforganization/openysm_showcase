@@ -55,6 +55,37 @@ public final class PublishedMolangSmoke {
         require(published("return 9;", bindings).evalAsFloat(evaluator) == 9, "next published evaluation works");
         roamingDefaults(evaluator);
         roamingSnapshotBudget(evaluator);
+        privateProjectileSnapshots();
+    }
+
+    private static void privateProjectileSnapshots() {
+        int large = StringPool.computeIfAbsent("large_owner_field");
+        int unset = StringPool.computeIfAbsent("removed_owner_field");
+        int invalid = StringPool.computeIfAbsent("invalid_owner_field");
+        int arrowOnly = StringPool.computeIfAbsent("arrow_local_field");
+        var initial = new Int2FloatOpenHashMap();
+        initial.put(invalid, Float.POSITIVE_INFINITY);
+        var owner = new RoamingStruct(1, initial);
+        owner.putProperty(large, 2_000_000f);
+        owner.putProperty(unset, 0f);
+        for (int i = 0; i < 140; i++) owner.putProperty(StringPool.computeIfAbsent("private_field_" + i), i);
+        var before = owner.snapshotLocalValues();
+        require(before.size() == 142 && before.get(large) == 2_000_000f && before.containsKey(unset)
+                && !before.containsKey(invalid), "private samples accept finite values without wire magnitude or field limits");
+        var arrow = new Int2FloatOpenHashMapStruct(new Int2FloatOpenHashMap(before));
+        var sibling = new Int2FloatOpenHashMapStruct(new Int2FloatOpenHashMap(before));
+        arrow.putProperty(arrowOnly, 3f);
+        var next = new Int2FloatOpenHashMap(before);
+        next.remove(unset);
+        next.put(large, 0f);
+        arrow.mergeLocalSnapshot(before, next);
+        require(arrow.getProperty(unset) == null && Float.valueOf(0).equals(arrow.getProperty(large))
+                && Float.valueOf(3).equals(arrow.getProperty(arrowOnly)), "merged sample distinguishes absence from zero and keeps arrow state");
+        require(owner.getProperty(arrowOnly) == null && sibling.getProperty(arrowOnly) == null
+                && Float.valueOf(2_000_000).equals(sibling.getProperty(large)), "arrow writes cannot change the owner or siblings");
+        owner.putProperty(large, 5f);
+        require(before.get(large) == 2_000_000f, "the captured frame cannot change with future owner writes");
+        System.out.println("Private projectile samples preserve model-local values without sharing mutable state.");
     }
 
     private static void roamingSnapshotBudget(ExpressionEvaluatorImpl<?> evaluator) throws Exception {

@@ -88,7 +88,8 @@ def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
     sub_geometry = json.loads(json.dumps(geometry))
     description = sub_geometry["minecraft:geometry"][0]["description"]
     description["texture_width"] = description["texture_height"] = 32
-    for name in ("fixture_attachment_private", "fixture_attachment_snapshot"):
+    for name in ("fixture_attachment_private", "fixture_attachment_snapshot", "fixture_attachment_owner_local",
+                 "fixture_attachment_latched"):
         sub_geometry["minecraft:geometry"][0]["bones"].append({"name": name, "pivot": [0, 4, 0],
                                                              "cubes": [{"origin": [-1, 3, -1], "size": [2, 2, 2], "uv": [0, 0]}]})
     (model / "attached.json").write_text(json.dumps(sub_geometry), encoding="utf-8")
@@ -96,11 +97,15 @@ def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
         "attachment_pose": {"loop": True, "animation_length": 1, "bones": {
             "fixture_attachment_private": {"scale": "v.roaming.fixture_attachment_init / 1000000"},
             "fixture_attachment_snapshot": {"scale": "v.roaming.fixture_outfit ?? 2"},
+            "fixture_attachment_owner_local": {"scale": "(v.roaming.fixture_local_init ?? 500000) / 1000000"},
+            "fixture_attachment_latched": {"scale": "v.roaming.fixture_attachment_owner_on_entry"},
         }},
     }}), encoding="utf-8")
     (model / "attached.controller.json").write_text(json.dumps({"format_version": "1.10.0", "animation_controllers": {
         kind + ".pre_main": {"initial_state": "start", "states": {"start": {
-            "on_entry": [f"v.roaming.fixture_attachment_init = {value};"], "animations": ["attachment_pose"],
+            "on_entry": [f"v.roaming.fixture_attachment_init = {value};",
+                         "v.roaming.fixture_attachment_owner_on_entry = (v.roaming.fixture_local_init ?? 500000) / 1000000;"],
+            "animations": ["attachment_pose"],
         }}} for kind, value in (("vehicle", 2000000), ("projectile", 3000000))
     }}), encoding="utf-8")
     attached_png = (b"\x89PNG\r\n\x1a\n"
@@ -1530,7 +1535,9 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
         def attachment_scales(choice):
             return all(state(role).get("cartPrivateScale") == "2.0" and state(role).get("arrowPrivateScale") == "3.0"
                        and state(role).get("cartSnapshotScale") == f"{choice}.0"
-                       and state(role).get("arrowSnapshotScale") == f"{choice}.0" for role in VIEWERS)
+                       and state(role).get("arrowSnapshotScale") == f"{choice}.0"
+                       and state(role).get("arrowOwnerLocalScale") == "0.5"
+                       and state(role).get("arrowLatchedScale") == "0.5" for role in VIEWERS)
         await_state("public cart and arrow seed distinct local values", lambda: attachment_scales(1))
         for choice in (0, 1):
             send(PUBLISHER, f"authored-outfit {choice} attachments")
@@ -1573,12 +1580,22 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
         send(PUBLISHER, "menu-close local-outfit")
         send(PUBLISHER, "motion-camera local-outfit")
         uploaded = state(PUBLISHER)["up"]
+        await_state("the tracked arrow binds only to its LOCAL owner's fallback source", lambda:
+                    state(PUBLISHER).get("arrowState") == "local" and attachments_are("vanilla", "vanilla"))
+        await_state("the LOCAL arrow receives the owner's finite 2e6 value without sharing its private state", lambda:
+                    state(PUBLISHER).get("arrowOwnerLocalScale") == "2.0"
+                    and state(PUBLISHER).get("arrowLatchedScale") == "2.0"
+                    and state(PUBLISHER).get("arrowPrivateScale") == "3.0")
         for choice in (0, 1):
             send(PUBLISHER, f"authored-outfit {choice}")
-            await_state(f"the LOCAL owner applies outfit choice {choice}", lambda:
-                        state(PUBLISHER).get("clientMode") == "LOCAL" and state(PUBLISHER).get("parityOutfit") == f"{choice}.0")
+            await_state(f"the LOCAL owner and arrow apply outfit choice {choice} without resetting arrow initialization", lambda:
+                        state(PUBLISHER).get("clientMode") == "LOCAL" and state(PUBLISHER).get("parityOutfit") == f"{choice}.0"
+                        and state(PUBLISHER).get("arrowSnapshotScale") == f"{choice}.0"
+                        and state(PUBLISHER).get("arrowPrivateScale") == "3.0"
+                        and state(PUBLISHER).get("arrowOwnerLocalScale") == "2.0"
+                        and state(PUBLISHER).get("arrowLatchedScale") == "2.0")
         require(state(PUBLISHER)["up"] == uploaded, "The LOCAL outfit change uploaded a body")
-        note("The same authored checkbox changed the LOCAL model without any new appearance upload.")
+        note("The LOCAL arrow inherited 2e6, followed outfit zero and one, and retained its own initialization without uploading.")
         send(PUBLISHER, "model-menu local-outfit")
     send(PUBLISHER, "legacy-local-favorite")
     await_state("legacy local favorite resolves to the local card alone", lambda:

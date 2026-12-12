@@ -527,7 +527,9 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("cartPrivateScale=").append(boneScale(vehicle, "fixture_attachment_private")).append('\n')
                 .append("cartSnapshotScale=").append(boneScale(vehicle, "fixture_attachment_snapshot")).append('\n')
                 .append("arrowPrivateScale=").append(boneScale(projectile, "fixture_attachment_private")).append('\n')
-                .append("arrowSnapshotScale=").append(boneScale(projectile, "fixture_attachment_snapshot")).append('\n');
+                .append("arrowSnapshotScale=").append(boneScale(projectile, "fixture_attachment_snapshot")).append('\n')
+                .append("arrowOwnerLocalScale=").append(boneScale(projectile, "fixture_attachment_owner_local")).append('\n')
+                .append("arrowLatchedScale=").append(boneScale(projectile, "fixture_attachment_latched")).append('\n');
     }
 
     private static String attachmentState(GeoEntity<?> entity, ModelAssembly remote) {

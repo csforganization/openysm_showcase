@@ -6,6 +6,7 @@ import org.openysm.showcase.molang.runtime.HashMapStruct;
 import org.openysm.showcase.molang.runtime.Struct;
 import org.openysm.showcase.molang.runtime.binding.ValueConversions;
 import it.unimi.dsi.fastutil.ints.Int2FloatMap;
+import it.unimi.dsi.fastutil.ints.Int2FloatMaps;
 import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntIterator;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
@@ -86,6 +87,17 @@ public class RoamingStruct implements Struct {
     public void restoreValues(Int2FloatMap snapshot) {
         this.floatVars.putAll(snapshot);
         this.varNames.addAll(snapshot.keySet());
+    }
+
+    /** Caller samples on the client thread before submitting the model's animation worker. */
+    public Int2FloatMap snapshotLocalValues() {
+        if (this.floatVars.isEmpty()) return Int2FloatMaps.EMPTY_MAP;
+        var snapshot = new Int2FloatOpenHashMap(this.floatVars.size());
+        for (var entry : Int2FloatMaps.fastIterable(this.floatVars)) {
+            float value = entry.getFloatValue();
+            if (Float.isFinite(value)) snapshot.put(entry.getIntKey(), value);
+        }
+        return Int2FloatMaps.unmodifiable(snapshot);
     }
 
     @Override

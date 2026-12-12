@@ -1,5 +1,7 @@
 package org.openysm.showcase.publication.client;
 
+import it.unimi.dsi.fastutil.ints.Int2FloatMap;
+import it.unimi.dsi.fastutil.ints.Int2FloatMaps;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.minecraft.client.Minecraft;
@@ -18,14 +20,12 @@ import org.openysm.showcase.client.event.ClientTickEvent;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
 import org.openysm.showcase.config.GeneralConfig;
-import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.MaidIntegration;
 import org.openysm.showcase.publication.LookProtocol.Appearance;
 import org.openysm.showcase.publication.LookProtocol.Kind;
 import org.openysm.showcase.publication.LookProtocol.Mode;
 
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -36,8 +36,26 @@ public final class ShowcaseAttachments {
     private static final int IDLE_TICKS = 100;
     private static final long LOCAL_MODEL_REVISION = -1;
     private static final Set<AttachedGeoEntity<?>> BOUND = Collections.newSetFromMap(new IdentityHashMap<>());
+    private static LocalRoamingFrame localRoaming;
+
+    private record LocalRoamingFrame(Player owner, ModelAssembly assembly, RoamingStruct holder, Int2FloatMap values) {}
 
     private ShowcaseAttachments() {}
+
+    /** Samples the applied local model before this frame can enqueue a writer of its roaming values. */
+    public static void sampleLocalRoaming(PlayerCapability player) {
+        if (ShowcaseClient.mode() != Mode.LOCAL || ShowcaseClient.isLocalVanilla() || ShowcaseClient.isServerForced()
+                || GeneralConfig.DISABLE_PROJECTILE_MODEL.get() || GeneralConfig.DISABLE_SELF_MODEL.get()
+                || !player.isModelActive() || !player.isModelReady() || player.getModelAssembly().getProjectileModels().isEmpty()
+                || !(player.getServerVarContainer() instanceof RoamingStruct holder)) return;
+        // Don't let a new attachment's one-shot controller latch defaults before the owner's @player_init.
+        if (player.hasPendingModelInitialization()) return;
+        localRoaming = new LocalRoamingFrame(player.getEntity(), player.getModelAssembly(), holder, holder.snapshotLocalValues());
+    }
+
+    public static void clearLocalRoamingSample() {
+        localRoaming = null;
+    }
 
     public static void prepareForRender(AttachedGeoEntity<?> capability) {
         if (ModelPreviewRenderer.isPreview()) return;
@@ -116,13 +134,20 @@ public final class ShowcaseAttachments {
         }
         // Use the applied local look, not an advertised appearance or a pending selection.
         var assembly = player.getModelAssembly();
-        Map<String, ?> values = Map.of();
-        if (player.getServerVarContainer() instanceof RoamingStruct roaming) {
-            var snapshot = new HashMap<String, Object>();
-            roaming.forEachVar(name -> snapshot.put("v.roaming." + name, roaming.getProperty(StringPool.getName(name))));
-            values = snapshot;
+        boolean alreadyBound = capability.matchesAttachment(owner, LOCAL_MODEL_REVISION, assembly);
+        if (!observe) return alreadyBound || clear(capability);
+        if (!supportsAttachment(capability, assembly)) return clear(capability);
+        Int2FloatMap values = Int2FloatMaps.EMPTY_MAP;
+        if (player.getServerVarContainer() instanceof RoamingStruct holder) {
+            var sample = localRoaming;
+            // A model or holder can be replaced after the frame's sample. Never seed it from the previous model.
+            if (sample == null || sample.owner() != owner || sample.assembly() != assembly || sample.holder() != holder) {
+                return alreadyBound || clear(capability);
+            }
+            values = sample.values();
         }
-        return bind(capability, owner, LOCAL_MODEL_REVISION, assembly, values, observe, false);
+        capability.bindLocalAttachment(owner, LOCAL_MODEL_REVISION, assembly, values);
+        return true;
     }
 
     private static boolean bind(AttachedGeoEntity<?> capability, Entity owner, long revision,
@@ -130,12 +155,16 @@ public final class ShowcaseAttachments {
         if (assembly == null || (!observe && !capability.matchesAttachment(owner, revision, assembly))) {
             return clear(capability);
         }
+        if (!supportsAttachment(capability, assembly)) return clear(capability);
+        capability.bindAttachment(owner, revision, assembly, values, publishedPlayerLook);
+        return true;
+    }
+
+    private static boolean supportsAttachment(AttachedGeoEntity<?> capability, ModelAssembly assembly) {
         Entity entity = capability.getEntity();
         var type = entity.getType().builtInRegistryHolder().key().identifier();
         var models = entity instanceof Projectile ? assembly.getProjectileModels() : assembly.getVehicleModels();
-        if (!models.containsKey(type)) return clear(capability);
-        capability.bindAttachment(owner, revision, assembly, values, publishedPlayerLook);
-        return true;
+        return models.containsKey(type);
     }
 
     private static boolean clear(AttachedGeoEntity<?> capability) {

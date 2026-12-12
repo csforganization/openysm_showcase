@@ -3,6 +3,7 @@ package org.openysm.showcase.molang.runtime;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.molang.runtime.binding.ValueConversions;
 import it.unimi.dsi.fastutil.ints.Int2FloatMap;
+import it.unimi.dsi.fastutil.ints.Int2FloatMaps;
 import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
 
 import java.util.function.IntPredicate;
@@ -31,6 +32,22 @@ public class Int2FloatOpenHashMapStruct implements Struct {
 
     public void removeProperty(int name) {
         this.properties.remove(name);
+    }
+
+    /** Updates only fields owned by a private local snapshot, leaving independently authored fields alone. */
+    public void mergeLocalSnapshot(Int2FloatMap previous, Int2FloatMap current) {
+        var oldKeys = previous.keySet().iterator();
+        while (oldKeys.hasNext()) {
+            int name = oldKeys.nextInt();
+            if (!current.containsKey(name)) removeProperty(name);
+        }
+        for (var entry : Int2FloatMaps.fastIterable(current)) {
+            int name = entry.getIntKey();
+            float value = entry.getFloatValue();
+            if (Float.floatToIntBits(value) != Float.floatToIntBits(previous.get(name)) || !previous.containsKey(name)) {
+                this.properties.put(name, value);
+            }
+        }
     }
 
     private static final int MAX_PUBLISHED_FIELDS = 128;

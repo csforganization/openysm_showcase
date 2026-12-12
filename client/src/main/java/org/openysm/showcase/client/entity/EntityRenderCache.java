@@ -1,6 +1,8 @@
 package org.openysm.showcase.client.entity;
 
+import org.openysm.showcase.capability.PlayerCapability;
 import org.openysm.showcase.config.GeneralConfig;
+import org.openysm.showcase.publication.client.ShowcaseAttachments;
 import it.unimi.dsi.fastutil.objects.ObjectListIterator;
 import it.unimi.dsi.fastutil.objects.ReferenceArrayList;
 import net.minecraft.client.Minecraft;
@@ -35,6 +37,9 @@ public class EntityRenderCache {
                 it.remove();
             } else {
                 geoEntity.tickModel();
+                if (geoEntity instanceof PlayerCapability player && player.getEntity() == client.player) {
+                    ShowcaseAttachments.sampleLocalRoaming(player);
+                }
                 if (geoEntity.supportsAsync() && geoEntity.isModelInitialized() && geoEntity.isModelReady()) {
                     Entity entity = geoEntity.getEntity();
                     if (entity instanceof AbstractClientPlayer) {
@@ -62,6 +67,7 @@ public class EntityRenderCache {
     }
 
     public static void clear() {
+        ShowcaseAttachments.clearLocalRoamingSample();
         ObjectListIterator<GeoEntity<?>> it = strongRefs.iterator();
         while (it.hasNext()) {
             try {

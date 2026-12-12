@@ -161,6 +161,11 @@ public abstract class LivingAnimatable<T extends LivingEntity> extends GeoEntity
         this.needsInit = true;
     }
 
+    /** Read before scheduling animation, after the previous frame has joined its workers. */
+    public final boolean hasPendingModelInitialization() {
+        return this.needsInit;
+    }
+
     @Override
     public void setupAnim(float seekTime, boolean isFirstPerson) {
         super.setupAnim(seekTime, isFirstPerson);
