@@ -3,6 +3,7 @@ package org.openysm.showcase.client.renderer;
 import org.openysm.showcase.capability.PlayerCapability;
 import org.openysm.showcase.client.model.FirstPersonParts;
 import org.openysm.showcase.config.GeneralConfig;
+import org.openysm.showcase.internal.compat.HoldMyItemsCompat;
 import org.openysm.showcase.geckolib3.core.processor.FirstPersonVisibility;
 import org.openysm.showcase.geckolib3.core.processor.IBone;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoModel;
@@ -38,8 +39,12 @@ public class HandItemRenderer {
     private HeldItems heldItems;
     private HeldItem drawnMain, drawnOff;
     private HeldItems lowering;
+    private HeldItem mainEffect, offEffect;
+    private ArmEffect mainArmEffect, offArmEffect;
 
     public void beginWorldFrame() {
+        mainEffect = offEffect = null;
+        mainArmEffect = offArmEffect = null;
         lowering = heldItems != null && (drawnMain != null || drawnOff != null)
                 ? new HeldItems(heldItems.player(), heldItems.parts(), heldItems.arm(), heldItems.texture(),
                         heldItems.material(), drawnMain, drawnOff) : null;
@@ -100,10 +105,47 @@ public class HandItemRenderer {
         if (lowering != null && (lowering.player() != player || lowering.parts() != parts
                 || lowering.arm() != player.getMainArm() || !lowering.texture().equals(texture)
                 || GeneralConfig.DISABLE_SELF_HANDS.get())) lowering = null;
-        if (main != null || off != null || lowering != null) {
+        var effects = selection.effects();
+        if (!effects.isEmpty() && !GeneralConfig.DISABLE_SELF_HANDS.get() && HoldMyItemsCompat.enabled()) {
+            // Never carry FX through lowering or use scales synthesized for a paused item.
+            float[] fxPose = pose != null && selection.itemPose() == matrices ? pose : matrices.clone();
+            mainEffect = itemEffect(effects, InteractionHand.MAIN_HAND, main, fxPose);
+            offEffect = itemEffect(effects, InteractionHand.OFF_HAND, off, fxPose);
+            mainArmEffect = armEffect(effects, InteractionHand.MAIN_HAND, mainGrip, fxPose);
+            offArmEffect = armEffect(effects, InteractionHand.OFF_HAND, offGrip, fxPose);
+        }
+        if (main != null || off != null || lowering != null || mainArmEffect != null || offArmEffect != null) {
             heldItems = new HeldItems(player, parts, player.getMainArm(), texture, material, main, off);
         }
-        return selection.effects();
+        return effects.world();
+    }
+
+    private static @Nullable HeldItem itemEffect(FirstPersonParts.Effects effects, InteractionHand hand,
+                                                 @Nullable HeldItem item, float[] pose) {
+        // HMI's custom block renderer can bypass renderItem. Don't discard its world effects.
+        if (item == null || item.stack().getItem() instanceof net.minecraft.world.item.BlockItem) return null;
+        var mesh = effects.takeItem(hand);
+        return mesh == null ? null : new HeldItem(item.stack(), mesh, pose, item.modelToItem());
+    }
+
+    private static @Nullable ArmEffect armEffect(FirstPersonParts.Effects effects, InteractionHand hand,
+                                                 List<IBone> grip, float[] pose) {
+        if (effects.isEmpty()) return null;
+        String shoulder = hand == InteractionHand.MAIN_HAND ? "RightArm" : "LeftArm";
+        var path = new PoseStack();
+        for (var bone : grip) {
+            if (!shoulder.equals(bone.getName())) {
+                RenderUtils.prepMatrixForBone(path, bone);
+                continue;
+            }
+            RenderUtils.translateMatrixToBone(path, bone);
+            RenderUtils.translateAndRotateMatrixForBone(path, bone);
+            var anchor = path.last().pose();
+            if (!anchor.isFinite() || Math.abs(anchor.determinant3x3()) < 1e-6f) return null;
+            var mesh = effects.takeArm(hand);
+            return mesh == null ? null : new ArmEffect(mesh, pose, anchor.invert());
+        }
+        return null;
     }
 
     private static @Nullable HeldItem heldItem(ItemStack stack, @Nullable GeoModel mesh, float[] pose,
@@ -145,6 +187,13 @@ public class HandItemRenderer {
         if (items == null || items.player() != player || !handPass || !context.firstPerson() || stack.isEmpty()) return false;
         var arm = context == ItemDisplayContext.FIRST_PERSON_LEFT_HAND ? HumanoidArm.LEFT : HumanoidArm.RIGHT;
         boolean main = arm == items.arm();
+        var effect = main ? mainEffect : offEffect;
+        if (effect != null && ItemStack.matches(stack, effect.stack())) {
+            // This is additive, not a replacement. An unbound item must still reach HMI.
+            submitMesh(items, effect, poses, collector, light);
+            if (main) mainEffect = null;
+            else offEffect = null;
+        }
         var item = main ? items.main() : items.off();
         // Only carry a mesh actually submitted last frame while vanilla still requests that old stack.
         // Once it requests the live stack, even a deliberately unbound pose must win immediately.
@@ -153,18 +202,46 @@ public class HandItemRenderer {
         }
         if (item == null || !ItemStack.matches(stack, item.stack())) return false;
         if (item.mesh() == null) return true; // The authored binding is active but this pose hides its selected mesh.
+        submitMesh(items, item, poses, collector, light);
+        if (main) drawnMain = item;
+        else drawnOff = item;
+        return true;
+    }
+
+    private static void submitMesh(HeldItems items, HeldItem item, PoseStack poses, SubmitNodeCollector collector, int light) {
         poses.pushPose();
         try {
             poses.mulPose(item.modelToItem());
             NativeModelRenderer.submitMesh(collector, poses, items.material(), items.texture(), item.mesh(),
                     item.pose(), null, 0, light, OverlayTexture.NO_OVERLAY, 1, 1, 1, 1);
-            if (main) drawnMain = item;
-            else drawnOff = item;
         } finally {
             poses.popPose();
         }
-        return true;
     }
+
+    // HMI moves the arm independently of the item, and can submit an arm with no item at all.
+    public void submitArmEffect(LocalPlayer player, HumanoidArm arm, PoseStack poses, SubmitNodeCollector collector, int light) {
+        var items = heldItems;
+        if (!handPass || items == null || items.player() != player) return;
+        boolean main = arm == items.arm();
+        var effect = main ? mainArmEffect : offArmEffect;
+        if (effect == null) return;
+        if (main) mainArmEffect = null;
+        else offArmEffect = null;
+        poses.pushPose();
+        try {
+            // AvatarRenderer's shoulder pivot in model pixels, followed by the YSM axis conversion.
+            poses.translate((arm == HumanoidArm.RIGHT ? -5 : 5) / 16f, 2 / 16f, 0);
+            poses.scale(-1, -1, 1);
+            poses.mulPose(effect.modelToShoulder());
+            NativeModelRenderer.submitMesh(collector, poses, items.material(), items.texture(), effect.mesh(),
+                    effect.pose(), null, 0, light, OverlayTexture.NO_OVERLAY, 1, 1, 1, 1);
+        } finally {
+            poses.popPose();
+        }
+    }
+
+    private record ArmEffect(GeoModel mesh, float[] pose, Matrix4f modelToShoulder) {}
 
     private record HeldItem(ItemStack stack, GeoModel mesh, float[] pose, Matrix4f modelToItem) {}
 

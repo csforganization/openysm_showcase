@@ -8,6 +8,7 @@ import org.joml.Vector3f;
 import org.openysm.showcase.geckolib3.core.builder.Animation;
 import org.openysm.showcase.geckolib3.core.keyframe.bone.BoneKeyFrame;
 import org.openysm.showcase.geckolib3.core.processor.FirstPersonVisibility;
+import org.openysm.showcase.geckolib3.geo.LayerTypeConstants;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoModel;
 
 import java.util.BitSet;
@@ -347,7 +348,7 @@ public final class FirstPersonParts {
                 else if (role[i] == FirstPersonVisibility.OFF) offItem.set(i);
             }
         }
-        return new Selection(mesh(effects), mesh(mainItem), mesh(offItem), itemPose,
+        return new Selection(new Effects(effects, main, off), mesh(mainItem), mesh(offItem), itemPose,
                 drawMain && (mainGripHidden || !mainItem.isEmpty()), drawOff && (offGripHidden || !offItem.isEmpty()),
                 continueMain, continueOff);
     }
@@ -415,6 +416,48 @@ public final class FirstPersonParts {
     private record ItemBinding(BitSet mesh, BitSet keyed, int locator, BitSet roots, Map<Integer, Vector3f> stableScales,
                               BitSet replacedRoots) {}
 
-    public record Selection(@Nullable GeoModel effects, @Nullable GeoModel mainItem, @Nullable GeoModel offItem,
+    /** Per-frame partition. Unroutable hand effects stay in the world pass. */
+    public final class Effects {
+        private final BitSet remaining;
+        private final ItemBinding main, off;
+
+        private Effects(BitSet effects, ItemBinding main, ItemBinding off) {
+            this.remaining = effects;
+            this.main = main;
+            this.off = off;
+        }
+
+        public boolean isEmpty() {
+            return remaining.isEmpty();
+        }
+
+        public @Nullable GeoModel takeItem(InteractionHand hand) {
+            var binding = hand == InteractionHand.MAIN_HAND ? main : off;
+            if (binding == null || !remaining.intersects(binding.mesh())) return null;
+            BitSet selected = (BitSet) remaining.clone();
+            selected.and(binding.mesh());
+            remaining.andNot(selected);
+            return mesh(selected);
+        }
+
+        public @Nullable GeoModel takeArm(InteractionHand hand) {
+            // Only descendants of a known arm follow it. Never infer ownership from the swing
+            // controller: the same clip can also open an independent shockwave or ground effect.
+            int mask = hand == InteractionHand.MAIN_HAND ? LayerTypeConstants.TYPE_RIGHT : LayerTypeConstants.TYPE_LEFT;
+            BitSet selected = new BitSet();
+            for (int i = remaining.nextSetBit(0); i >= 0; i = remaining.nextSetBit(i + 1)) {
+                if (source.bakedBones().get(i).partMask == mask
+                        && (main == null || !main.mesh().get(i)) && (off == null || !off.mesh().get(i))) selected.set(i);
+            }
+            remaining.andNot(selected);
+            return mesh(selected);
+        }
+
+        public @Nullable GeoModel world() {
+            return mesh((BitSet) remaining.clone()); // A cached mesh key must never be mutated.
+        }
+    }
+
+    public record Selection(Effects effects, @Nullable GeoModel mainItem, @Nullable GeoModel offItem,
                             float[] itemPose, boolean mainBound, boolean offBound, boolean mainPaused, boolean offPaused) {}
 }

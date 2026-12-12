@@ -31,9 +31,12 @@ public class ReplacePlayerHandRenderEvent {
     public static boolean onRenderArm(Player player, HumanoidArm arm, PoseStack poses, SubmitNodeCollector collector, int light) {
         var cap = activeCapability(player);
         if (cap == null) return false;
+        var hands = RendererManager.getHandRenderer();
+        if (hands == null) return false;
+        hands.submitArmEffect((LocalPlayer) player, arm, poses, collector, light);
         var mesh = cap.getModelAssembly().getAnimationBundle().getArmModel();
         if (!(arm == HumanoidArm.LEFT ? mesh.hasCustomLeftHand : mesh.hasCustomRightHand)) return false;
-        return RendererManager.getHandRenderer().renderHandItem((LocalPlayer) player, cap, arm, poses, collector, light,
+        return hands.renderHandItem((LocalPlayer) player, cap, arm, poses, collector, light,
                 Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false));
     }
 }
