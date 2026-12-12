@@ -134,6 +134,19 @@ def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
     for name in ("fixture_child_pose", "fixture_dotted_root_pose", "fixture_grandchild_pose", "fixture_parallel_child_pose"):
         geometry["minecraft:geometry"][0]["bones"].append({"name": name, "pivot": [0, 18, 0],
                                                            "cubes": [{"origin": [0, 18, 0], "size": [2, 2, 2], "uv": [0, 0]}]})
+    item_clips = {}
+    bones = geometry["minecraft:geometry"][0]["bones"]
+    for side, slots in (("Right", ("hold_mainhand", "use_mainhand", "swing")),
+                        ("Left", ("hold_offhand", "use_offhand", "swing_offhand"))):
+        arm, grip = side + "Arm", side + "HandLocator"
+        bones.append({"name": arm, "pivot": [0, 18, 0]})
+        bones.append({"name": grip, "parent": arm, "pivot": [0, 12, 0]})
+        for prop in ("primary", "other"):
+            bones.append({"name": side + prop, "parent": arm, "pivot": [0, 12, 0],
+                          "cubes": [{"origin": [0, 12, 0], "size": [1, 2, 1], "uv": [0, 0]}]})
+        for slot in slots:
+            for phase, prop in (("$minecraft:apple", "primary"), (":continued", "primary"), (":different", "other")):
+                item_clips[slot + phase] = {"loop": True, "bones": {grip: {"scale": 0}, side + prop: {"scale": 1}}}
     math_probes = {
         "fixture_curve": "math.hermite_blend((v.roaming.fixture_outfit ?? 1) * 0.5 + 0.25)",
         "fixture_alias": "math.hermite(0.5)",
@@ -148,6 +161,7 @@ def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
         "parallel7": {"loop": True, "animation_length": 1,
                       "bones": {"fixture_outfit": {"scale": "(v.roaming.fixture_outfit ?? 1) * (v.roaming.fixture_local_init > 1000000)"},
                                 **{name: {"scale": expr} for name, expr in math_probes.items()}}},
+        **item_clips,
         "hold_mainhand$minecraft:stick": {"loop": True, "animation_length": 1},
         "fixture_secondary": {"loop": True, "animation_length": 1},
         "fixture_child": {"loop": True, "bones": {"fixture_child_pose": {"scale": 2}}},
@@ -1704,6 +1718,8 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
                         and state(PUBLISHER).get("parityGrandchildScale") == ("4.0" if choice == 0 else "1.0")
                         and state(PUBLISHER).get("parityParallelChildScale") == ("5.0" if choice == 0 else "1.0"))
             check_math((PUBLISHER,), choice, "LOCAL")
+        send(PUBLISHER, "check-item-stages")
+        note("Both hands matched only their own hold/use/swing continuation, not a different root, absent clip or foreign slot.")
         send(PUBLISHER, "check-author-avatars")
         note("LOCAL details registry after restart: absent, 32px, 256px for two same-name creators after a blank row.")
         require(state(PUBLISHER)["up"] == uploaded, "The LOCAL outfit change uploaded a body")

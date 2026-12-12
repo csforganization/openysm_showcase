@@ -239,6 +239,18 @@ public final class FirstPersonParts {
         return false;
     }
 
+    /** Match the evaluated segment, not its suffix. The item selector still has to bind the same prop. */
+    public boolean matchesAction(String expected, @Nullable String active, @Nullable String hold, boolean otherGripHidden) {
+        if (expected.equals(active)) return true;
+        if (active == null || expected.isEmpty() || hand(expected) != hand(active)) return false;
+        var requested = binding(expected, hold, otherGripHidden);
+        var playing = binding(active, hold, otherGripHidden);
+        return requested != null && playing != null && requested.locator() == playing.locator()
+                && requested.roots().equals(playing.roots())
+                && expected.startsWith("hold_") == active.startsWith("hold_")
+                && expected.startsWith("use_") == active.startsWith("use_");
+    }
+
     public boolean hasBinding(String action) {
         return openedByAction.containsKey(action);
     }

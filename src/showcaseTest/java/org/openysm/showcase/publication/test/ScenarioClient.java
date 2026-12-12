@@ -737,6 +737,25 @@ public final class ScenarioClient implements ClientModInitializer {
                 }
             }
             case "motion-toggle-lock" -> org.openysm.showcase.client.event.AnimationLockEvent.toggleLock();
+            case "check-item-stages" -> {
+                var cap = PlayerCapability.get(Minecraft.getInstance().player).orElseThrow();
+                var parts = cap.getModelAssembly().getAnimationBundle().firstPersonParts();
+                var slots = List.of("hold_mainhand", "use_mainhand", "swing", "hold_offhand", "use_offhand", "swing_offhand");
+                for (var slot : slots) {
+                    var expected = slot + "$minecraft:apple";
+                    if (!parts.hasBinding(expected) || !parts.hasBinding(slot + ":different")
+                            || parts.matchesAction(expected, slot + ":different", null, false)
+                            || parts.matchesAction(expected, null, null, false)
+                            || parts.matchesAction("", slot + ":continued", null, false)) {
+                        throw new IllegalStateException("Invalid item-stage binding: " + slot);
+                    }
+                    for (var other : slots) {
+                        if (parts.matchesAction(expected, other + ":continued", null, false) != slot.equals(other)) {
+                            throw new IllegalStateException("Incorrect continuation: " + slot + " -> " + other);
+                        }
+                    }
+                }
+            }
             case "check-author-avatars" -> {
                 var assembly = PlayerCapability.get(Minecraft.getInstance().player).orElseThrow().getModelAssembly();
                 var registry = assembly.getTextureRegistry();

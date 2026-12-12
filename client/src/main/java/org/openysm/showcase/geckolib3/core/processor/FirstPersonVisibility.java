@@ -111,12 +111,12 @@ public final class FirstPersonVisibility {
         String hold = activeHold(hand);
         if (hold == null || !parts.hasBinding(hold)) return null;
         var stack = player.getItemInHand(hand);
-        if (!(main ? items.getHoldMainhand() : items.getHoldOffhand()).doTest(stack).equals(hold)) return null;
+        if (!matchesHold(hand, (main ? items.getHoldMainhand() : items.getHoldOffhand()).doTest(stack))) return null;
         String action = use ? activeUse(hand) : activeSwing(hand);
         if (action == null) return null;
         String expected = use ? (main ? items.getUseMainhand() : items.getUseOffhand()).doTest(stack)
                 : (main ? items.getSwingMainhand() : items.getSwingOffhand()).doTest(stack);
-        return expected.equals(action) ? hold : null;
+        return parts.matchesAction(expected, action, hold, false) ? hold : null;
     }
 
     void scale(int boneId, TransitionVector3f value) {
@@ -125,6 +125,12 @@ public final class FirstPersonVisibility {
         int contribution = delegatedScales.get(index) ? ATTACK : slot;
         if ((contribution & ATTACK) == 0) value.applyLinearBlendTo(heldScales[index]);
         contributions[index] |= (byte) contribution;
+    }
+
+    public boolean matchesHold(InteractionHand hand, String expected) {
+        String active = activeHold(hand);
+        // A paused controller can still belong to the stack that was just put away.
+        return holdPaused(hand) ? expected.equals(active) : parts.matchesAction(expected, active, null, false);
     }
 
     public String activeHold(InteractionHand hand) {

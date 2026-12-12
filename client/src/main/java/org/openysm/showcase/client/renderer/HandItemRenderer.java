@@ -36,8 +36,14 @@ public class HandItemRenderer {
     private boolean posePrepared;
     private PreparedPose handPose;
     private HeldItems heldItems;
+    private HeldItem drawnMain, drawnOff;
+    private HeldItems lowering;
 
     public void beginWorldFrame() {
+        lowering = heldItems != null && (drawnMain != null || drawnOff != null)
+                ? new HeldItems(heldItems.player(), heldItems.parts(), heldItems.arm(), heldItems.texture(),
+                        heldItems.material(), drawnMain, drawnOff) : null;
+        drawnMain = drawnOff = null;
         heldItems = null;
     }
 
@@ -50,24 +56,27 @@ public class HandItemRenderer {
         if (stack.isEmpty() || stack.has(DataComponents.MAP_ID)) return null;
 
         var config = cap.getModelConfig();
-        String hold = (main ? config.getHoldMainhand() : config.getHoldOffhand()).doTest(stack);
-        boolean holding = hold.equals(visibility.activeHold(hand));
+        String expected = (main ? config.getHoldMainhand() : config.getHoldOffhand()).doTest(stack);
+        boolean holding = visibility.matchesHold(hand, expected);
+        String hold = visibility.activeHold(hand);
         if (gripHidden && player.isUsingItem() && player.getUsedItemHand() == hand) {
             String use = (main ? config.getUseMainhand() : config.getUseOffhand()).doTest(stack);
             String matchedHold = holding ? hold : null;
-            if (use.equals(visibility.activeUse(hand)) && parts.hasUseBinding(use, matchedHold, otherGripHidden)) {
-                return new FirstPersonParts.ItemAction(use, matchedHold);
+            String activeUse = visibility.activeUse(hand);
+            if (parts.matchesAction(use, activeUse, matchedHold, otherGripHidden)
+                    && parts.hasUseBinding(activeUse, matchedHold, otherGripHidden)) {
+                return new FirstPersonParts.ItemAction(activeUse, matchedHold);
             }
         }
         boolean boundHold = holding && parts.hasBinding(hold);
         String activeSwing = visibility.activeSwing(hand);
         if (activeSwing != null) {
             String swing = (main ? config.getSwingMainhand() : config.getSwingOffhand()).doTest(stack);
-            if (activeSwing.equals(swing)) {
+            if (parts.matchesAction(swing, activeSwing, null, false)) {
                 // Authored clips can outlast the vanilla arm swing. Keep a proven replacement until its pose releases it.
-                if (boundHold ? gripHidden && parts.swingReplacesHold(swing, hold, pose)
-                        : player.swinging && player.swingingArm == hand && parts.hasBinding(swing)) {
-                    return new FirstPersonParts.ItemAction(swing, null);
+                if (boundHold ? gripHidden && parts.swingReplacesHold(activeSwing, hold, pose)
+                        : player.swinging && player.swingingArm == hand && parts.hasBinding(activeSwing)) {
+                    return new FirstPersonParts.ItemAction(activeSwing, null);
                 }
             }
         }
@@ -88,7 +97,12 @@ public class HandItemRenderer {
         float[] pose = selection.mainItem() != null || selection.offItem() != null ? selection.itemPose().clone() : null;
         var main = selection.mainBound() ? heldItem(player.getMainHandItem(), selection.mainItem(), pose, mainGrip, selection.mainPaused(), parts) : null;
         var off = selection.offBound() ? heldItem(player.getOffhandItem(), selection.offItem(), pose, offGrip, selection.offPaused(), parts) : null;
-        if (main != null || off != null) heldItems = new HeldItems(player, texture, material, main, off);
+        if (lowering != null && (lowering.player() != player || lowering.parts() != parts
+                || lowering.arm() != player.getMainArm() || !lowering.texture().equals(texture)
+                || GeneralConfig.DISABLE_SELF_HANDS.get())) lowering = null;
+        if (main != null || off != null || lowering != null) {
+            heldItems = new HeldItems(player, parts, player.getMainArm(), texture, material, main, off);
+        }
         return selection.effects();
     }
 
@@ -130,8 +144,13 @@ public class HandItemRenderer {
         var items = heldItems;
         if (items == null || items.player() != player || !handPass || !context.firstPerson() || stack.isEmpty()) return false;
         var arm = context == ItemDisplayContext.FIRST_PERSON_LEFT_HAND ? HumanoidArm.LEFT : HumanoidArm.RIGHT;
-        var item = arm == player.getMainArm() ? items.main() : items.off();
-        // Vanilla can still be drawing the previous stack while the hand lowers for an equipment change.
+        boolean main = arm == items.arm();
+        var item = main ? items.main() : items.off();
+        // Only carry a mesh actually submitted last frame while vanilla still requests that old stack.
+        // Once it requests the live stack, even a deliberately unbound pose must win immediately.
+        if (lowering != null && !ItemStack.matches(stack, main ? player.getMainHandItem() : player.getOffhandItem())) {
+            item = main ? lowering.main() : lowering.off();
+        }
         if (item == null || !ItemStack.matches(stack, item.stack())) return false;
         if (item.mesh() == null) return true; // The authored binding is active but this pose hides its selected mesh.
         poses.pushPose();
@@ -139,6 +158,8 @@ public class HandItemRenderer {
             poses.mulPose(item.modelToItem());
             NativeModelRenderer.submitMesh(collector, poses, items.material(), items.texture(), item.mesh(),
                     item.pose(), null, 0, light, OverlayTexture.NO_OVERLAY, 1, 1, 1, 1);
+            if (main) drawnMain = item;
+            else drawnOff = item;
         } finally {
             poses.popPose();
         }
@@ -147,7 +168,7 @@ public class HandItemRenderer {
 
     private record HeldItem(ItemStack stack, GeoModel mesh, float[] pose, Matrix4f modelToItem) {}
 
-    private record HeldItems(LocalPlayer player, Identifier texture, RenderType material,
+    private record HeldItems(LocalPlayer player, FirstPersonParts parts, HumanoidArm arm, Identifier texture, RenderType material,
                              @Nullable HeldItem main, @Nullable HeldItem off) {}
 
     public void beginHandPass() {
