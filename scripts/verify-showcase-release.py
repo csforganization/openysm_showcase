@@ -18,26 +18,24 @@ import zipfile
 SHA_LINE = re.compile(rb"([a-f0-9]{64})  (openysm-showcase-(client|server)-fabric-[0-9A-Za-z.+-]+\.jar)")
 CORE = "openysm_showcase_core"
 TARGET_KEY = "openysm_showcase:target"
-ZSTD_JAR = "META-INF/jars/zstd-jni-1.6.0-1.jar"
-ZSTD_DESKTOP = {
+SERVER_ZSTD = "META-INF/openysm-showcase/zstd-jni-1.6.0-1.jar"
+SERVER_LICENSE = "META-INF/licenses/zstd-jni-BSD-2-Clause.txt"
+SERVER_TARGETS = {
     "windows-x64": "win/amd64/libzstd-jni-1.6.0-1.dll",
-    "windows-arm64": "win/aarch64/libzstd-jni-1.6.0-1.dll",
     "linux-x64": "linux/amd64/libzstd-jni-1.6.0-1.so",
-    "linux-arm64": "linux/aarch64/libzstd-jni-1.6.0-1.so",
     "macos-x64": "darwin/x86_64/libzstd-jni-1.6.0-1.dylib",
-    "macos-arm64": "darwin/aarch64/libzstd-jni-1.6.0-1.dylib",
 }
-ZSTD_SERVER = {target: path for target, path in ZSTD_DESKTOP.items() if target.endswith("-x64")}
+# All 38 base JNI classes in com.github.luben:zstd-jni:1.6.0-1, independent of ZIP headers.
+BINDINGS_SHA256 = "460091b28f2fd7e8169d87f6677585f2c7c7f4352235b2e9d78e1e13406d08df"
+ZSTD_JNI = re.compile(r"zstd[-_]jni|com/github/luben/zstd/", re.IGNORECASE)
+CODEC_CLASSES = {f"org/openysm/showcase/internal/zstd/Zstd{kind}Stream.class" for kind in ("Input", "Output")}
 CLIENT_NATIVES = {
-    **{path: target for target, path in ZSTD_DESKTOP.items()},
-    **{f"natives/openysm_showcase/{target}/libzstd-jni-1.6.0-1.so": target
-       for target in ("android-x64", "android-arm64")},
-    **{f"natives/openysm_showcase/{target}/{library}": target
-       for library, targets in {
-           "openysm-showcase-core.dll": ("windows-x64",),
-           "libopenysm-showcase-core.so": ("linux-x64", "linux-arm64", "android-x64", "android-arm64"),
-           "libopenysm-showcase-core.dylib": ("macos-x64", "macos-arm64"),
-       }.items() for target in targets},
+    f"natives/openysm_showcase/{target}/{library}": target
+    for library, targets in {
+        "openysm-showcase-core.dll": ("windows-x64",),
+        "libopenysm-showcase-core.so": ("linux-x64", "linux-arm64", "android-x64", "android-arm64"),
+        "libopenysm-showcase-core.dylib": ("macos-x64", "macos-arm64"),
+    }.items() for target in targets
 }
 LEGACY_CORE_VERSIONS = {f"1.0.0-dev.{n}" for n in range(1, 5)}
 NATIVE_LIBRARY = re.compile(r"\.(?:dll|dylib|jnilib|so(?:\.\d+)*)$", re.IGNORECASE)
@@ -102,15 +100,15 @@ def read_manifest(data, side_filter=None):
         match = SHA_LINE.fullmatch(line)
         require(match is not None, "Expected a SHA-256 line for a client or server Fabric JAR, with no paths")
         digest, filename, side = (part.decode("ascii") for part in match.groups())
-        platform = next((target for target in ZSTD_DESKTOP if filename.endswith(f"-{target}.jar")), None)
+        platform = next((target for target in SERVER_TARGETS if filename.endswith(f"-{target}.jar")), None)
         role = platform if side == "server" and platform else side
         require(role not in roles, f"Repeated {role} entry")
         roles[role] = (filename, digest)
     if side_filter:
-        expected = {"client"} if side_filter == "client" else set(ZSTD_SERVER)
+        expected = {"client"} if side_filter == "client" else set(SERVER_TARGETS)
         require(roles.keys() == expected, f"Expected exactly the {side_filter} artifacts: {sorted(expected)}")
     else:
-        require(roles.keys() in ({"client", "server"}, {"client", *ZSTD_SERVER}),
+        require(roles.keys() in ({"client", "server"}, {"client", *SERVER_TARGETS}),
                 "Expected the combined matrix or a historical pair; use --side for independent releases")
     return roles
 
@@ -123,6 +121,7 @@ def archive_files(archive):
 
 def native_paths(archive):
     for path in archive_files(archive):
+        require(not ZSTD_JNI.search(path), f"Forbidden zstd-jni member: {path}")
         if NATIVE_LIBRARY.search(path):
             yield path
         elif path.lower().endswith(".jar"):
@@ -152,11 +151,23 @@ def check_abi(body, platform, path):
     require(valid, f"Wrong or invalid native binary for {platform}: {path}")
 
 
+def check_server_codec(jar, target):
+    require(jar.read(SERVER_LICENSE).strip(), "Empty zstd-jni license")
+    with zipfile.ZipFile(io.BytesIO(jar.read(SERVER_ZSTD))) as codec:
+        members = set(archive_files(codec))
+        bindings = {name for name in members if name.startswith("com/github/luben/zstd/") and name.endswith(".class")}
+        native = SERVER_TARGETS[target]
+        require(members == bindings | {native}, f"Wrong private zstd-jni contents for {target}")
+        digest = hashlib.sha256()
+        for name in sorted(bindings):
+            digest.update(name.encode() + b"\0" + hashlib.sha256(codec.read(name)).digest())
+        require(digest.hexdigest() == BINDINGS_SHA256, f"Wrong private zstd-jni bindings for {target}")
+        check_abi(codec.read(native), target, native)
+
+
 def inspect_release(directory, roles):
     matrix = "server" not in roles
     core_identity = None
-    client_codecs = {}
-    server_codecs = {}
     server_versions = set()
     classes_by_role = {}
     core_classes = set()
@@ -187,9 +198,9 @@ def inspect_release(directory, roles):
                     if matrix and core_identity is None:
                         core_classes = {item for item in archive_files(core) if item.endswith(".class")}
                         require(not list(native_paths(core)), "Embedded core contains platform-native libraries")
-                        require({"file": ZSTD_JAR} in inner["jars"], "Core does not register the shared zstd-jni Java bindings")
-                        with zipfile.ZipFile(io.BytesIO(core.read(ZSTD_JAR))) as zstd:
-                            require("com/github/luben/zstd/util/Native.class" in zstd.namelist(), "Missing zstd-jni Java bindings")
+                        require(CODEC_CLASSES <= core_classes, "Missing pure Java Zstandard streams in embedded core")
+                        require(not any(ZSTD_JNI.search(dep["file"]) for dep in inner["jars"]),
+                                "Embedded core still declares zstd-jni")
                 version = inner.get("version")
                 require(inner.get("id") == CORE and version and meta.get("depends", {}).get(CORE) == "=" + version,
                         f"Wrong embedded core pin: {filename}")
@@ -202,32 +213,32 @@ def inspect_release(directory, roles):
                     require(version in LEGACY_CORE_VERSIONS, "Only historical releases may omit the server platform")
                     continue
                 require(version not in LEGACY_CORE_VERSIONS, "Platform distributions must not reuse a historical core version")
-                require({item for item in members if item.lower().endswith(".jar")} == {entry},
+                # Fabric's single registered JAR was checked above. The server codec is data only.
+                expected_jars = {entry, SERVER_ZSTD} if target else {entry}
+                require({item for item in members if item.lower().endswith(".jar")} == expected_jars,
                         f"Unexpected outer nested JAR: {filename}")
                 classes = {item for item in members if item.endswith(".class")}
                 overlap = classes & core_classes
                 require(not overlap, f"Side duplicates embedded core classes: {filename}: {', '.join(sorted(overlap))}")
                 classes_by_role[role] = classes
-                expected = {ZSTD_SERVER[target]: target} if target else CLIENT_NATIVES
+                allowed = {SERVER_ZSTD, SERVER_LICENSE} if target else set()
+                require(not any(ZSTD_JNI.search(item) for item in members if item not in allowed),
+                        f"Forbidden zstd-jni member: {filename}")
+                expected = {} if target else CLIENT_NATIVES
                 actual = {item for item in members if NATIVE_LIBRARY.search(item)}
                 require(actual == expected.keys(), f"Native members mismatch: {filename}")
                 for item, platform in expected.items():
-                    native = jar.read(item)
-                    check_abi(native, platform, item)
-                    if target:
-                        server_codecs[item] = hashlib.sha256(native).digest()
-                    elif item in ZSTD_SERVER.values():
-                        client_codecs[item] = hashlib.sha256(native).digest()
+                    check_abi(jar.read(item), platform, item)
                 if target:
+                    check_server_codec(jar, target)
                     server_versions.add(release_version)
     if matrix and server_versions:
         require(len(server_versions) == 1, "Platform server versions differ")
         server_classes = classes_by_role["linux-x64"]
-        require(all(classes_by_role[target] == server_classes for target in ZSTD_SERVER), "Platform server class sets differ")
+        require(all(classes_by_role[target] == server_classes for target in SERVER_TARGETS), "Platform server class sets differ")
         if "client" in roles:
             overlap = classes_by_role["client"] & server_classes
             require(not overlap, f"Client and server duplicate classes: {', '.join(sorted(overlap))}")
-            require(client_codecs == server_codecs, "Desktop zstd-jni binaries differ between the client and platform servers")
     return core_identity
 
 

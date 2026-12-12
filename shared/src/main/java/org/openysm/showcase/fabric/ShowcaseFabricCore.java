@@ -1,6 +1,7 @@
 package org.openysm.showcase.fabric;
 
-import org.openysm.showcase.NativeRuntime;
+import net.fabricmc.loader.api.FabricLoader;
+import org.openysm.showcase.internal.zstd.ModelZstd;
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.event.CommonEvent;
 import org.openysm.showcase.network.NetworkHandler;
@@ -14,7 +15,11 @@ public final class ShowcaseFabricCore {
 
     public static synchronized void initialize() {
         if (initialized) return;
-        NativeRuntime.initAndroidCodec();
+        // Only consider the active nested dependency, not a different mod's copy of zstd-jni.
+        FabricLoader.getInstance().getModContainer("zstdnet")
+                .filter(mod -> mod.getContainedMods().stream().anyMatch(child ->
+                        child.getMetadata().getId().equals("com_github_luben_zstd-jni")))
+                .ifPresent(mod -> ModelZstd.enableZstdNet());
         NetworkHandler.registerPayload();
         LookPayloadRegistration.register();
         CommonEvent.register();

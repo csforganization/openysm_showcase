@@ -27,7 +27,29 @@ public final class MxcImportSmoke {
 
     private MxcImportSmoke() {}
 
+    private static void checkFrames() throws IOException {
+        // Independent raw single-segment frames around a skippable frame, with a nonzero source offset.
+        byte[] data = java.util.HexFormat.of().parseHex("ff28b52ffd200109000041502a4d18010000000028b52ffd200109000042");
+        check(Arrays.equals(MxcContainer.decodeZstd(data, 1, data.length - 1, 2), new byte[]{65, 66}), "multi-frame MXC");
+        rejectFrame(data, 1, data.length - 2, 2);
+        rejectFrame(data, 1, data.length - 1, 1);
+        rejectFrame(data, 1, data.length - 1, 3);
+        rejectFrame(data, 11, 9, 0);
+        data[24] |= 1;
+        rejectFrame(data, 1, data.length - 1, 2);
+    }
+
+    private static void rejectFrame(byte[] data, int offset, int length, int expected) {
+        try {
+            MxcContainer.decodeZstd(data, offset, length, expected);
+            throw new AssertionError("Invalid MXC frame accepted");
+        } catch (IOException rejected) {
+            // Reject truncated data, bad output bounds and dictionary metadata on later frames.
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        checkFrames();
         MxcPortableProgramSmoke.main(args);
         var mixed = MxcProto.parse(java.util.HexFormat.of().parseHex("0d0000803f0a04000000400d000040401003120204051006"));
         check(Arrays.equals(mixed.floats(1, 3), new float[]{1, 2, 3}), "mixed protobuf float encodings");

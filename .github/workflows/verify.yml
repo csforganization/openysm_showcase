@@ -89,7 +89,7 @@ jobs:
         with:
           name: openysm-showcase-fabric-26.2-candidates
           path: build/showcase-distributions/
-      - name: Load the matching server package's bundled Zstandard codec
+      - name: Check the server's private Zstandard codec and Java fallback
         shell: bash
         env:
           TARGET: ${{ matrix.target }}

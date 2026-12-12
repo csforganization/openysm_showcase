@@ -1,7 +1,6 @@
 package org.openysm.showcase.resource.mxc;
 
-import com.github.luben.zstd.Zstd;
-import com.github.luben.zstd.ZstdException;
+import org.openysm.showcase.internal.zstd.ModelZstd;
 import org.apache.commons.codec.digest.Blake3;
 
 import java.io.IOException;
@@ -206,47 +205,53 @@ final class MxcContainer {
                 || expectedSize < 0 || expectedSize > MAX_LOGICAL_SIZE) {
             throw new IOException("Zstandard sizes out of range");
         }
-        try {
-            checkZstdFrames(data, offset, length);
-            byte[] decoded = new byte[expectedSize];
-            long actualSize = Zstd.decompressByteArray(decoded, 0, expectedSize, data, offset, length);
-            if (actualSize != expectedSize) {
-                throw new IOException("Zstandard decoded size mismatch");
+        ByteBuffer stream = region(data, offset, length);
+        var decoder = new ModelZstd.Decoder();
+        byte[] decoded = null;
+        int written = 0;
+        while (stream.hasRemaining()) {
+            int start = stream.position();
+            if (stream.remaining() < 5) throw new IOException("Truncated Zstandard frame header");
+            int magic = stream.getInt();
+            if ((magic & 0xfffffff0) == ZSTD_SKIPPABLE_MAGIC) {
+                if (stream.remaining() < 4) throw new IOException("Truncated skippable frame");
+                skip(stream, stream.getInt());
+                continue;
             }
-            return decoded;
-        } catch (ZstdException failure) {
-            throw new IOException("Invalid Zstandard stream", failure);
-        } catch (LinkageError failure) {
-            throw new IOException("Zstandard is unavailable on this JVM", failure);
+            if (magic != ZSTD_MAGIC) throw new IOException("Invalid Zstandard frame magic");
+            skipStandardFrame(stream);
+            if (decoded == null) decoded = new byte[expectedSize];
+            written += decoder.decode(data, offset + start, stream.position() - start, decoded, written);
         }
+        if (decoded == null) throw new IOException("No standard Zstandard frame");
+        if (written != expectedSize) throw new IOException("Zstandard decoded size mismatch");
+        return decoded;
     }
 
-    private static void checkZstdFrames(byte[] data, int offset, int length) throws IOException {
-        ByteBuffer stream = region(data, offset, length);
-        boolean hasStandardFrame = false;
-        while (stream.hasRemaining()) {
-            if (stream.remaining() < Integer.BYTES + Byte.BYTES) {
-                throw new IOException("Truncated Zstandard frame header");
-            }
-            int magic = stream.getInt(stream.position());
-            if (magic == ZSTD_MAGIC) {
-                int descriptor = Byte.toUnsignedInt(stream.get(stream.position() + Integer.BYTES));
-                if ((descriptor & ZSTD_DICTIONARY_ID_BITS) != 0) {
-                    throw new IOException("Zstandard dictionary metadata is unsupported");
-                }
-                hasStandardFrame = true;
-            } else if ((magic & 0xfffffff0) != ZSTD_SKIPPABLE_MAGIC) {
-                throw new IOException("Invalid Zstandard frame magic");
-            }
-            long frameSize = Zstd.findFrameCompressedSize(data, offset + stream.position(), stream.remaining());
-            if (frameSize <= 0 || frameSize > stream.remaining()) {
-                throw new IOException("Invalid Zstandard frame size");
-            }
-            stream.position(stream.position() + (int) frameSize);
-        }
-        if (!hasStandardFrame) {
-            throw new IOException("No standard Zstandard frame");
-        }
+    // RFC 8878: locate each frame without relying on JNI or skipping validation of later headers.
+    private static void skipStandardFrame(ByteBuffer stream) throws IOException {
+        int descriptor = Byte.toUnsignedInt(stream.get());
+        if ((descriptor & ZSTD_DICTIONARY_ID_BITS) != 0) throw new IOException("Zstandard dictionary metadata is unsupported");
+        if ((descriptor & 8) != 0) throw new IOException("Reserved Zstandard frame flag");
+        boolean single = (descriptor & 32) != 0;
+        int sizeFlag = descriptor >>> 6;
+        if (!single) skip(stream, 1);
+        if (sizeFlag != 0 || single) skip(stream, 1 << sizeFlag);
+        int header;
+        do {
+            if (stream.remaining() < 3) throw new IOException("Truncated Zstandard block header");
+            header = Short.toUnsignedInt(stream.getShort()) | Byte.toUnsignedInt(stream.get()) << 16;
+            int type = (header >>> 1) & 3;
+            int size = header >>> 3;
+            if (type == 3 || size > 128 * 1024) throw new IOException("Invalid Zstandard block");
+            skip(stream, type == 1 ? 1 : size);
+        } while ((header & 1) == 0);
+        if ((descriptor & 4) != 0) skip(stream, 4);
+    }
+
+    private static void skip(ByteBuffer stream, int size) throws IOException {
+        if (size < 0 || size > stream.remaining()) throw new IOException("Invalid Zstandard frame size");
+        stream.position(stream.position() + size);
     }
 
     private static byte[] readFile(Path file) throws IOException {

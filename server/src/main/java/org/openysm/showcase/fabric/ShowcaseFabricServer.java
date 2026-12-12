@@ -1,6 +1,9 @@
 package org.openysm.showcase.fabric;
 
+import net.fabricmc.api.EnvType;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.loader.api.FabricLoader;
+import org.openysm.showcase.internal.zstd.ModelZstd;
 import net.neoforged.fml.config.ModConfig;
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.config.ServerConfig;
@@ -18,6 +21,10 @@ import org.openysm.showcase.publication.server.ShowcaseServer;
 public final class ShowcaseFabricServer implements ModInitializer {
     @Override
     public void onInitialize() {
+        // Integrated LAN hosts share the client JVM and must not load the dedicated server's DLL.
+        if (FabricLoader.getInstance().getEnvironmentType() == EnvType.SERVER) {
+            ModelZstd.enableServer(ServerZstd::open);
+        }
         register(ShowcaseFabricIds.SERVER);
     }
 

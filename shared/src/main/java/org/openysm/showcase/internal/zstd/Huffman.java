@@ -44,6 +44,11 @@ class Huffman
     private final FseTableReader reader = new FseTableReader();
     private final FiniteStateEntropy.Table fseTable = new FiniteStateEntropy.Table(MAX_FSE_TABLE_LOG);
 
+    void reset()
+    {
+        tableLog = -1;
+    }
+
     public boolean isLoaded()
     {
         return tableLog != -1;

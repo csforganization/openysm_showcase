@@ -139,10 +139,6 @@ class ZstdFrameDecompressor
             final long outputAddress,
             final long outputLimit)
     {
-        if (outputAddress == outputLimit) {
-            return 0;
-        }
-
         long input = inputAddress;
         long output = outputAddress;
 
@@ -180,17 +176,20 @@ class ZstdFrameDecompressor
                         break;
                     case COMPRESSED_BLOCK:
                         verify(input + blockSize <= inputLimit, input, "Not enough input bytes");
-                        decodedSize = decodeCompressedBlock(inputBase, input, blockSize, outputBase, output, outputLimit, frameHeader.windowSize, outputAddress);
+                        decodedSize = decodeCompressedBlock(inputBase, input, blockSize, outputBase, output, outputLimit, frameHeader.windowSize, outputStart);
                         input += blockSize;
                         break;
                     default:
                         throw fail(input, "Invalid block type");
                 }
 
+                verify(decodedSize <= MAX_BLOCK_SIZE, input, "Oversized Zstandard block");
                 output += decodedSize;
             }
             while (!lastBlock);
 
+            verify(frameHeader.contentSize < 0 || output - outputStart == frameHeader.contentSize,
+                    input, "Zstandard content size mismatch");
             if (frameHeader.hasChecksum) {
                 int decodedFrameSize = (int) (output - outputStart);
 
@@ -211,6 +210,7 @@ class ZstdFrameDecompressor
 
     void reset()
     {
+        huffman.reset();
         previousOffsets[0] = 1;
         previousOffsets[1] = 4;
         previousOffsets[2] = 8;
@@ -300,20 +300,18 @@ class ZstdFrameDecompressor
                 throw fail(input, "Invalid literals block encoding type");
         }
 
-        verify(windowSize <= MAX_WINDOW_SIZE, input, "Window size too large (not yet supported)");
-
         return decompressSequences(
                 inputBase, input, inputAddress + blockSize,
                 outputBase, outputAddress, outputLimit,
                 literalsBase, literalsAddress, literalsLimit,
-                outputAbsoluteBaseAddress);
+                outputAbsoluteBaseAddress, windowSize);
     }
 
     private int decompressSequences(
             final Object inputBase, final long inputAddress, final long inputLimit,
             final Object outputBase, final long outputAddress, final long outputLimit,
             final Object literalsBase, final long literalsAddress, final long literalsLimit,
-            long outputAbsoluteBaseAddress)
+            long outputAbsoluteBaseAddress, int windowSize)
     {
         final long fastOutputLimit = outputLimit - SIZE_OF_LONG;
         final long fastMatchOutputLimit = fastOutputLimit - SIZE_OF_LONG;
@@ -493,7 +491,8 @@ class ZstdFrameDecompressor
                 verify(literalEnd <= literalsLimit, input, "Input is corrupted");
 
                 long matchAddress = literalOutputLimit - offset;
-                verify(matchAddress >= outputAbsoluteBaseAddress, input, "Input is corrupted");
+                verify(offset > 0 && (windowSize < 0 || offset <= windowSize) && matchAddress >= outputAbsoluteBaseAddress,
+                        input, "Invalid Zstandard match offset");
 
                 if (literalOutputLimit > fastOutputLimit) {
                     executeLastSequence(outputBase, output, literalOutputLimit, matchOutputLimit, fastOutputLimit, literalsInput, matchAddress);
@@ -900,6 +899,7 @@ class ZstdFrameDecompressor
             int exponent = windowDescriptor >>> 3;
             int mantissa = windowDescriptor & 0b111;
 
+            verify(MIN_WINDOW_LOG + exponent < 31, input, "Window size out of range");
             int base = 1 << (MIN_WINDOW_LOG + exponent);
             windowSize = base + (base / 8) * mantissa;
         }
@@ -942,6 +942,7 @@ class ZstdFrameDecompressor
                 break;
             case 3:
                 contentSize = UNSAFE.getLong(inputBase, input);
+                verify(contentSize >= 0, input, "Content size out of range");
                 input += SIZE_OF_LONG;
                 break;
         }

@@ -1,7 +1,5 @@
 package org.openysm.showcase;
 
-import com.github.luben.zstd.util.Native;
-
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -11,38 +9,12 @@ import java.nio.file.Path;
 import java.util.Locale;
 import java.util.stream.Stream;
 
-/** Shared native extraction and Android Zstandard setup; does not touch the renderer. */
+/** Platform detection and extraction of the optional native renderer. */
 public final class NativeRuntime {
     private static final String TEMP_PREFIX = "openysm-showcase-native-";
     private static final String LAUNCHER_RUNTIME = "MOD_ANDROID_RUNTIME";
 
     private NativeRuntime() {}
-
-    /** The model codec needs Bionic even when the geometry renderer is set to Java. */
-    public static void initAndroidCodec() {
-        if (!isOnAndroid()) return;
-        try {
-            synchronized (Native.class) {
-                if (Native.isLoaded()) return;
-                if (System.getProperty("ZstdNativePath") != null) {
-                    Native.load();
-                    return;
-                }
-                loadPackagedLibrary(currentPlatform(), "libzstd-jni-1.6.0-1.so", path -> {
-                    // Have zstd-jni load its own native library in its defining classloader.
-                    System.setProperty("ZstdNativePath", path);
-                    try {
-                        Native.load();
-                    } finally {
-                        System.clearProperty("ZstdNativePath");
-                    }
-                });
-            }
-            OpenYsmShowcase.LOGGER.info("OpenYSM Zstandard: Android ({})", currentPlatform());
-        } catch (IOException | RuntimeException | LinkageError e) {
-            OpenYsmShowcase.LOGGER.warn("OpenYSM could not load Android Zstandard", e);
-        }
-    }
 
     static String currentPlatform() {
         return platform(RuntimeOs.NAME, System.getProperty("os.arch", ""));
@@ -129,5 +101,5 @@ public final class NativeRuntime {
         return null;
     }
 
-    static boolean isOnAndroid() { return RuntimeOs.NAME.equals("android"); }
+    public static boolean isOnAndroid() { return RuntimeOs.NAME.equals("android"); }
 }

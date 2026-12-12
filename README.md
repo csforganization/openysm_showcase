@@ -20,7 +20,7 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 
 - **[客户端 1.2.1](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-client-1.2.1)**（`1.2.0` → `1.2.1+mc26.2`）：修复第一人称换装、作者手持物和 Hold My Items 联动，改善模型加载与公开外观切换，修复女仆跳跃及与 LibJF 同装时看见雕像或手办崩溃的问题。玩家替换通用客户端 JAR，移除旧客户端包，不安装专服包。
 - **[服务端 1.2.0](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.0)**（`1.2.0+mc26.2`，不变）：独立 Tag 沿用原版三个 x64 专服包，已安装 1.2.0 的服主无需换包。两端共享核心仍为 `1.0.0-dev.15`；同 JVM 共装须同核心。
-- **当前协议不变：**公开外观 `appearance_v17`，正文 LOOK v5，服务端模型目录 `directory_v2`。版本号相同不是协议检查的替代品。缺少匹配的公开频道时不能公开，仍可用本地外观；频道已匹配但尚未收到回复时，客户端会低频重试。若日志报 Zstandard 加载故障，查看首条 Showcase 异常的 `Caused by`，区分缺失本地库与接口版本冲突。
+- **当前协议不变：**公开外观 `appearance_v17`，正文 LOOK v5，服务端模型目录 `directory_v2`。版本号相同不是协议检查的替代品。缺少匹配的公开频道时不能公开，仍可用本地外观；频道已匹配但尚未收到回复时，客户端会低频重试。开发版中，Showcase 的 Zstandard 加载警告会触发[备用编解码器](#开发版公开外观与-mxc-的-zstandard)，不表示 ZstdNet 的网络协商成功或失败。
 - **CFS 测试服地址：**`192.168.3.4:25565`，仅供可信局域网测试。GitHub [发布列表](https://github.com/csforganization/openysm_showcase/releases)按 `showcase-client-<版本>` 和 `showcase-server-<版本>` 分开发布，Latest 只代表其中一端，发布状态不代表测试服实时状态。部署按[发布与回退手册](<docs/verification/showcase-release-runbook.md>)执行。
 
 **Y → 设置 → 性能 → LOD 优化**只简化远景几何，不降低动画姿态求值频率。拥挤、距离和低帧率仍可独立触发几何简化；近景、自身和模型预览保持原细节。新 Android 配置默认开、模型加载额度 16 MB，其他平台默认关、64 MB；既有设置不覆盖。符合条件的公开世界大贴图会在后台解码，渲染线程仍负责上传，此优化不依赖 LOD 开关。
@@ -81,7 +81,13 @@ Minecraft 决定第一人称何时画手，并负责物品的换物过渡、持�
 
 C++ 库用 x64 SSE2 或 ARM64 NEON 计算模型骨骼和顶点，Blaze3D 负责绘制。完整 JAR 内置 Windows x64、Linux x64 和 ARM64（glibc ≥ 2.28）、macOS Intel 和 Apple Silicon（macOS 11 及更新），以及 Android 8.0 及以上的 ARM64 和 x86_64 渲染库。Android 启动器需提供能运行 Minecraft 26.2 的 64 位 Java 25。日志中 `OpenYSM renderer: openysm.cpp SIMD (android-arm64)` 表示 ARM64 库已加载，`OpenYSM SIMD first geometry submission` 表示游戏已提交原生计算的顶点。
 
-平台或 JVM 缺少适用的渲染库时使用 Java 渲染。高级设置里的「兼容性渲染器」或 `-Dopenysm.showcase.disableNative=true` 也可选用 Java。公开运行包和 MXC 使用独立的 Zstandard 库。共享核心只带 `zstd-jni` 的 Java 绑定。客户端外包含六个桌面目标与两份 Android Bionic 库，每个专服外包只带对应目标的库。Windows ARM64 使用 Java 渲染时仍可解压。 [Zstandard 瘦身验收](<docs/verification/zstd-slim/README.md>) · [Android 与配置验收](<docs/verification/android-settings/README.md>)
+平台或 JVM 缺少适用的渲染库时使用 Java 渲染。高级设置里的「兼容性渲染器」或 `-Dopenysm.showcase.disableNative=true` 也可选用 Java。此设置不影响模型压缩。
+
+### 开发版：公开外观与 MXC 的 Zstandard
+
+- **客户端（包括 Android 与单机 LAN 房主）**：客户端包与共享核心均不携带 `zstd-jni`。仅在 Fabric 确认 ZstdNet 的内嵌绑定已启用时才尝试复用；未安装、接口不兼容或库加载失败时使用内置 Java 编解码器。Android 等待 ZstdNet 自己加载 Bionic 库，未就绪时走 Java。
+- **独立专服**：优先使用 ZstdNet 的绑定。没有可用绑定时，使用专服包内与平台匹配的私有 JNI；它不注册成 Fabric 模组，不参与其他模组的依赖选择。私有库也不可用时改用 Java。
+- 两条路径均读写 LOOK v5，无字典、带校验和、窗口上限 1 MiB。编码结果大小和哈希可能不同。损坏的帧、越界数据和校验错误直接拒绝，不换解码器重试。Showcase 的回退不会替代 ZstdNet 自身的网络压缩。
 
 ## 从源码构建
 
@@ -92,7 +98,7 @@ bash scripts/build-native.sh all
 ./gradlew build assembleShowcaseDistributions nativeSmokeTest showcasePressureTest
 ```
 
-`assembleShowcaseDistributions` 需要 Python 3.11+（Windows 可用 `-PshowcasePython=python`）。发布输出在 `build/showcase-distributions/`：一个通用客户端和三个按平台区分的 x64 专服包，共用字节相同的核心。客户端、服务端版本用 `-PshowcaseClientVersion=` 和 `-PshowcaseServerVersion=` 分别设置。核心内容改变时必须使用新的 `-PshowcaseCoreVersion=`，审核[核心内容锁](<gradle/showcase-core-lock.json>)并重新验收共装；仅更改外包不需要更新核心。`build/libs/` 的 Loom 单体仅用于开发回归，不安装或发布。`build` 包含 Fabric GameTest、独立模组身份、运行包、加密缓存和 MoLang 测试。`nativeSmokeTest` 在本机调用 JNI 并与 Java 顶点输出比较。`showcasePressureTest` 覆盖格式、缓存、专服传输和两种渲染的极限用例。构建前执行 `clean` 会清除生成的原生库，需要重新运行原生构建。
+`assembleShowcaseDistributions` 需要 Python 3.11+（Windows 可用 `-PshowcasePython=python`）。发布输出在 `build/showcase-distributions/`：一个通用客户端和三个按平台区分的 x64 专服包，共用字节相同的核心。客户端、服务端版本用 `-PshowcaseClientVersion=` 和 `-PshowcaseServerVersion=` 分别设置。核心内容改变时必须使用新的 `-PshowcaseCoreVersion=`，审核[核心内容锁](<gradle/showcase-core-lock.json>)并重新验收共装；仅更改外包不需要更新核心。`build/libs/` 的 Loom 单体仅用于开发回归，不安装或发布。`build` 包含 Fabric GameTest、独立模组身份、运行包、加密缓存、MoLang 及 Zstandard 选择与互操作测试。可用 `python3 -B scripts/smoke-showcase-server-codec.py <本机专服包> [--zstdnet <ZstdNet模组包>]` 验证私有 JNI、Java 回退及可选的 ZstdNet 优先级。`nativeSmokeTest` 在本机调用 JNI 并与 Java 顶点输出比较。`showcasePressureTest` 覆盖格式、缓存、专服传输和两种渲染的极限用例。构建前执行 `clean` 会清除生成的原生库，需要重新运行原生构建。
 
 ## 工作区约定
 

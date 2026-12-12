@@ -9,14 +9,13 @@ import java.nio.file.Path;
 public final class AndroidRuntimeSmoke {
     public static void main(String[] args) throws Exception {
         if (!NativeRuntime.isOnAndroid()) throw new AssertionError("Expected Bionic Android OpenJDK");
-        NativeRuntime.initAndroidCodec();
         boolean fallback = Boolean.getBoolean("openysm.showcase.disableNative");
         NativeSmoke.main(new String[]{fallback ? "fallback" : "native"});
         MxcImportSmoke.main(new String[0]);
         Path path = Path.of(args[0]).toAbsolutePath().normalize();
         try (var maps = Files.lines(Path.of("/proc/self/maps"))) {
-            if (maps.noneMatch(line -> line.contains(path + "/openysm-showcase-native-") && line.endsWith("/libzstd-jni-1.6.0-1.so"))) {
-                throw new AssertionError("Expected packaged Android Zstandard in " + path);
+            if (maps.anyMatch(line -> line.contains("libzstd-jni"))) {
+                throw new AssertionError("Unexpected JNI codec without ZstdNet");
             }
         }
         if (!fallback) {
@@ -26,6 +25,6 @@ public final class AndroidRuntimeSmoke {
                 }
             }
         }
-        System.out.println("Android renderer and codec verified from the expected extraction path.");
+        System.out.println("Android renderer and Java model codec verified.");
     }
 }

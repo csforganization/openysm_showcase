@@ -52,6 +52,13 @@ public class ZstdIncrementalFrameDecompressor
 
     private final ZstdFrameDecompressor frameDecompressor = new ZstdFrameDecompressor();
 
+    private final boolean singleFrame;
+    private long frameBytes;
+
+    public ZstdIncrementalFrameDecompressor() { this(false); }
+
+    ZstdIncrementalFrameDecompressor(boolean singleFrame) { this.singleFrame = singleFrame; }
+
     private State state = State.INITIAL;
     private FrameHeader frameHeader;
     private int blockHeader = -1;
@@ -142,6 +149,9 @@ public class ZstdIncrementalFrameDecompressor
             checkState(computeFlushableOutputSize(frameHeader) == 0, "Expected output to be flushed");
 
             if (state == State.READ_FRAME_MAGIC || state == State.INITIAL) {
+                if (singleFrame && state == State.READ_FRAME_MAGIC) {
+                    verify(input == inputLimit, input, "Trailing Zstandard frame data");
+                }
                 if (inputLimit - input < 4) {
                     inputRequired(inputAddress, outputOffset, input, output, 4);
                     return;
@@ -161,14 +171,15 @@ public class ZstdIncrementalFrameDecompressor
                     return;
                 }
                 frameHeader = readFrameHeader(inputBase, input, inputLimit);
+                // Array decoding uses its already-budgeted output as history; only streams allocate a window.
+                verify(frameHeader.computeRequiredOutputBufferLookBackSize() <= MAX_WINDOW_SIZE, input, "Window too large");
                 verify(frameHeaderSize == frameHeader.headerSize, input, "Unexpected frame header size");
                 input += frameHeaderSize;
                 state = State.READ_BLOCK_HEADER;
 
                 reset();
-                if (frameHeader.hasChecksum) {
-                    partialHash = new XxHash64();
-                }
+                frameBytes = 0;
+                partialHash = frameHeader.hasChecksum ? new XxHash64() : null;
             }
             else {
                 verify(frameHeader != null, input, "Frame header is not set");
@@ -187,8 +198,6 @@ public class ZstdIncrementalFrameDecompressor
                     blockHeader = UNSAFE.getByte(inputBase, input) & 0xFF |
                             (UNSAFE.getByte(inputBase, input + 1) & 0xFF) << 8 |
                             (UNSAFE.getByte(inputBase, input + 2) & 0xFF) << 16;
-                    int expected = UNSAFE.getInt(inputBase, input) & 0xFF_FFFF;
-                    verify(blockHeader == expected, input, "oops");
                 }
                 input += SIZE_OF_BLOCK_HEADER;
                 state = State.READ_BLOCK;
@@ -202,6 +211,7 @@ public class ZstdIncrementalFrameDecompressor
                 int blockType = (blockHeader >>> 1) & 0b11;
                 int blockSize = (blockHeader >>> 3) & 0x1F_FFFF; // 21 bits
 
+                verify(blockSize <= MAX_BLOCK_SIZE, input, "Invalid Zstandard block size");
                 resizeWindowBufferIfNecessary(frameHeader, blockType, blockSize);
 
                 int decodedSize;
@@ -238,6 +248,12 @@ public class ZstdIncrementalFrameDecompressor
                     }
                     default:
                         throw fail(input, "Invalid block type");
+                }
+                verify(decodedSize <= MAX_BLOCK_SIZE, input, "Oversized Zstandard block");
+                frameBytes += decodedSize;
+                if (frameHeader.contentSize >= 0) {
+                    verify(lastBlock ? frameBytes == frameHeader.contentSize : frameBytes <= frameHeader.contentSize,
+                            input, "Zstandard content size mismatch");
                 }
                 windowPosition += decodedSize;
                 if (lastBlock) {

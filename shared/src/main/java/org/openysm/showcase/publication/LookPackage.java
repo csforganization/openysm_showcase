@@ -95,14 +95,14 @@ public final class LookPackage {
             var header = new DataOutputStream(packed);
             header.writeInt(MAGIC);
             header.writeInt(VERSION);
+            LimitedOutput raw;
             try (var compressed = LookPackageFrame.output(packed)) {
                 var body = new BufferedOutputStream(compressed, BUFFER_BYTES);
-                var raw = new LimitedOutput(body, maxUnpacked, Problem.SIZE);
+                raw = new LimitedOutput(body, maxUnpacked, Problem.SIZE);
                 LookPackagePayload.write(new DataOutputStream(raw), raw::remaining, model);
                 body.flush();
-                compressed.closeWithoutClosingParentStream();
-                return descriptor(sha256, maxPacked - packed.remaining(), maxUnpacked - raw.remaining());
             }
+            return descriptor(sha256, maxPacked - packed.remaining(), maxUnpacked - raw.remaining());
         } catch (LinkageError | AssertionError error) {
             throw codecFailure(error);
         }

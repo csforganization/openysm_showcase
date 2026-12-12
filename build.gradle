@@ -14,26 +14,11 @@ repositories {
     maven { url = 'https://jitpack.io'; content { includeGroup 'com.github.TartaricAlkaline' } }
 }
 
-def zstdVersion = '1.6.0-1'
-def zstdJarName = "zstd-jni-${zstdVersion}.jar"
-def desktopZstdTargets = [
-    'win/amd64': 'dll', 'win/aarch64': 'dll',
-    'linux/amd64': 'so', 'linux/aarch64': 'so',
-    'darwin/x86_64': 'dylib', 'darwin/aarch64': 'dylib'
-]
 def showcaseServerTargets = ['windows-x64', 'linux-x64', 'macos-x64']
-def desktopZstdLibraries = desktopZstdTargets.collect { path, extension ->
-    "${path}/libzstd-jni-${zstdVersion}.${extension}".toString()
-} as Set
-def isSharedLibrary = { String path -> path.endsWith('.so') || path.endsWith('.dll') || path.endsWith('.dylib') }
 
-configurations {
-    androidZstd {
-        canBeConsumed = false
-        transitive = false
-    }
-}
+configurations { serverZstd { transitive = false } }
 
+def zstdApi = 'com.github.luben:zstd-jni:1.6.0-1'
 dependencies {
     minecraft 'com.mojang:minecraft:26.2'
     implementation 'net.fabricmc:fabric-loader:0.19.3'
@@ -45,54 +30,12 @@ dependencies {
     implementation 'com.electronwill.night-config:core:3.8.3'
     implementation 'com.electronwill.night-config:toml:3.8.3'
     implementation include('com.github.TartaricAlkaline:ImageStream:b543665ea5')
-    implementation include("com.github.luben:zstd-jni:${zstdVersion}")
-    androidZstd "com.github.luben:zstd-jni:${zstdVersion}@aar"
+    // Only the optional bridge compiles against this API. Never contribute a JNI mod to Fabric.
+    compileOnly zstdApi
+    serverZstd zstdApi
     implementation include('org.tukaani:xz:1.10')
     // The standalone server distribution does not supply the client's Commons Codec library.
     implementation include('commons-codec:commons-codec:1.22.0')
-}
-
-// Filter Loom's generated nested JAR after it has added the existing Fabric dependency ID.
-tasks.named('processIncludeJars') {
-    inputs.property 'desktopZstdLibraries', desktopZstdLibraries.sort()
-    doLast { task ->
-        def archive = task.outputDirectory.file(zstdJarName).get().asFile
-        def trimmed = new File(task.temporaryDir, zstdJarName)
-        def nativePackages = desktopZstdTargets.keySet().collect { it.replace('/', '.') }
-        new java.util.jar.JarFile(archive).withCloseable { original ->
-            def manifest = original.manifest
-            def attributes = manifest.mainAttributes
-            def nativeCode = attributes.getValue('Bundle-NativeCode')
-            if (nativeCode != null) {
-                attributes.putValue('Bundle-NativeCode', nativeCode.split(',').findAll { clause ->
-                    desktopZstdLibraries.contains(clause.split(';', 2)[0])
-                }.join(','))
-            }
-            def privatePackages = attributes.getValue('Private-Package')
-            if (privatePackages != null) {
-                attributes.putValue('Private-Package', privatePackages.split(',').findAll {
-                    nativePackages.contains(it)
-                }.join(','))
-            }
-            trimmed.withOutputStream { stream ->
-                new java.util.zip.ZipOutputStream(stream).withCloseable { output ->
-                    original.entries().each { entry ->
-                        if (entry.directory || (isSharedLibrary(entry.name) && !desktopZstdLibraries.contains(entry.name))) return
-                        def copy = new java.util.zip.ZipEntry(entry.name)
-                        copy.timeLocal = entry.timeLocal
-                        output.putNextEntry(copy)
-                        if (entry.name == java.util.jar.JarFile.MANIFEST_NAME) {
-                            manifest.write(output)
-                        } else {
-                            original.getInputStream(entry).withCloseable { it.transferTo(output) }
-                        }
-                        output.closeEntry()
-                    }
-                }
-            }
-        }
-        java.nio.file.Files.move(trimmed.toPath(), archive.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-    }
 }
 
 // Loom owns the Minecraft/Fabric dependency classpath and the aggregate development harness.
@@ -188,6 +131,10 @@ processResources {
 }
 
 project(':server').tasks.named('processResources') {
+    from(rootProject.file('licenses')) {
+        include 'zstd-jni-*.txt', 'Zstandard-*.txt'
+        into('META-INF/licenses')
+    }
     dependsOn generateBuiltinDefaultMetadata
     from(builtinDefaultMetadata) { into('META-INF/openysm-showcase') }
 }
@@ -196,20 +143,15 @@ project(':shared').tasks.named('processResources') {
     from(rootProject.files('LICENSE.txt', 'THIRD_PARTY_NOTICES.md')) { into('META-INF/licenses') }
     from(rootProject.file('native/LICENSE')) { into('META-INF/licenses'); rename { 'openysm.cpp-MIT.txt' } }
     from(rootProject.file('native/LICENSE.sse2neon')) { into('META-INF/licenses') }
-    from(rootProject.file('licenses')) { into('META-INF/licenses') }
+    from(rootProject.file('licenses')) {
+        exclude 'zstd-jni-*.txt', 'Zstandard-*.txt'
+        into('META-INF/licenses')
+    }
 }
 
 project(':client').tasks.named('processResources') {
     from(rootProject.layout.buildDirectory.dir('native-resources/natives/openysm_showcase')) { into('natives/openysm_showcase') }
     from(rootProject.layout.buildDirectory.dir('native-resources/licenses')) { into('META-INF/licenses') }
-    def androidAbis = ['arm64-v8a': 'android-arm64', 'x86_64': 'android-x64']
-    from({ rootProject.zipTree(rootProject.configurations.androidZstd.singleFile) }) {
-        include androidAbis.keySet().collect { "jni/${it}/libzstd-jni-${zstdVersion}.so" }
-        eachFile { entry ->
-            entry.path = "natives/openysm_showcase/${androidAbis[entry.relativePath.segments[1]]}/${entry.name}"
-        }
-        includeEmptyDirs = false
-    }
 }
 
 fabricApi {
@@ -233,6 +175,24 @@ sourceSets {
         compileClasspath += sourceSets.main.runtimeClasspath
         runtimeClasspath += sourceSets.main.runtimeClasspath
     }
+}
+
+// Reference encoder for independent interoperability and malformed-frame fixtures.
+dependencies { smokeImplementation zstdApi }
+
+['java', 'missing', 'blocked', 'jni'].each { mode ->
+    def checkCodec = tasks.register("modelZstd${mode.capitalize()}Test", JavaExec) {
+        group = 'verification'
+        dependsOn tasks.named('smokeClasses')
+        def libraries = sourceSets.smoke.runtimeClasspath
+        classpath = mode in ['java', 'missing'] ? libraries.filter { !it.name.startsWith('zstd-jni-') } : libraries
+        mainClass = 'org.openysm.showcase.internal.zstd.ModelZstdSmoke'
+        javaLauncher = javaToolchains.launcherFor(java.toolchain)
+        jvmArgs '--enable-native-access=ALL-UNNAMED'
+        if (mode == 'blocked') systemProperty 'ZstdNativePath', layout.buildDirectory.file('missing-zstd-library').get().asFile.absolutePath
+        args mode
+    }
+    tasks.named('check') { dependsOn checkCodec }
 }
 
 ['nativeSmokeTest': true, 'fallbackSmokeTest': false].each { taskName, nativeEnabled ->
@@ -345,6 +305,9 @@ tasks.register('verifyStandaloneJar') {
             }
             zip.entries().each { entry ->
                 def path = entry.name
+                if ((path.contains('zstd-jni') && !path.endsWith('.txt')) || path.startsWith('com/github/luben/zstd/')) {
+                    throw new GradleException("Bundled optional Zstandard dependency: ${path}")
+                }
                 if (path.endsWith('.class') && !path.startsWith('org/openysm/showcase/')) {
                     throw new GradleException("Foreign top-level Java class: ${path}")
                 }
@@ -361,9 +324,9 @@ tasks.register('verifyStandaloneJar') {
 
 // The root Loom JAR is an internal regression fixture, not a distribution.
 def sideVersions = [
-    core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.15'),
-    client: providers.gradleProperty('showcaseClientVersion').orElse('1.2.1+mc26.2'),
-    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.0+mc26.2')
+    core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.16'),
+    client: providers.gradleProperty('showcaseClientVersion').orElse('1.2.2-dev.1+mc26.2'),
+    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.1-dev.1+mc26.2')
 ]
 def distributionTasks = ['client', 'server'].collect { side ->
     tasks.register("assembleShowcase${side.capitalize()}", Exec) {
@@ -380,6 +343,7 @@ def distributionTasks = ['client', 'server'].collect { side ->
         def launcher = javaToolchains.launcherFor(java.toolchain)
         inputs.files(coreModule, sideModule, packer, coreLock, descriptor)
         inputs.dir(dependencyJars)
+        if (side == 'server') inputs.files(configurations.serverZstd)
         inputs.property('allowNewCore', allowNewCore)
         sideVersions.each { name, value -> inputs.property("${name}Version", value) }
         def suffixes = side == 'server' ? showcaseServerTargets.collect { "-${it}" } : ['']
@@ -397,6 +361,7 @@ def distributionTasks = ['client', 'server'].collect { side ->
                     '--output', output.get().asFile, '--jdeps', javaHome.file("bin/${jdepsName}").asFile,
                     '--core-lock', coreLock.asFile, '--core-version', sideVersions.core.get(),
                     '--client-version', sideVersions.client.get(), '--server-version', sideVersions.server.get())
+            if (side == 'server') args '--server-zstd', configurations.serverZstd.singleFile
             if (allowNewCore.get()) args '--allow-new-core'
         }
     }
@@ -431,34 +396,10 @@ tasks.register('verifyNativeJar') {
                     throw new GradleException("Missing bundled native library: ${path}. Run bash scripts/build-native.sh all first.")
                 }
             }
-            ['android-arm64', 'android-x64'].each { abi ->
-                if (!zip.getEntry("natives/openysm_showcase/${abi}/libzstd-jni-${zstdVersion}.so")) {
-                    throw new GradleException("Missing Android Zstandard library for ${abi}")
-                }
-            }
             if (!zip.getEntry('META-INF/licenses/Android-NDK-LLVM-NOTICE.txt')) {
                 throw new GradleException('Missing Android NDK runtime notice')
             }
-            def codecPath = "META-INF/jars/${zstdJarName}"
-            def codec = zip.getEntry(codecPath)
-            def metadata = zip.getInputStream(zip.getEntry('fabric.mod.json')).withCloseable { stream ->
-                new groovy.json.JsonSlurper().parse(stream, 'UTF-8')
-            }
-            if (codec == null || !metadata.jars.any { it.file == codecPath }) {
-                throw new GradleException('Missing bundled Zstandard codec registration.')
-            }
-            Set<String> bundled = new LinkedHashSet<>()
-            new java.util.zip.ZipInputStream(zip.getInputStream(codec)).withCloseable { nested ->
-                for (def entry = nested.nextEntry; entry != null; entry = nested.nextEntry) {
-                    if (!entry.directory && isSharedLibrary(entry.name) && (nested.read() == -1 || !bundled.add(entry.name))) {
-                        throw new GradleException("Invalid Zstandard library: ${entry.name}")
-                    }
-                }
-            }
-            if (bundled != desktopZstdLibraries) {
-                throw new GradleException("Zstandard targets differ: missing ${desktopZstdLibraries - bundled}, extra ${bundled - desktopZstdLibraries}")
-            }
         }
-        logger.lifecycle('Verified seven renderer and eight Zstandard native targets in {}', archive.get().asFile.name)
+        logger.lifecycle('Verified seven native renderer targets in {}', archive.get().asFile.name)
     }
 }

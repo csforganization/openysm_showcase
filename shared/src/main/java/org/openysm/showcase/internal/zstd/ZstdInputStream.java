@@ -29,9 +29,9 @@ public class ZstdInputStream
     private static final int MIN_BUFFER_SIZE = 4096;
 
     private final InputStream inputStream;
-    private final ZstdIncrementalFrameDecompressor decompressor = new ZstdIncrementalFrameDecompressor();
+    private final ZstdIncrementalFrameDecompressor decompressor;
 
-    private byte[] inputBuffer = new byte[decompressor.getInputRequired()];
+    private byte[] inputBuffer = new byte[0];
     private int inputBufferOffset;
     private int inputBufferLimit;
 
@@ -41,6 +41,12 @@ public class ZstdInputStream
 
     public ZstdInputStream(InputStream inputStream)
     {
+        this(inputStream, false);
+    }
+
+    ZstdInputStream(InputStream inputStream, boolean singleFrame)
+    {
+        this.decompressor = new ZstdIncrementalFrameDecompressor(singleFrame);
         this.inputStream = requireNonNull(inputStream, "inputStream is null");
     }
 
@@ -80,19 +86,23 @@ public class ZstdInputStream
         while (outputUsed < outputLength) {
             boolean enoughInput = fillInputBufferIfNecessary(decompressor.getInputRequired());
             if (!enoughInput) {
-                if (decompressor.isAtStoppingPoint()) {
+                if (decompressor.isAtStoppingPoint() && inputBufferLimit == inputBufferOffset) {
                     return outputUsed > 0 ? outputUsed : -1;
                 }
                 throw new IOException("Not enough input bytes");
             }
 
-            decompressor.partialDecompress(
-                    inputBuffer,
-                    inputBufferOffset + ARRAY_BYTE_BASE_OFFSET,
-                    inputBufferLimit + ARRAY_BYTE_BASE_OFFSET,
-                    outputBuffer,
-                    outputOffset + outputUsed,
-                    outputLimit);
+            try {
+                decompressor.partialDecompress(
+                        inputBuffer,
+                        inputBufferOffset + ARRAY_BYTE_BASE_OFFSET,
+                        inputBufferLimit + ARRAY_BYTE_BASE_OFFSET,
+                        outputBuffer,
+                        outputOffset + outputUsed,
+                        outputLimit);
+            } catch (RuntimeException invalid) {
+                throw new IOException("Invalid Zstandard frame", invalid);
+            }
 
             inputBufferOffset += decompressor.getInputConsumed();
             outputUsed += decompressor.getOutputBufferUsed();
@@ -124,7 +134,13 @@ public class ZstdInputStream
             if (readSize < 0) {
                 break;
             }
-            inputBufferLimit += readSize;
+            if (readSize == 0) {
+                int next = inputStream.read();
+                if (next < 0) break;
+                inputBuffer[inputBufferLimit++] = (byte) next;
+            } else {
+                inputBufferLimit += readSize;
+            }
         }
         return inputBufferLimit >= requiredSize;
     }
