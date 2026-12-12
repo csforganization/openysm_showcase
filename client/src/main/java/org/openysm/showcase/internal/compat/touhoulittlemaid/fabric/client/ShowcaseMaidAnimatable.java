@@ -42,6 +42,7 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
     private boolean backpack;
     private String taskId = "";
     private boolean carriedByPlayer;
+    private boolean hasJumpClip;
     private int previousSwingTime = -1;
 
     ShowcaseMaidAnimatable(TamableAnimal maid) {
@@ -80,7 +81,7 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
                 ? Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false) : partialTick;
         EntityModelData data = new EntityModelData();
         data.isSitting = sitting || entity.isPassenger();
-        gait.sample(entity, state, tick, data.isSitting);
+        gait.sample(entity, state, tick, data.isSitting || carriedByPlayer || entity.isSleeping() || entity.isDeadOrDying());
         data.isChild = entity.isBaby();
         data.rawHeadPitch = state.xRot;
         data.headPitch = -state.xRot;
@@ -121,7 +122,8 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
     public String maidTaskId() { return taskId; }
     public boolean maidMoving() { return gait.moving(); }
     public boolean maidRunning() { return gait.fast(); }
-    public boolean maidHasGroundGait() { return sitting || gait.hasGroundGait(entity); }
+    public boolean maidJumping() { return gait.jumping(); }
+    public boolean maidHasGroundGait() { return entity.onGround() || !maidJumping() && !entity.isInWater(); }
     public float maidHorizontalSpeed() { return gait.speed(); }
 
     public boolean playingMaidAction() {
@@ -153,6 +155,11 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
     public void registerAnimationControllers() {
         playback.reset();
         previousSwingTime = -1;
+        // ModelAssembly fills missing clips from the default rig. Don't replace the current gait
+        // with that inherited jump if none of its tracks can drive this model.
+        var jump = getAnimation("jump");
+        hasJumpClip = jump != null && !jump.isEmpty() && (!jump.isFromPrimaryAssembly
+                || jump.boneAnimations.stream().anyMatch(track -> getCurrentModel().bones().containsKey(track.boneId)));
         addParallelControllers("pre_parallel");
         addAuthoredSlots("pre_main");
         addController("main", 0.1f, (event, evaluator) -> movement(event));
@@ -235,6 +242,7 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
         if (event.getModelData().isSitting) return play(event, "sit", "idle");
         if (entity.isSwimming()) return play(event, "swim", "walk", "idle");
         if (entity.isFallFlying()) return play(event, "elytra_fly", "fly", "idle");
+        if (maidJumping() && hasJumpClip) return IAnimationPredicate.predicate(event, "jump");
         if (event.isMoving()) {
             boolean run = gait.fast() && getAnimation("run") != null;
             String clip = run ? "run" : "walk";

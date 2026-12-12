@@ -2787,7 +2787,7 @@ def make_maid_models(instance, sound):
                           "cubes": [{"origin": [-2, 10, -2], "size": [4, 4, 4], "uv": [0, 0]}]})
             if name == "maid-a":
                 bones.append({"name": "SeatLocator", "parent": support, "pivot": [0, 10, 0]})
-            for probe in ("health_probe", "roaming_probe", "number_probe", "string_probe",
+            for probe in ("health_probe", "jump_probe", "roaming_probe", "number_probe", "string_probe",
                           "maid_child_probe", "fallback_child_probe", "dotted_root_probe", "shadowed_probe"):
                 bones.append({"name": probe, "pivot": [0, 0, 0]})
             path.write_text(json.dumps(geometry))
@@ -2821,11 +2821,16 @@ def make_maid_models(instance, sound):
                             "bones": {"replay_probe": {"rotation": {"0.0": [0, 0, low],
                                                                    "0.5": [0, 0, high], "1.0": [0, 0, low]}}}}
                    for motion, low, high in (("idle", 12, 36), ("walk", 48, 72), ("run", 75, 89), ("sit", 92, 109))}
+        if name == "maid-a":
+            motions["jump"] = {"loop": True, "animation_length": 1.0,
+                               "bones": {"replay_probe": {"rotation": [0, 0, 145]}}}
         motions["sit"]["bones"]["foot_probe"] = {"position": [0, 6 if name == "maid-a" else -6, 0]}
         if name == "maid-a":
             # Lift the rotating test cube clear of the contact probe through the full loop.
             motions["sit"]["bones"]["replay_probe"]["position"] = [0, 8, 0]
         motions["sit"]["bones"][support] = {"position": [0, 2, 0]}
+        for clip in motions.values():
+            clip["bones"]["jump_probe"] = {"position": ["q.is_jumping + 2 * ctrl.jump", 0, 0]}
         probes = {"health_probe": "q.health", "roaming_probe": "v.roaming.fixture_state",
                   "number_probe": "v.fixture_number", "string_probe": "v.fixture_radio == 'cobalt' ? 1 : (v.fixture_radio == 'ochre' ? 2 : 0)"}
         for clip in (*motions.values(), *extra["animations"].values()):
@@ -3181,7 +3186,37 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
             note(f"{role} {stage} sitting={report.get('sitting0')} maid/fallback/dotted/shadowed: "
                  f"{tuple(report.get(key) for key in keys)}")
 
+    def check_jump(pace, roles, expected):
+        observed = {}
+
+        def airborne():
+            for role in roles:
+                report = state(role)
+                _, y, z = map(float, report["maidPos0"].strip("()").split(","))
+                roll = abs(float(report["roll0"]))
+                pose = abs(roll - 2.53) < 0.05 if expected == "jump" else 0.16 < roll < 0.72
+                if (y > 81.4 and (pace == "jump" or z > 8.6) and pose
+                        and report.get("clip0", "").endswith(f"-> {expected}")
+                        and abs(abs(float(report.get("jump_probe0", "nan"))) - 3) < 0.05):
+                    observed[role] = (round(y, 3), round(z, 3), round(roll, 3))
+            return len(observed) == len(roles)
+
+        def grounded(role):
+            report = state(role)
+            return (report.get("clip0", "").endswith("-> idle") and abs(float(report.get("jump_probe0", "nan"))) < 0.05
+                    and abs(float(report["maidPos0"].strip("()").split(",")[1]) - 81) < 0.01)
+
+        wait("flat idle before takeoff", lambda: all(grounded(role) for role in roles))
+        server(f"maid-pace {pace}")
+        wait(f"{pace} selects {expected}, authored bone roll and both jump queries", airborne, 5)
+        done = signals / "maid-paced"
+        wait("landing and settled idle", lambda: done.is_file() and done.read_text() == pace
+             and all(grounded(role) for role in roles))
+        note(f"{pace}: airborne {expected}, q.is_jumping + ctrl.jump, then idle; (y,z,roll)={observed}")
+
     idle_y = sample_roll(owner, "idle", 0.16, 0.72, covered="footWorldY0")
+    # Local maid-b has neither a jump clip nor the default rig's bones.
+    check_jump("jump", (owner,), "idle")
     check_slots(owner, "LOCAL idle", False)
     server("maid-sit")
     sit_y = sample_roll(owner, "seated on the floor", 1.57, 1.94, sitting=True, covered="footWorldY0")
@@ -3264,6 +3299,8 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
         server("maid-sit slots" if seated else "maid-stand slots")
         for role in (owner, observer):
             check_slots(role, "PUBLIC seated" if seated else "PUBLIC standing", seated)
+    check_jump("jump", (owner, observer), "jump")
+    check_jump("jump-forward", (owner, observer), "jump")
     first = transfer(owner)
     cold = transfer(observer)
     require(len(digest) == 64 and first[0] == 1 and first[1] > 0 and cold[2:] == (1, first[1]),

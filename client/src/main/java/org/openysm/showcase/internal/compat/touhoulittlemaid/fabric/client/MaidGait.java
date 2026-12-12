@@ -5,7 +5,7 @@ import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.TamableAnimal;
 
-/** Smooths this maid's observed horizontal travel in blocks per client tick. */
+/** Samples this maid's observed stride and jump, once per client tick. */
 final class MaidGait {
     private static final float MIN_MOVEMENT = 0.05f / 4.0f;
     private static final float RUN_START = 0.19f;
@@ -17,34 +17,52 @@ final class MaidGait {
 
     private int lastTick = Integer.MIN_VALUE;
     private double lastX;
+    private double lastY;
     private double lastZ;
+    private boolean jumping;
+    private int lastVerticalTick;
     private float speed;
     private boolean fast;
-    private boolean nonTickingReplica;
 
-    void sample(TamableAnimal maid, LivingEntityRenderState state, int tick, boolean seated) {
-        if (seated) {
+    void sample(TamableAnimal maid, LivingEntityRenderState state, int tick, boolean stationaryPose) {
+        if (stationaryPose) {
             lastTick = Integer.MIN_VALUE;
             speed = 0.0f;
             fast = false;
-            nonTickingReplica = false;
+            jumping = false;
             return;
         }
-        nonTickingReplica = maid.level() instanceof ClientLevel level && !level.isTickingEntity(maid);
         if (lastTick == tick) return;
+        boolean nonTickingReplica = maid.level() instanceof ClientLevel level && !level.isTickingEntity(maid);
 
         int elapsed = lastTick == Integer.MIN_VALUE ? 0 : tick - lastTick;
         double x = maid.getX();
         double z = maid.getZ();
         boolean continuous = elapsed > 0 && elapsed <= MAX_SAMPLE_TICKS;
         float measured = continuous ? (float) (Math.hypot(x - lastX, z - lastZ) / elapsed) : 0.0f;
+        double y = nonTickingReplica && maid.isInterpolating() ? maid.getInterpolation().position().y : maid.getY();
+        double rise = y - lastY;
         lastTick = tick;
         lastX = x;
+        lastY = y;
         lastZ = z;
         if (!Float.isFinite(measured) || measured > MAX_CONTINUOUS_SPEED) {
+            jumping = false;
             speed = 0.0f;
             fast = false;
             return;
+        }
+
+        // A stationary replica can report !onGround and even retain an old upward velocity.
+        // Require an observed ascent, then bridge the apex and sparse position packets until landing.
+        if (!continuous || maid.onGround() || !Double.isFinite(rise) || Math.abs(rise) > 1.5
+                || maid.isInWater() || maid.isInLava() || maid.isFallFlying() || maid.onClimbable()) {
+            jumping = false;
+        } else if (Math.abs(rise) > MIN_MOVEMENT) {
+            jumping |= rise > 0;
+            lastVerticalTick = tick;
+        } else if (tick - lastVerticalTick > MAX_SAMPLE_TICKS) {
+            jumping = false;
         }
 
         if (measured < MIN_MOVEMENT && nonTickingReplica && maid.isInterpolating()
@@ -60,9 +78,8 @@ final class MaidGait {
         return speed >= MIN_MOVEMENT;
     }
 
-    boolean hasGroundGait(TamableAnimal maid) {
-        // A non-ticking replica can lack onGround even while moving across the floor.
-        return maid.onGround() || nonTickingReplica && moving() && !maid.isInWater();
+    boolean jumping() {
+        return jumping;
     }
 
     float speed() {

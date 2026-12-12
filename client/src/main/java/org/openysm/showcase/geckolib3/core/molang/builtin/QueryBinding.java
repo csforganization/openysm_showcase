@@ -100,7 +100,12 @@ public class QueryBinding extends ContextBinding {
 
         playerEntityVar("cape_flap_amount", QueryBinding::getCapeFlapAmount);
         playerEntityVar("player_level", QueryBinding::getPlayerLevel);
-        playerEntityVar("is_jumping", ctx -> !isFlying(ctx) && !ctx.entity().isPassenger() && !ctx.entity().onGround() && !ctx.entity().isInWater());
+        livingEntityVar("is_jumping", ctx -> {
+            var maid = ShowcaseMaidAnimatable.forContext(ctx);
+            if (maid != null) return maid.maidJumping();
+            return ctx.entity() instanceof Player player && !isFlying(ctx, player)
+                    && !player.isPassenger() && !player.onGround() && !player.isInWater();
+        });
 
         clientPlayerEntityVar("has_cape", ctx -> hasCape(ctx.entity()));
     }
@@ -113,14 +118,11 @@ public class QueryBinding extends ContextBinding {
         return Optional.ofNullable(context.getPlaybackFlags());
     }
 
-    private static boolean isFlying(IContext<Player> context) {
-        AnimatableEntity<?> abstractC0235x5da32a01Mo322x83eb685f = context.geoInstance();
-        if (abstractC0235x5da32a01Mo322x83eb685f instanceof PlayerCapability playerCapability) {
-            if (!playerCapability.isLocalPlayerModel()) {
-                return playerCapability.getPositionTracker().isFlying();
-            }
+    private static boolean isFlying(IContext<?> context, Player player) {
+        if (context.geoInstance() instanceof PlayerCapability cap && !cap.isLocalPlayerModel()) {
+            return cap.getPositionTracker().isFlying();
         }
-        return context.entity().getAbilities().flying;
+        return player.getAbilities().flying;
     }
 
     private static int getPlayerLevel(IContext<Player> context) {

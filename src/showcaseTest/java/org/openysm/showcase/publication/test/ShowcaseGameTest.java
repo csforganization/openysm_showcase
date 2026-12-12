@@ -161,6 +161,23 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
         if (!(level.getEntity(id) instanceof net.minecraft.world.entity.TamableAnimal maid)) {
             throw new IllegalStateException("Missing staged maid " + id);
         }
+        if (pace.equals("jump") || pace.equals("jump-forward")) {
+            // NoAI suppresses travel, leaving the replica with an impulse but no actual ascent.
+            var start = maid.position();
+            maid.setNoAi(false);
+            maid.jumpFromGround();
+            if (pace.equals("jump-forward")) maid.setDeltaMovement(maid.getDeltaMovement().add(0, 0, 0.15));
+            maid.needsSync = true;
+            helper.runAfterDelay(20, () -> {
+                if (!maid.onGround()) throw new IllegalStateException("Test maid did not land");
+                maid.setNoAi(true);
+                maid.setDeltaMovement(net.minecraft.world.phys.Vec3.ZERO);
+                maid.setPos(start);
+                maid.needsSync = true;
+                Signals.write("maid-paced", pace);
+            });
+            return;
+        }
         // A long straight fast segment lets the real tracker interpolate at running speed.
         // Run down the visible stage rather than widening the sideways camera sweep.
         boolean fast = pace.startsWith("fast ");
