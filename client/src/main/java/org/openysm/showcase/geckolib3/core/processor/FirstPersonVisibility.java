@@ -16,13 +16,18 @@ import java.util.BitSet;
 
 /** Records the visibility contributed by item actions while the normal pose is evaluated. */
 public final class FirstPersonVisibility {
+    public static final int MAIN = 1;
+    public static final int OFF = 2;
+    private static final int ATTACK = 4;
+
     private final FirstPersonParts parts;
     private final Int2IntOpenHashMap boneIndices;
     private final Vector3f[] heldScales;
-    private final BitSet attackScales = new BitSet();
+    private final byte[] contributions;
     private final BitSet delegatedScales = new BitSet();
     private final BitSet mixedScales = new BitSet();
-    private boolean attackController;
+    private int slot;
+    private int pausedHolds;
     private final String[] activeItemAnimations = new String[6];
 
     FirstPersonVisibility(GeoModel mesh, FirstPersonParts parts) {
@@ -31,6 +36,7 @@ public final class FirstPersonVisibility {
         boneIndices = new Int2IntOpenHashMap(size);
         boneIndices.defaultReturnValue(-1);
         heldScales = new Vector3f[size];
+        contributions = new byte[size];
         for (int i = 0; i < size; i++) {
             boneIndices.put(mesh.topLevelBones().get(i).getBoneId(), i);
             heldScales[i] = new Vector3f();
@@ -38,8 +44,9 @@ public final class FirstPersonVisibility {
     }
 
     void begin() {
-        attackScales.clear();
+        Arrays.fill(contributions, (byte) 0);
         Arrays.fill(activeItemAnimations, null);
+        pausedHolds = 0;
         for (int i = 0; i < heldScales.length; i++) {
             heldScales[i].set(1);
         }
@@ -60,18 +67,24 @@ public final class FirstPersonVisibility {
             var clip = controller.selectedClip();
             if (clip != null) {
                 activeItemAnimations[selector] = clip.animationName;
+                if (selector < 2 && controller.isPosePaused()) pausedHolds |= 1 << selector;
             }
         }
-        attackController = name.startsWith("player.pre_swing_") || name.startsWith("player.post_swing_")
-                || name.startsWith("player.pre_use_") || name.startsWith("player.post_use_") || switch (name) {
-                    case "player.swing", "player.pre_swing", "player.post_swing",
-                         "player.use", "player.pre_use", "player.post_use", "player.fire" -> true;
-                    default -> false;
-                };
+        if (name.startsWith("player.pre_swing_") || name.startsWith("player.post_swing_")) {
+            slot = ATTACK | bit(swingHand);
+        } else if (name.startsWith("player.pre_use_") || name.startsWith("player.post_use_")) {
+            slot = ATTACK | bit(useHand);
+        } else slot = switch (name) {
+            case "player.hold_mainhand" -> MAIN;
+            case "player.hold_offhand" -> OFF;
+            case "player.swing", "player.pre_swing", "player.post_swing" -> ATTACK | bit(swingHand);
+            case "player.use", "player.pre_use", "player.post_use", "player.fire" -> ATTACK | bit(useHand);
+            default -> 0;
+        };
         // Some authors signal a combo from the item action and play its geometry in a
         // parallel controller. Don't classify parallel idle/costume tracks as attacks.
         delegatedScales.clear();
-        if (name.startsWith("player.parallel_")) {
+        if (slot == 0 && name.startsWith("player.parallel_")) {
             String swing = delegatedHold(player, items, swingHand, false);
             String use = delegatedHold(player, items, useHand, true);
             if (swing != null || use != null) {
@@ -109,8 +122,9 @@ public final class FirstPersonVisibility {
     void scale(int boneId, TransitionVector3f value) {
         int index = boneIndices.get(boneId);
         if (index < 0) return;
-        if (attackController || delegatedScales.get(index)) attackScales.set(index);
-        else value.applyLinearBlendTo(heldScales[index]);
+        int contribution = delegatedScales.get(index) ? ATTACK : slot;
+        if ((contribution & ATTACK) == 0) value.applyLinearBlendTo(heldScales[index]);
+        contributions[index] |= (byte) contribution;
     }
 
     public String activeHold(InteractionHand hand) {
@@ -121,16 +135,24 @@ public final class FirstPersonVisibility {
         return activeItemAnimations[hand == InteractionHand.MAIN_HAND ? 2 : 3];
     }
 
+    public boolean holdPaused(InteractionHand hand) {
+        return (pausedHolds & bit(hand)) != 0;
+    }
+
     public boolean hiddenBeforeAttack(int index) {
         return collapsed(heldScales[index]);
     }
 
     public boolean attackChanges(int index) {
-        return attackScales.get(index);
+        return (contributions[index] & ATTACK) != 0;
     }
 
     public String activeSwing(InteractionHand hand) {
         return activeItemAnimations[hand == InteractionHand.MAIN_HAND ? 4 : 5];
+    }
+
+    private static int bit(InteractionHand hand) {
+        return hand == InteractionHand.MAIN_HAND ? MAIN : hand == InteractionHand.OFF_HAND ? OFF : 0;
     }
 
     private static boolean collapsed(Vector3f scale) {

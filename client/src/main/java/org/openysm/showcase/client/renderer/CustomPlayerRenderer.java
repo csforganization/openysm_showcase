@@ -76,7 +76,8 @@ public class CustomPlayerRenderer extends GeoReplacedEntityRenderer<Player, Cust
         if (texture == null) texture = capability.getTextureLocation();
         var material = getRenderType(texture, true, false, model.getGeoModel().isTranslucentTexture(textureIndex));
         if (material == null) return;
-        var effects = bundle.firstPersonParts().selectEffects(model.getMatrixData(), visibility);
+        var hands = RendererManager.getHandRenderer();
+        var effects = hands.prepareItemsAndEffects(player, capability, model, visibility, texture, material);
         if (effects == null) return;
 
         var vanilla = Minecraft.getInstance().getEntityRenderDispatcher().getPlayerRenderer(player);

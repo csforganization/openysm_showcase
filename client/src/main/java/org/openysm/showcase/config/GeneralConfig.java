@@ -144,7 +144,7 @@ public class GeneralConfig {
         DISABLE_OTHER_MODEL = builder.define("DisableOtherModel", false);
         builder.comment("Prevents rendering of self player's hand");
         DISABLE_SELF_HANDS = builder.define("DisableSelfHands", false);
-        builder.comment("Show independent attack effects in your own first-person view.");
+        builder.comment("Show authored held items and attack effects in your own first-person view.");
         ENABLE_FIRST_PERSON_APPEARANCE = builder.define("EnableFirstPersonAppearance", false);
         builder.comment("Hide equipped vanilla elytra on player appearances on this client, without affecting flight.");
         HIDE_VANILLA_ELYTRA = builder.define("HideVanillaElytra", false);

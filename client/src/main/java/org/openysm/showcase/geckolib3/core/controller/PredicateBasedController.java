@@ -156,6 +156,11 @@ public class PredicateBasedController<T extends AnimatableEntity<?>> implements 
         return transitionInterpolator.getCurrentAnimation();
     }
 
+    @Override
+    public boolean isPosePaused() {
+        return needsReset;
+    }
+
     public void setAnimation(String animationName) {
         this.transitionInterpolator.setAnimation(animationName, null);
     }

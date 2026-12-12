@@ -1,6 +1,6 @@
 # dev.29 第一人称攻击特效与持物验收
 
-> 历史验收。现行首视角不再用作者剑替换原版物品，独立特效仍可开启。见[原版 YSM 模型兼容性续审](<ysm-model-parity.md>)。
+> 历史验收。现行版本仍支持作者武器替换和独立特效，见[当前作者持物验收](<first-person-authored-weapons.md>)。
 
 使用《星之魔女酒狐 1.2》和合成兼容样本测试 Minecraft 26.2 Fabric。酒狐源文件 SHA-256 为 `37aeb73ace6013566115d00a11a47c00bc1e23d762189dfd9bbef8d723211dd1`。
 

@@ -2,7 +2,9 @@
 
 基线 `8cf8cf5`。参考原版 Yes Steve Model 的[模型制作](https://ysm.cfpa.team/wiki/tph2yetr/)、[第一人称动画](https://ysm.cfpa.team/wiki/animation/first-person-anim/)和固定快照的 [MXC 几何规范](https://github.com/YesSteveModel/YesSteveModel/blob/1de3ddf80c35ff7c11efa412ef186b7608b4dade/docs/standards/model-schema/assets-and-validation.md#geometry)。使用原版规范和受控夹具比对；没有启动原版 YSM 作逐像素比较。
 
-## 第一人称：手臂可自定义，持物不再替换
+> **已修订：** 本文第一人称段是旧候选的历史记录，不是现行需求。原版 YSM 仅用来核对通用兼容行为；Showcase 保留作者武器与第一人称特效。见[现行作者持物验收](<first-person-authored-weapons.md>)。下面的 MXC 与公开附件修复未撤回。
+
+## 第一人称旧候选：曾撤掉持物替换（已废弃）
 
 Minecraft 决定何时画手、地图及手中物品。Showcase 只在 Minecraft 请求绘制手臂时换上模型的第一人称手臂网格，保留 `fp_arm` 手臂动画、`Background` 和 `DisableSelfHands`。撤掉首视角的作者持物替换入口及其单独的握点变换和暂停姿势补偿，不为剑、盾或其它物品设例外。第三人称的作者模型、握点和物品逻辑不变。
 

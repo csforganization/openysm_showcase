@@ -109,6 +109,11 @@ public class CompositeAnimationController<T extends AnimatableEntity<?>> impleme
     }
 
     @Override
+    public boolean isPosePaused() {
+        return activeController.isPosePaused();
+    }
+
+    @Override
     public boolean isDeprecatedMode() {
         return this.activeController.isDeprecatedMode();
     }

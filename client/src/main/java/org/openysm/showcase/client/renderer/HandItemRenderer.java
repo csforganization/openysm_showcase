@@ -1,27 +1,149 @@
 package org.openysm.showcase.client.renderer;
 
+import org.openysm.showcase.capability.PlayerCapability;
+import org.openysm.showcase.client.model.FirstPersonParts;
+import org.openysm.showcase.config.GeneralConfig;
+import org.openysm.showcase.geckolib3.core.processor.FirstPersonVisibility;
+import org.openysm.showcase.geckolib3.core.processor.IBone;
+import org.openysm.showcase.geckolib3.geo.render.built.GeoModel;
+import org.openysm.showcase.geckolib3.util.RenderUtils;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import org.joml.Matrix4f;
+
+import org.openysm.showcase.client.entity.PlayerGeoEntity;
+import org.openysm.showcase.event.api.SpecialPlayerRenderEvent;
+import org.openysm.showcase.geckolib3.geo.LayerTypeConstants;
+import org.openysm.showcase.geckolib3.geo.NativeModelRenderer;
+import org.openysm.showcase.geckolib3.geo.animated.AnimatedGeoModel;
 import com.mojang.blaze3d.vertex.PoseStack;
+import org.jetbrains.annotations.Nullable;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.HumanoidArm;
-import org.jetbrains.annotations.Nullable;
-import org.openysm.showcase.capability.PlayerCapability;
-import org.openysm.showcase.client.entity.PlayerGeoEntity;
-import org.openysm.showcase.event.api.SpecialPlayerRenderEvent;
-import org.openysm.showcase.geckolib3.geo.LayerTypeConstants;
-import org.openysm.showcase.geckolib3.geo.NativeModelRenderer;
-import org.openysm.showcase.geckolib3.geo.animated.AnimatedGeoModel;
 
-/** Supplies the authored pose only when the vanilla hand pass asks for arms or background. */
+import java.util.List;
+
 public class HandItemRenderer {
 
     private PlayerGeoEntity geoModel;
     private boolean handPass;
     private boolean posePrepared;
     private PreparedPose handPose;
+    private HeldItems heldItems;
+
+    public void beginWorldFrame() {
+        heldItems = null;
+    }
+
+    private static @Nullable String itemBinding(LocalPlayer player, PlayerCapability cap, FirstPersonParts parts,
+                                                FirstPersonVisibility visibility, InteractionHand hand, boolean gripHidden,
+                                                boolean otherGripHidden, float[] pose) {
+        if (GeneralConfig.DISABLE_SELF_HANDS.get()) return null;
+        var stack = player.getItemInHand(hand);
+        boolean main = hand == InteractionHand.MAIN_HAND;
+        if (stack.isEmpty() || stack.has(DataComponents.MAP_ID)) return null;
+
+        var config = cap.getModelConfig();
+        String hold = (main ? config.getHoldMainhand() : config.getHoldOffhand()).doTest(stack);
+        boolean holding = hold.equals(visibility.activeHold(hand));
+        if (gripHidden && player.isUsingItem() && player.getUsedItemHand() == hand) {
+            String use = (main ? config.getUseMainhand() : config.getUseOffhand()).doTest(stack);
+            if (use.equals(visibility.activeUse(hand)) && parts.hasUseBinding(use, holding ? hold : null, otherGripHidden)) return use;
+        }
+        boolean boundHold = holding && parts.hasBinding(hold);
+        String activeSwing = visibility.activeSwing(hand);
+        if (activeSwing != null) {
+            String swing = (main ? config.getSwingMainhand() : config.getSwingOffhand()).doTest(stack);
+            if (activeSwing.equals(swing)) {
+                // Authored clips can outlast the vanilla arm swing. Keep a proven replacement until its pose releases it.
+                if (boundHold && gripHidden && parts.swingReplacesHold(swing, hold, pose)) return swing;
+                if (!boundHold && player.swinging && player.swingingArm == hand && parts.hasBinding(swing)) return swing;
+            }
+        }
+        return boundHold ? hold : null;
+    }
+
+    @Nullable GeoModel prepareItemsAndEffects(LocalPlayer player, PlayerCapability capability, AnimatedGeoModel model,
+                                              FirstPersonVisibility visibility, Identifier texture, RenderType material) {
+        var mainGrip = model.rightHandBones();
+        var offGrip = model.leftHandBones();
+        boolean mainHidden = !mainGrip.isEmpty() && RenderUtils.isLocatorHidden(mainGrip);
+        boolean offHidden = !offGrip.isEmpty() && RenderUtils.isLocatorHidden(offGrip);
+        var parts = capability.getModelAssembly().getAnimationBundle().firstPersonParts();
+        var matrices = model.getMatrixData();
+        var selection = parts.select(matrices, visibility,
+                itemBinding(player, capability, parts, visibility, InteractionHand.MAIN_HAND, mainHidden, offHidden, matrices),
+                itemBinding(player, capability, parts, visibility, InteractionHand.OFF_HAND, offHidden, mainHidden, matrices), mainHidden, offHidden);
+        float[] pose = selection.mainItem() != null || selection.offItem() != null ? selection.itemPose().clone() : null;
+        var main = selection.mainBound() ? heldItem(player.getMainHandItem(), selection.mainItem(), pose, mainGrip, selection.mainPaused(), parts) : null;
+        var off = selection.offBound() ? heldItem(player.getOffhandItem(), selection.offItem(), pose, offGrip, selection.offPaused(), parts) : null;
+        if (main != null || off != null) heldItems = new HeldItems(player, texture, material, main, off);
+        return selection.effects();
+    }
+
+    private static @Nullable HeldItem heldItem(ItemStack stack, @Nullable GeoModel mesh, float[] pose,
+                                               List<IBone> grip, boolean pausedHold, FirstPersonParts parts) {
+        if (stack.isEmpty() || grip.isEmpty()) return null;
+        if (mesh != null && pose == null) return null;
+        var gripPose = new PoseStack();
+        for (int i = 0; i < grip.size() - 1; i++) {
+            var bone = grip.get(i);
+            if (parts.isNonDrawingBone(bone.getBoneId()) && bone.getScaleX() == 0f
+                    && bone.getScaleY() == 0f && bone.getScaleZ() == 0f) {
+                // A collapsed locator-only parent hides the stack but does not collapse any
+                // rendered descendant. Preserve its pivot/rotation without the hide scale.
+                RenderUtils.translateMatrixToBone(gripPose, bone);
+                RenderUtils.translateAndRotateMatrixForBone(gripPose, bone);
+                RenderUtils.translateAwayFromPivotPoint(gripPose, bone);
+            } else {
+                RenderUtils.prepMatrixForBone(gripPose, bone);
+            }
+        }
+        var locator = grip.getLast();
+        RenderUtils.translateMatrixToBone(gripPose, locator);
+        RenderUtils.translateAndRotateMatrixForBone(gripPose, locator);
+        // The terminal locator's zero scale hides the vanilla stack. It does not define the physical grip.
+        if (!pausedHold && locator.getScaleX() != 0f && locator.getScaleY() != 0f && locator.getScaleZ() != 0f) {
+            RenderUtils.scaleMatrixForBone(gripPose, locator);
+        }
+        var gripMatrix = gripPose.last().pose();
+        float determinant = gripMatrix.determinant3x3();
+        if (!Float.isFinite(determinant) || Math.abs(determinant) < 1e-6f) return null;
+        var modelToItem = new Matrix4f().rotateX((float) (Math.PI / 2)).translate(0, 0.0625f, 0.1f)
+                .mul(gripMatrix.invert());
+        return modelToItem.isFinite() ? new HeldItem(stack.copy(), mesh, pose, modelToItem) : null;
+    }
+
+    public boolean submitHeldItem(LocalPlayer player, ItemStack stack, ItemDisplayContext context, PoseStack poses,
+                                  SubmitNodeCollector collector, int light) {
+        var items = heldItems;
+        if (items == null || items.player() != player || !handPass || !context.firstPerson() || stack.isEmpty()) return false;
+        var arm = context == ItemDisplayContext.FIRST_PERSON_LEFT_HAND ? HumanoidArm.LEFT : HumanoidArm.RIGHT;
+        var item = arm == player.getMainArm() ? items.main() : items.off();
+        // Vanilla can still be drawing the previous stack while the hand lowers for an equipment change.
+        if (item == null || !ItemStack.matches(stack, item.stack())) return false;
+        if (item.mesh() == null) return true; // The authored binding is active but this pose hides its selected mesh.
+        poses.pushPose();
+        try {
+            poses.mulPose(item.modelToItem());
+            NativeModelRenderer.submitMesh(collector, poses, items.material(), items.texture(), item.mesh(),
+                    item.pose(), null, 0, light, OverlayTexture.NO_OVERLAY, 1, 1, 1, 1);
+        } finally {
+            poses.popPose();
+        }
+        return true;
+    }
+
+    private record HeldItem(ItemStack stack, GeoModel mesh, float[] pose, Matrix4f modelToItem) {}
+
+    private record HeldItems(LocalPlayer player, Identifier texture, RenderType material,
+                             @Nullable HeldItem main, @Nullable HeldItem off) {}
 
     public void beginHandPass() {
         handPass = true;
@@ -57,7 +179,7 @@ public class HandItemRenderer {
     }
 
     public boolean renderHandItem(LocalPlayer player, PlayerCapability capability, HumanoidArm arm, PoseStack poses,
-                                   SubmitNodeCollector collector, int light, float partialTick) {
+                                  SubmitNodeCollector collector, int light, float partialTick) {
         var pose = prepareHandPose(player, capability, partialTick);
         if (pose == null) return false;
         poses.pushPose();
