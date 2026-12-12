@@ -4,14 +4,16 @@
 
 ## 1. 定版、构建与验收
 
-- [ ] 记录待发布源码提交、Minecraft / Fabric / JDK、客户端版本、服务端版本和内嵌核心版本。按[源码构建说明](<../../README.md#从源码构建>)用 JDK 25 构建；定版时分别设置 `-PshowcaseClientVersion=`、`-PshowcaseServerVersion=`，不要误用默认候选版本。发一份通用客户端和三份同版本的 x64 专服（`windows-x64`、`linux-x64`、`macos-x64`），不发 `build/libs/` 的开发单体。
+- [ ] 记录待发布源码提交、Minecraft / Fabric / JDK、客户端版本、服务端版本和内嵌核心版本。按[源码构建说明](<../../README.md#从源码构建>)用 JDK 25 构建；定版时分别设置 `-PshowcaseClientVersion=`、`-PshowcaseServerVersion=`，不要误用默认候选版本。组合验收用一份通用客户端和三份同版本的 x64 专服（`windows-x64`、`linux-x64`、`macos-x64`），不发 `build/libs/` 的开发单体。
+- [ ] 每端独立选版本、提交和 GitHub Release，Tag 分别为 `showcase-client-<版本>` 和 `showcase-server-<版本>`（不含 `+mc26.2`）。即便版本相同也分开；只发有变化的一端，注明已验收的另一端版本及链接。首次拆分将原服务端 1.2.0 原件归到其原提交，不改历史合并 Tag。
 - [ ] 核心内容有变才另定 `-PshowcaseCoreVersion=`：先用 `-PshowcaseAllowNewCore=true` 构建开发候选，审查成员摘要并追加[核心内容锁](<../../gradle/showcase-core-lock.json>)；既有条目不改写。重新验收共装。最终构建和 CI 不开启该例外，四包核心须字节相同。
 - [ ] 对将要签发的字节记录 SHA-256 和测试矩阵：各目标分别记录构建、归档结构、JNI 加载、匹配客户端进入 PLAY 和实际公开传输；记录同 JVM LAN 共装（两包同核心）和 CFS 代表性模组物品同步。当前[候选验收](<showcase-compile-time-modules.md>)只在 Linux x64 做最终 CFS 实测；Windows/macOS x64 仅构建与归档结构检查。未覆盖项不得写作通过；正式声明前补测，或由发布负责人明确限制声明。重建、重包或更改受验字节后重新核对证据。
 
 ## 2. 归档、签名与独立验签
 
-- [ ] 把确认用于签发的四份 JAR 复制到 `dist/releases/<版本>/` 的新目录，不覆盖既有发行物，不将 `build/` 作为唯一副本。不归档旧 JAR、模型、实例配置、世界或私钥。生成 `SHA256SUMS`，只列这四份 JAR 的精确文件名；在归档目录执行 `sha256sum --check --strict SHA256SUMS`。签名前可用 `python3 scripts/verify-showcase-release.py --manifest /path/to/release/SHA256SUMS --unsigned-candidates` 检查新四包结构；这一步不认证发布者。
-- [ ] 从明确的 Git 提交用 `git archive` 导出源码，不从工作区打包。独立记录完整提交 ID、源码归档 SHA-256 和四包 `SHA256SUMS` 的 SHA-256；源码不写进四包清单。正式签发时也签名这份来源回执。解包复建并记录工具链；如果复用了原生库输入，就不要写成「全部从源码复建」。验证最终打包压缩文件须先解包，再校验包成员和对应清单。
+- [ ] 每个 Tag 新建 `dist/releases/<Tag>/`。客户端仅放通用客户端 JAR，服务端仅放三份 x64 专服 JAR。每端的 `SHA256SUMS` 只列本端的精确文件名，在各归档目录执行 `sha256sum --check --strict SHA256SUMS`。不覆盖旧发行物，不混入模型、实例、世界或私钥。
+- [ ] 在独立验收目录组合两端四份 JAR 和清单，用 `python3 scripts/verify-showcase-release.py --manifest /path/to/matrix/SHA256SUMS --unsigned-candidates` 验证同核心、编解码库及类边界。组合清单不发布，不能代替各端验签。单端检查加 `--side client` 或 `--side server`；未指定时仍要求完整组合或历史双包。
+- [ ] 从各端 Tag 对应的 Git 提交用 `git archive` 导出源码，不从工作区打包。独立记录 Tag、完整提交 ID、源码归档 SHA-256 和本端 `SHA256SUMS` 的 SHA-256；源码不写进 JAR 清单。正式签发时也签名这份来源回执。解包复建并记录工具链；如果复用了原生库输入，就不要写成「全部从源码复建」。验证最终打包压缩文件须先解包，再校验包成员和对应清单。
 - [ ] 由项目认可的发布者在归档目录给清单做 GPG 分离签名，签名不改动已验收的 JAR。完整**主密钥**指纹从独立可信渠道获取，不信任包内陌生公钥或 Git 作者名。没有获认可的签名身份，产物只能称为未签名候选。
 
   ```sh
@@ -20,10 +22,10 @@
   sha256sum --check --strict SHA256SUMS
   ```
 
-- [ ] 在独立环境从可信渠道获取公钥和完整主密钥指纹。从仓库根目录调用[验签工具](<../../scripts/verify-showcase-release.py>)（Python 3.11+、`gpg` 和 `gpgv`，不改默认密钥环）。它也能读历史双包清单；本次要求新四包矩阵。确认签名、四包哈希、外包身份、专服目标、内嵌原生库架构和同字节核心，并记录签发者、指纹、提交和实测矩阵。归档/验签通过不等同于对外发布或上线。
+- [ ] 在独立环境从可信渠道获取公钥和完整主密钥指纹。从仓库根目录调用[验签工具](<../../scripts/verify-showcase-release.py>)（Python 3.11+、`gpg` 和 `gpgv`，不改默认密钥环）。每端确认签名、包哈希、外包身份、专服目标、内嵌原生库架构，并记录签发者、指纹、提交和实测矩阵。以下以客户端为例，专服改用 `--side server`。推送精确 Tag 后先创建草稿，回下载核对资产与签名，再公开并复查。不得覆盖、移动或复用既有 Tag。归档/验签通过不等同于对外发布或上线。
 
   ```sh
-  python3 scripts/verify-showcase-release.py \
+  python3 scripts/verify-showcase-release.py --side client \
     --manifest /path/to/release/SHA256SUMS \
     --signature /path/to/release/SHA256SUMS.asc \
     --public-key /path/to/trusted-release-signing-public.asc \

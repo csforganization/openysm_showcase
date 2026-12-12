@@ -41,7 +41,16 @@ jobs:
           servers=(openysm-showcase-server-fabric-*.jar)
           [[ ${#client[@]} -eq 1 && ${#servers[@]} -eq 3 ]]
           sha256sum "${client[@]}" "${servers[@]}" > SHA256SUMS
-          python3 -B ../../scripts/verify-showcase-release.py --manifest SHA256SUMS --unsigned-candidates
+          verify=(python3 -B ../../scripts/verify-showcase-release.py --unsigned-candidates)
+          "${verify[@]}" --manifest SHA256SUMS
+          sha256sum "${client[@]}" > client.sums
+          sha256sum "${servers[@]}" > server.sums
+          "${verify[@]}" --side client --manifest client.sums
+          "${verify[@]}" --side server --manifest server.sums
+          if "${verify[@]}" --side client --manifest SHA256SUMS || "${verify[@]}" --side server --manifest client.sums; then
+            echo 'A release manifest crossed the client/server boundary' >&2
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: openysm-showcase-fabric-26.2-candidates

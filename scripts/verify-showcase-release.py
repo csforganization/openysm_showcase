@@ -96,7 +96,7 @@ def verify_signature(manifest, signature, public_key, fingerprint):
         return signed[0][1]
 
 
-def read_manifest(data):
+def read_manifest(data, side_filter=None):
     roles = {}
     for line in data.splitlines():
         match = SHA_LINE.fullmatch(line)
@@ -106,8 +106,12 @@ def read_manifest(data):
         role = platform if side == "server" and platform else side
         require(role not in roles, f"Repeated {role} entry")
         roles[role] = (filename, digest)
-    require(roles.keys() in ({"client", "server"}, {"client", *ZSTD_SERVER}),
-            "Expected one client and Windows, Linux and macOS x64 servers, or one historical client/server pair")
+    if side_filter:
+        expected = {"client"} if side_filter == "client" else set(ZSTD_SERVER)
+        require(roles.keys() == expected, f"Expected exactly the {side_filter} artifacts: {sorted(expected)}")
+    else:
+        require(roles.keys() in ({"client", "server"}, {"client", *ZSTD_SERVER}),
+                "Expected the combined matrix or a historical pair; use --side for independent releases")
     return roles
 
 
@@ -216,13 +220,14 @@ def inspect_release(directory, roles):
                         client_codecs[item] = hashlib.sha256(native).digest()
                 if target:
                     server_versions.add(release_version)
-    if matrix:
+    if matrix and server_versions:
         require(len(server_versions) == 1, "Platform server versions differ")
         server_classes = classes_by_role["linux-x64"]
         require(all(classes_by_role[target] == server_classes for target in ZSTD_SERVER), "Platform server class sets differ")
-        overlap = classes_by_role["client"] & server_classes
-        require(not overlap, f"Client and server duplicate classes: {', '.join(sorted(overlap))}")
-        require(client_codecs == server_codecs, "Desktop zstd-jni binaries differ between the client and platform servers")
+        if "client" in roles:
+            overlap = classes_by_role["client"] & server_classes
+            require(not overlap, f"Client and server duplicate classes: {', '.join(sorted(overlap))}")
+            require(client_codecs == server_codecs, "Desktop zstd-jni binaries differ between the client and platform servers")
     return core_identity
 
 
@@ -232,10 +237,11 @@ def main():
     parser.add_argument("--signature", type=Path, help="Detached OpenPGP signature from the project signer")
     parser.add_argument("--public-key", type=Path, help="The project signer's exported public key only")
     parser.add_argument("--fingerprint", help="Full primary fingerprint from an independent trusted source")
-    parser.add_argument("--unsigned-candidates", action="store_true", help="Check the build matrix without authenticating a release")
+    parser.add_argument("--side", choices=("client", "server"), help="Require exactly one side's complete release; omit for the combined compatibility check")
+    parser.add_argument("--unsigned-candidates", action="store_true", help="Check candidates without authenticating a release")
     args = parser.parse_args()
     manifest = args.manifest.read_bytes()
-    roles = read_manifest(manifest)
+    roles = read_manifest(manifest, args.side)
     signature_args = (args.signature, args.public_key, args.fingerprint)
     if args.unsigned_candidates:
         require(not any(signature_args) and "server" not in roles,
@@ -252,7 +258,7 @@ def main():
         print(f"Verified primary signer: {fingerprint}; signing key: {signing_key}")
     for filename, digest in roles.values():
         print(f"{digest}  {filename}")
-    print(f"Identical embedded core {core_version}: {core_digest}")
+    print(f"Embedded core {core_version} ({len(roles)} artifacts): {core_digest}")
 
 
 if __name__ == "__main__":
