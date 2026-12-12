@@ -418,7 +418,8 @@ def main():
                         help="Verify submitted motion, timeline and bone expressions, and seat/rider offsets in the crowd scene.")
     parser.add_argument("--crowd-verify-policy", action="store_true",
                         help="After --crowd-bench geometry, replay live trigger/threshold changes in the same world.")
-    parser.add_argument("--maid-item-smoke", action="store_true", help="With --maid-mod or --cfs-mods, verify the dedicated server received a creative-inventory mod item.")
+    parser.add_argument("--maid-item-smoke", action="store_true", help="With --maid-mod or --cfs-mods, verify Tsumugi item sync and display rendering.")
+    parser.add_argument("--maid-libjf", type=Path, metavar="JAR", help="With --maid-mod --maid-item-smoke, add LibJF only to the publisher for a paired compatibility test.")
     parser.add_argument("--maid-resurrection", action="store_true",
                         help="With --cfs-mods --maid-item-smoke, verify native death-film altar revival with and without look expiry.")
     parser.add_argument("--maid-crash-recovery", action="store_true",
@@ -496,6 +497,8 @@ def main():
         parser.error("--maid-crash-recovery requires --maid-resurrection")
     if args.maid_resurrection and not (args.cfs_mods and args.maid_item_smoke):
         parser.error("--maid-resurrection requires --cfs-mods --maid-item-smoke")
+    if args.maid_libjf and not (args.maid_mod and args.maid_item_smoke):
+        parser.error("--maid-libjf requires --maid-mod and --maid-item-smoke")
     if args.maid_config_api and not args.maid_mod:
         parser.error("--maid-config-api requires --maid-mod")
     if args.maid_item_smoke and (not (args.maid_mod or args.cfs_mods) or args.maid_model or args.release_smoke):
@@ -888,11 +891,20 @@ def run(args, work):
              else (*ROLES, *STRESS_PUBLISHERS[1:]) if args.stress_rounds else ROLES)
     client_dirs = {role: work / role for role in roles}
     max_fps = 260 if args.crowd_bench else 20 if args.stress_rounds else 30
+    paired_mods = []
+    if args.maid_libjf:
+        source = args.maid_libjf.resolve(strict=True)
+        with zipfile.ZipFile(source) as archive:
+            metadata = json.loads(archive.read("fabric.mod.json"))
+        if metadata.get("id") != "libjf" or metadata.get("version") != "26.2.2":
+            raise RuntimeError("--maid-libjf expects LibJF 26.2.2")
+        paired_mods.append(shutil.copyfile(source, work / "libjf-26.2.2.jar"))
     for role, directory in client_dirs.items():
         if args.old_peer and role == "ViewerA":
             setup_instance(directory, [old_mod, api, old_fixture])
         else:
-            setup_instance(directory, [mod, fixture, *client_extras])
+            paired = paired_mods if role == "Publisher" else []
+            setup_instance(directory, [mod, fixture, *client_extras, *paired])
         if args.experience:
             legacy = directory / "config/openysm_showcase/custom"
             legacy.mkdir(parents=True, exist_ok=True)

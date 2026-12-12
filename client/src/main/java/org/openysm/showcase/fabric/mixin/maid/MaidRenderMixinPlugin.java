@@ -13,7 +13,14 @@ import java.util.Set;
 public final class MaidRenderMixinPlugin implements IMixinConfigPlugin {
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-        return FabricLoader.getInstance().getEnvironmentType() == EnvType.CLIENT && MaidIntegration.supported();
+        var loader = FabricLoader.getInstance();
+        if (loader.getEnvironmentType() != EnvType.CLIENT || !MaidIntegration.supported()) return false;
+        if (mixinClassName.endsWith(".MaidLibJfInitializationMixin")) {
+            return loader.getModContainer("libjf-data-v0")
+                    .map(mod -> "26.2.2".equals(mod.getMetadata().getVersion().getFriendlyString()))
+                    .orElse(false);
+        }
+        return true;
     }
 
     @Override public void onLoad(String mixinPackage) {}

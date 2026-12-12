@@ -4,6 +4,7 @@
   "package": "org.openysm.showcase.fabric.mixin.maid",
   "compatibilityLevel": "JAVA_25",
   "plugin": "org.openysm.showcase.fabric.mixin.maid.MaidRenderMixinPlugin",
-  "client": ["EntityMaidRenderAttachmentMixin", "EntityMaidRendererMixin", "MaidVoiceMixin", "MaidAiVoiceMixin"],
+  "client": ["EntityMaidRenderAttachmentMixin", "EntityMaidRendererMixin", "MaidVoiceMixin", "MaidAiVoiceMixin",
+    "MaidLibJfInitializationMixin"],
   "injectors": {"defaultRequire": 1}
 }

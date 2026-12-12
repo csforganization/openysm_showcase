@@ -1,5 +1,10 @@
 package org.openysm.showcase.publication.test;
 
+import com.github.tartaricacid.touhoulittlemaid.blockentity.BlockEntityGarageKit;
+import com.github.tartaricacid.touhoulittlemaid.blockentity.BlockEntityStatue;
+import com.github.tartaricacid.touhoulittlemaid.client.renderer.blockentity.state.GarageKitRenderState;
+import com.github.tartaricacid.touhoulittlemaid.client.renderer.blockentity.state.StatueRenderState;
+import com.github.tartaricacid.touhoulittlemaid.init.InitBlocks;
 import com.github.tartaricacid.touhoulittlemaid.client.gui.entity.maid.AbstractMaidContainerGui;
 import com.github.tartaricacid.touhoulittlemaid.client.gui.sound.MaidSoundPackGui;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
@@ -412,9 +417,41 @@ public final class MaidFixtureClient implements ClientModInitializer {
         }
     }
 
+    private static void checkDisplays(Minecraft client, String expected) {
+        var lib = net.fabricmc.loader.api.FabricLoader.getInstance().getModContainer("libjf-data-v0");
+        if (!expected.equals("any") && lib.isPresent() != expected.equals("libjf")) {
+            throw new AssertionError("Wrong LibJF control: " + lib);
+        }
+
+        // Different positions force two cache misses. The second pass must use the cached entities.
+        var pos = client.player.blockPosition().south(2);
+        var data = new net.minecraft.nbt.CompoundTag();
+        data.putString("id", "touhou_little_maid:maid");
+        var statue = new BlockEntityStatue(pos, InitBlocks.STATUE.defaultBlockState());
+        statue.setLevel(client.level);
+        statue.setAllData(BlockEntityStatue.Size.TINY, true, pos, List.of(pos), data.copy());
+        var kit = new BlockEntityGarageKit(pos.east(), InitBlocks.GARAGE_KIT.defaultBlockState());
+        kit.setLevel(client.level);
+        kit.setExtraData(data.copy());
+        var dispatcher = client.getBlockEntityRenderDispatcher();
+        for (int pass = 0; pass < 2; pass++) {
+            StatueRenderState a = dispatcher.tryExtractRenderState(statue, 0f, null, true);
+            GarageKitRenderState b = dispatcher.tryExtractRenderState(kit, 0f, null, false);
+            if (a == null || a.entityRenderState == null || b == null || b.entityRenderState == null)
+                throw new AssertionError("Missing maid display on pass " + pass);
+        }
+        if (!data.equals(statue.getExtraMaidData()) || !data.equals(kit.getExtraData()))
+            throw new AssertionError("Maid display modified its source data");
+        var maid = new EntityMaid(client.level);
+        if (maid.isInvulnerable()) throw new AssertionError("Unexpected initial invulnerability");
+        maid.setInvulnerable(true);
+        if (!maid.isInvulnerable()) throw new AssertionError("Lost runtime invulnerability");
+    }
+
     private boolean apply(Minecraft client, String[] action) {
         Screen screen = client.gui.screen();
         switch (action[0]) {
+            case "maid-display" -> checkDisplays(client, action[1]);
             case "maid-creative-item" -> {
                 if (!client.player.getAbilities().instabuild) return false;
                 var id = net.minecraft.resources.Identifier.parse("touhou_little_maid:smart_slab_empty");

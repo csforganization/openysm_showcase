@@ -2976,6 +2976,10 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
         client(owner, "maid-creative-confirm")
         note("Creative hotbar update accepted touhou_little_maid:smart_slab_empty on the dedicated server; client remained in PLAY.")
         if args.maid_item_smoke:
+            for role in (owner, observer):
+                expected = ("libjf" if role == owner else "control") if args.maid_libjf else "any"
+                client(role, f"maid-display {expected}")
+                note(f"{role} ({expected}): statue, garage kit and normal maid passed fresh and cached extraction.")
             return
         server("maid-spawn")
         wait("both ordinary clients track and render the two nearby native maids", lambda: all(
