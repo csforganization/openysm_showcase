@@ -278,7 +278,14 @@ public class HandItemRenderer {
         var event = new SpecialPlayerRenderEvent(player, capability, capability.getModelId());
         if (SpecialPlayerRenderEvent.post(event).isFalse() || this.geoModel.processAnimationImpl(partialTick, true) == null) return null;
         Identifier texture = event.getTextureLocation() == null ? capability.getTextureLocation() : event.getTextureLocation();
-        return new PreparedPose(model, texture, CustomEntityTranslucentRenderType.get(texture));
+        var bundle = this.geoModel.getModelAssembly().getAnimationBundle();
+        capability.awaitAsyncResult();
+        var body = capability.getCurrentModel();
+        var arms = model.getMatrixData();
+        if (body != null && body.getGeoModel() == bundle.getMainModel() && model.getGeoModel() == bundle.getArmModel()) {
+            arms = bundle.firstPersonArmPose(body.getMatrixData(), arms);
+        }
+        return new PreparedPose(model, texture, CustomEntityTranslucentRenderType.get(texture), arms);
     }
 
     public boolean renderHandItem(LocalPlayer player, PlayerCapability capability, HumanoidArm arm, PoseStack poses,
@@ -300,9 +307,10 @@ public class HandItemRenderer {
         return arm == HumanoidArm.LEFT ? LayerTypeConstants.TYPE_LEFT : LayerTypeConstants.TYPE_RIGHT;
     }
 
-    public record PreparedPose(AnimatedGeoModel model, Identifier texture, RenderType material) {
+    public record PreparedPose(AnimatedGeoModel model, Identifier texture, RenderType material, float[] arms) {
         public void submit(PoseStack poses, SubmitNodeCollector collector, int light, int part) {
-            NativeModelRenderer.submitMesh(collector, poses, material, texture, model.getGeoModel(), model.getMatrixData(),
+            NativeModelRenderer.submitMesh(collector, poses, material, texture, model.getGeoModel(),
+                    part == 3 ? model.getMatrixData() : arms,
                     model.getAbsPivotData(), part, light, OverlayTexture.NO_OVERLAY, 1, 1, 1, 1);
         }
     }

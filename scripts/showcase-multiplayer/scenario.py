@@ -135,12 +135,28 @@ def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
         geometry["minecraft:geometry"][0]["bones"].append({"name": name, "pivot": [0, 18, 0],
                                                            "cubes": [{"origin": [0, 18, 0], "size": [2, 2, 2], "uv": [0, 0]}]})
     item_clips = {}
+    sleeve_clips = {}
+    arm_bones = []
     bones = geometry["minecraft:geometry"][0]["bones"]
     for side, slots in (("Right", ("hold_mainhand", "use_mainhand", "swing")),
                         ("Left", ("hold_offhand", "use_offhand", "swing_offhand"))):
         arm, grip = side + "Arm", side + "HandLocator"
         bones.append({"name": arm, "pivot": [0, 18, 0]})
         bones.append({"name": grip, "parent": arm, "pivot": [0, 12, 0]})
+        # The separate arm export moved the shoulder and renumbered the sleeve. An unrelated
+        # namesake, a duplicate surface and an explicit fp_arm scale must remain independent.
+        arm_bones.append({"name": arm, "pivot": [0, 21, 0]})
+        for index, name in enumerate(("sleeve", "independent", "duplicate")):
+            track = side + name
+            sleeve_clips[track] = {"scale": "v.roaming.fixture_outfit ?? 1"}
+            surface = {"origin": [index + 2, 12, 0], "size": [1, 3, 2], "uv": [0, 0]}
+            bones.append({"name": track, "parent": arm, "pivot": [0, 12, 0], "cubes": [surface]})
+            if name == "duplicate":
+                bones.append({"name": track + "2", "parent": arm, "pivot": [0, 12, 0], "cubes": [surface]})
+            arm_bones.append({"name": track + "FP", "parent": arm, "pivot": [0, 15, 0],
+                              "cubes": [{**surface, "origin": [index + 2, 15, 0]}]})
+        arm_bones.append({"name": side + "sleeve", "parent": arm, "pivot": [0, 15, 0],
+                          "cubes": [{"origin": [9, 15, 0], "size": [1, 3, 2], "uv": [0, 0]}]})
         for prop in ("primary", "other"):
             bones.append({"name": side + prop, "parent": arm, "pivot": [0, 12, 0],
                           "cubes": [{"origin": [0, 12, 0], "size": [1, 2, 1], "uv": [0, 0]}]})
@@ -157,10 +173,15 @@ def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
     for name in math_probes:
         geometry["minecraft:geometry"][0]["bones"].append({"name": name, "pivot": [0, 0, 0]})
     (model / "main.json").write_text(json.dumps(geometry), encoding="utf-8")
+    arm_geometry = {**geometry["minecraft:geometry"][0], "bones": arm_bones}
+    (model / "arm.json").write_text(json.dumps({"format_version": "1.12.0", "minecraft:geometry": [arm_geometry]}), encoding="utf-8")
+    (model / "arm.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": {
+        "parallel0": {"loop": True, "bones": {side + "independentFP": {"scale": 1.25} for side in ("Right", "Left")}},
+    }}), encoding="utf-8")
     (model / "main.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": {
         "parallel7": {"loop": True, "animation_length": 1,
                       "bones": {"fixture_outfit": {"scale": "(v.roaming.fixture_outfit ?? 1) * (v.roaming.fixture_local_init > 1000000)"},
-                                **{name: {"scale": expr} for name, expr in math_probes.items()}}},
+                                **sleeve_clips, **{name: {"scale": expr} for name, expr in math_probes.items()}}},
         **item_clips,
         "hold_mainhand$minecraft:stick": {"loop": True, "animation_length": 1},
         "fixture_secondary": {"loop": True, "animation_length": 1},
@@ -182,7 +203,7 @@ def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
                                "labels": {"Ochre": "v.fixture_radio = 'ochre';",
                                           "Cobalt": "v.fixture_radio = 'cobalt';"}}]}]},
         "files": {"player": {"model": {"main": "main.json", "arm": "arm.json"}, "texture": f"{texture_name}.png",
-                             "animation": {"main": "main.animation.json", "extra": "extra.animation.json"},
+                             "animation": {"main": "main.animation.json", "extra": "extra.animation.json", "fp_arm": "arm.animation.json"},
                              "animation_controllers": ["parity.controller.json"]},
                   "vehicles": {"minecraft:minecart": attached}, "projectiles": {"minecraft:arrow": attached}},
     }), encoding="utf-8")
@@ -1718,6 +1739,8 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
                         and state(PUBLISHER).get("parityGrandchildScale") == ("4.0" if choice == 0 else "1.0")
                         and state(PUBLISHER).get("parityParallelChildScale") == ("5.0" if choice == 0 else "1.0"))
             check_math((PUBLISHER,), choice, "LOCAL")
+            send(PUBLISHER, f"check-arm-visibility {choice}")
+        note("LOCAL sleeve surfaces followed both outfit changes; independent arm scales, duplicates and namesakes stayed intact.")
         send(PUBLISHER, "authored-radio ochre")
         await_state("the private flat form is live before rebuilding controllers", lambda:
                     state(PUBLISHER).get("persistActions") == "true" and state(PUBLISHER).get("parityRadio") == "ochre")

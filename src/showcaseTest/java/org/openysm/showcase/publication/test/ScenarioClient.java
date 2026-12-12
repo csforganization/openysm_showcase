@@ -738,6 +738,28 @@ public final class ScenarioClient implements ClientModInitializer {
                 }
             }
             case "motion-toggle-lock" -> org.openysm.showcase.client.event.AnimationLockEvent.toggleLock();
+            case "check-arm-visibility" -> {
+                var mc = Minecraft.getInstance();
+                var cap = PlayerCapability.get(mc.player).orElseThrow();
+                var hands = org.openysm.showcase.client.renderer.RendererManager.getHandRenderer();
+                var pose = hands.prepareHandPose(mc.player, cap, mc.getDeltaTracker().getGameTimeDeltaPartialTick(false));
+                if (pose == null) throw new IllegalStateException("Missing first-person pose");
+                var bones = pose.model().getGeoModel().bakedBones();
+                int checked = 0;
+                for (int i = 0; i < bones.size(); i++) {
+                    var name = bones.get(i).name;
+                    if (name.endsWith("Arm")) continue;
+                    float live = name.endsWith("independentFP") ? 1.25f : 1f;
+                    float expected = name.endsWith("sleeveFP") ? Float.parseFloat(input[1]) : live;
+                    int scale = 12 * i + 6;
+                    if (pose.arms()[scale] != expected || pose.model().getMatrixData()[scale] != live) {
+                        throw new IllegalStateException("Arm visibility " + name + ": " + pose.arms()[scale]
+                                + " live=" + pose.model().getMatrixData()[scale] + " expected=" + expected);
+                    }
+                    checked++;
+                }
+                if (checked != 8) throw new IllegalStateException("Missing arm visibility controls: " + checked);
+            }
             case "check-item-stages" -> {
                 var cap = PlayerCapability.get(Minecraft.getInstance().player).orElseThrow();
                 var parts = cap.getModelAssembly().getAnimationBundle().firstPersonParts();

@@ -25,6 +25,7 @@ public class PlayerModelBundle {
     private final CrowdGeometry crowdGeometry;
 
     private FirstPersonParts firstPersonParts;
+    private FirstPersonArmVisibility armVisibility;
 
     private final Object2ReferenceMap<String, Animation> mainAnimations;
 
@@ -85,6 +86,11 @@ public class PlayerModelBundle {
     public synchronized FirstPersonParts firstPersonParts() {
         if (firstPersonParts == null) firstPersonParts = new FirstPersonParts(mainModel, mainAnimations);
         return firstPersonParts;
+    }
+
+    public synchronized float[] firstPersonArmPose(float[] bodyPose, float[] armPose) {
+        if (armVisibility == null) armVisibility = new FirstPersonArmVisibility(this);
+        return armVisibility.apply(mainModel, bodyPose, armPose);
     }
 
     public synchronized void freeNativeCaches() {
