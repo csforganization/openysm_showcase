@@ -957,8 +957,14 @@ public final class ScenarioClient implements ClientModInitializer {
             case "upload-release" -> WireTap.releaseUploadOffer();
             case "cutover-arm" -> {
                 var ids = Signals.read("attachments").split(" ");
+                var assembly = ShowcaseClient.remoteAssembly(PUBLISHER);
+                var accent = (org.openysm.showcase.client.texture.OuterFileTexture) assembly.getAnimationBundle().getTextures().get("accent");
+                try (var image = accent.decode()) {
+                    int pixel = image.getPixel(0, 0);
+                    if (pixel != 0xff808080) throw new AssertionError("Remote gray PNG: " + Integer.toHexString(pixel));
+                }
                 WireTap.armAttachments(Integer.parseInt(ids[0]), Integer.parseInt(ids[1]), ShowcaseClient.appearance(PUBLISHER).revision(),
-                        ShowcaseClient.remoteAssembly(PUBLISHER));
+                        assembly);
                 WireTap.armCutover(PUBLISHER, input[1]);
             }
             case "cutover-release" -> WireTap.releaseCutover(input[1]);

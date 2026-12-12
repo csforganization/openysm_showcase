@@ -89,10 +89,90 @@ public final class ShowcaseLookProjectionSmoke {
             var badPivot = sample(0f);
             badPivot.mainEntity.mainModel.bones.getFirst().pivot[1] = 65_537f;
             rejects("numeric value", () -> ShowcaseLookProjection.pack(badPivot, frame, LIMIT, LIMIT));
+            verifyPng(frame);
             System.out.println("SHOWCASE LOOK PROJECTION PASS");
         } finally {
             Files.deleteIfExists(frame);
         }
+    }
+
+    private static void verifyPng(Path frame) throws Exception {
+        // Same 2x2 intensities (32,64,128,192), as RGB, gray, and gray with alpha (0,32,128,255).
+        var fixtures = List.of(
+                "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGNQUFBwcHBgaGhoOHDgAAAXTgThIwVjbAAAAABJRU5ErkJggg==",
+                "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAADklEQVR4nGNQcGBoOAAAA2YBoSs2GRwAAAAASUVORK5CYII=",
+                "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAQAAADYv8WvAAAAEklEQVR4nGNQYHBQYGhoOPAfAAmpA0D8zqQyAAAAAElFTkSuQmCC",
+                // 16-bit gray and gray-alpha with nonzero low bytes, then 8-bit gray with tRNS.
+                "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACEAAAAAAHTY67AAAAEklEQVR4nGNQ+O/wj6GB4cB/ABVVBJ1vuFPSAAAAAElFTkSuQmCC",
+                "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACEAQAAACILxnsAAAAG0lEQVR4nGNQ+M/w36FB4T9DA0PD/wP///8HAEmfCboJc8DyAAAAAElFTkSuQmCC",
+                "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAAAnRSTlMAQABPjKgAAAAOSURBVHicY1BwYGg4AAADZgGhKzYZHAAAAABJRU5ErkJggg==");
+        int errors = 0;
+        for (var fixture : fixtures) {
+            var model = sample(0);
+            var skin = model.mainEntity.textures.get("skin");
+            byte[] png = java.util.Base64.getDecoder().decode(fixture);
+            skin.imageFormat = 2;
+            skin.data = png;
+            for (var part : List.of(model.vehicles.getFirst(), model.projectiles.getFirst())) {
+                var attachment = part.textures.get("skin");
+                attachment.imageFormat = 0;
+                attachment.data = png;
+                var layer = new RawTexture.SubTexture();
+                layer.specularType = 2;
+                layer.width = layer.height = 2;
+                layer.imageFormat = 2;
+                layer.data = png;
+                attachment.subTextures.add(layer);
+            }
+            var original = LookPackage.pack(model, frame, LIMIT, LIMIT);
+            var descriptor = ShowcaseLookProjection.pack(model, frame, LIMIT, LIMIT);
+            check(descriptor.equals(LookPackage.validate(frame, LIMIT, LIMIT)), "PNG projection validates");
+            try (var input = Files.newInputStream(frame);
+                 var local = org.openysm.showcase.resource.YSMClientMapper.toTexture(png, 2, 2, 2).decode()) {
+                var copy = LookPackage.readExact(input, descriptor.packedBytes(), descriptor.unpackedBytes());
+                byte[] rgba = copy.mainEntity.textures.get("skin").data;
+                if (png[25] == 2) check(original.equals(descriptor), "RGB package changed");
+                for (var part : List.of(copy.vehicles.getFirst(), copy.projectiles.getFirst())) {
+                    var attachment = part.textures.get("skin");
+                    check(java.util.Arrays.equals(attachment.data, rgba)
+                            && java.util.Arrays.equals(attachment.subTextures.getFirst().data, rgba), "attachment or layer changed");
+                }
+                try (var remote = org.openysm.showcase.resource.YSMClientMapper.toTexture(rgba, -1, 2, 2).decode()) {
+                    for (int i = 0; i < 4; i++) {
+                        int pixel = local.getPixel(i % 2, i / 2);
+                        int received = remote.getPixel(i % 2, i / 2);
+                        System.out.printf("PNG type=%d local=%08x LOOK red=%d remote=%08x%n", png[25], pixel, rgba[i * 4] & 255, received);
+                        if (pixel != received) errors++;
+                    }
+                }
+            }
+        }
+        check(errors == 0, "local vs public PNG mismatches: " + errors);
+
+        var invalid = sample(0);
+        var gray = invalid.mainEntity.textures.get("skin");
+        gray.imageFormat = 2;
+        gray.data = java.util.Base64.getDecoder().decode(fixtures.get(1));
+        ShowcaseGrayPng.project(invalid, 47); // Three 2x2 textures need at least 48 bytes.
+        check(gray.imageFormat == 2, "over-budget projection expanded an image");
+        gray.width = 3;
+        try {
+            ShowcaseLookProjection.pack(invalid, frame, LIMIT, LIMIT);
+            throw new AssertionError("accepted mismatched gray PNG dimensions");
+        } catch (LookPackage.Rejected failure) {
+            check(failure.problem() == LookPackage.Problem.TEXTURE, "expected a texture rejection");
+        }
+        gray.width = 2;
+        var large = new byte[1024 * 1024];
+        for (int i = 0; i < 96; i++) {
+            var other = texture();
+            other.name = "extra" + i;
+            other.data = large;
+            other.imageFormat = 2;
+            invalid.mainEntity.textures.put(other.name, other);
+        }
+        ShowcaseGrayPng.project(invalid, LIMIT);
+        check(gray.imageFormat == 2, "projection hid excess source bytes");
     }
 
     private static RawYsmModel sample(float dormantValue) {

@@ -12,7 +12,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/** Projects a private upload snapshot into the existing LOOK v5 numeric ranges. */
+/** Projects a private upload snapshot into LOOK v5 numeric ranges and RGBA pixels. */
 final class ShowcaseLookProjection {
     private static final float LOOK_BOUNDS_LIMIT = 65_536f;
     private static final float LOOK_KEYFRAME_LIMIT = 1_000_000f;
@@ -32,6 +32,7 @@ final class ShowcaseLookProjection {
         projectAnimations(source.mainEntity.animationFiles.values(), meshNames);
         for (var sub : source.vehicles) projectAnimations(sub.animationFiles.values(), meshNames);
         for (var sub : source.projectiles) projectAnimations(sub.animationFiles.values(), meshNames);
+        ShowcaseGrayPng.project(source, unpackedLimit);
         return LookPackage.pack(source, file, packedLimit, unpackedLimit);
     }
 

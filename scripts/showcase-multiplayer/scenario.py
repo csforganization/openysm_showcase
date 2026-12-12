@@ -50,16 +50,18 @@ def make_model(instance, name="showcase-fixture", with_action=False, storage="op
     def png_chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
-    def png(scanlines):
+    def png(scanlines, color_type=6):
         return (b"\x89PNG\r\n\x1a\n"
-                + png_chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+                + png_chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, color_type, 0, 0, 0))
                 + png_chunk(b"IDAT", zlib.compress(scanlines))
                 + png_chunk(b"IEND", b""))
 
     texture_name = "§aSurface" if sound is not None else "surface"
     (model / f"{texture_name}.png").write_bytes(png(pixels))
     if alternate_texture:
-        (model / "accent.png").write_bytes(png((b"\0" + b"\x28\xa9\xdc\xff" * size) * size))
+        accent = (png((b"\0" + b"\x80\xff" * size) * size, color_type=4) if cutover_attachments
+                  else png((b"\0" + b"\x28\xa9\xdc\xff" * size) * size))
+        (model / "accent.png").write_bytes(accent)
     if cutover_attachments:
         attached = {"model": "main.json", "texture": "accent.png"}
         (model / "ysm.json").write_text(json.dumps({
@@ -864,6 +866,7 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
          get(viewer, "cartState") == get(viewer, "arrowState") == "remote")
     previous = state(viewer)
     client(viewer, f"cutover-arm showcase:{digest}:{texture}")
+    note("The restarted observer decoded the published gray-alpha accent as 0xff808080.")
     client(PUBLISHER, "upload-barrier replacement-fixture")
     client(PUBLISHER, "model-menu cold-replacement")
     wait("the distinct replacement card has loaded", lambda: get(PUBLISHER, "replacementCardReady") == "true")
