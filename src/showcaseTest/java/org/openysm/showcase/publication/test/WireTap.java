@@ -1,5 +1,8 @@
 package org.openysm.showcase.publication.test;
 
+import org.openysm.showcase.client.entity.AttachedGeoEntity;
+import org.openysm.showcase.client.entity.GeoEntity;
+import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.publication.LookProtocol;
 import java.util.UUID;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
@@ -83,6 +86,39 @@ public final class WireTap {
     private static int newFrames;
     private static int wrongFrames;
 
+    static float boneScale(GeoEntity<?> entity, String boneName) {
+        if (entity == null || !entity.isModelReady() || entity.getCurrentModel() == null) return Float.NaN;
+        var model = entity.getCurrentModel();
+        var bones = model.getGeoModel().bakedBones();
+        for (int i = 0; i < bones.size(); i++) {
+            if (bones.get(i).name.equals(boneName)) return model.getMatrixData()[i * 12 + 6];
+        }
+        return Float.NaN;
+    }
+
+    private static int cartId = -1, arrowId = -1, cartDraws, arrowDraws, attachmentErrors, poseErrors;
+    private static long oldRevision;
+    private static ModelAssembly oldAssembly;
+
+    static synchronized void armAttachments(int cart, int arrow, long revision, ModelAssembly assembly) {
+        cartId = cart;
+        arrowId = arrow;
+        oldRevision = revision;
+        oldAssembly = assembly;
+        cartDraws = arrowDraws = attachmentErrors = poseErrors = 0;
+    }
+
+    public static synchronized void attachmentDraw(int id, boolean vanilla, AttachedGeoEntity<?> cap) {
+        if (heldPull == null || (id != cartId && id != arrowId)) return;
+        // Also cover transfer/decode after release for players, until the new assembly is available.
+        if (released && (cartId < 0 || newFrames > 0
+                || org.openysm.showcase.publication.client.ShowcaseClient.remoteAssembly(cutoverTarget) != null)) return;
+        if (id == cartId) cartDraws++; else arrowDraws++;
+        var owner = Minecraft.getInstance().level.getEntity(cutoverTarget);
+        if (vanilla || owner == null || cap == null || !cap.matchesAttachment(owner, oldRevision, oldAssembly)) attachmentErrors++;
+        else if (owner instanceof net.minecraft.world.entity.TamableAnimal && boneScale(cap, "roaming_probe") != 1.5f) poseErrors++;
+    }
+
     static synchronized void armCutover(UUID target, String body) {
         cutoverTarget = target;
         oldBody = body;
@@ -122,6 +158,10 @@ public final class WireTap {
     static synchronized void appendCutover(StringBuilder state) {
         state.append("heldUploadIntent=").append(heldOffer == null ? "" : heldOffer.intent()).append('\n');
         state.append("heldPullRevision=").append(heldPull == null ? "" : heldPull.revision()).append('\n')
+                .append("cutoverCartDraws=").append(cartDraws).append('\n')
+                .append("cutoverArrowDraws=").append(arrowDraws).append('\n')
+                .append("cutoverPoseErrors=").append(poseErrors).append('\n')
+                .append("cutoverAttachmentErrors=").append(attachmentErrors).append('\n')
                 .append("cutoverWaitingFrames=").append(waitingFrames).append('\n')
                 .append("cutoverNewFrames=").append(newFrames).append('\n')
                 .append("cutoverWrongFrames=").append(wrongFrames).append('\n');

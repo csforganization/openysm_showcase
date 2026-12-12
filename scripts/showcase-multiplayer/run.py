@@ -193,7 +193,7 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
         metadata["entrypoints"]["client"][-1] = "org.openysm.showcase.publication.test.HandshakeFixtureClient"
     if mode == "maid":
         metadata["entrypoints"]["client"][-1] = "org.openysm.showcase.publication.test.MaidFixtureClient"
-        mixins["client"].extend(("MaidShowcaseDrawMixin", "MaidNativeDrawMixin", "MaidPacketObservationMixin",
+        mixins["client"].extend(("ArrowCutoverMixin", "MaidShowcaseDrawMixin", "MaidNativeDrawMixin", "MaidPacketObservationMixin",
                                  "MaidKeyboardInvoker", "MaidPickingInvoker", "MaidPickerObservationMixin",
                                  "PackObservationMixin", "AudioObservationMixin"))
     if mode in ("actions", "experience", "restart-policy", "lod-player"):
@@ -203,7 +203,8 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
     if mode == "model-motion":
         mixins["client"].append("AnimationObservationMixin")
     if mode == "experience":
-        mixins["client"].extend(("PackObservationMixin", "WorldAppearanceObservationMixin", "VanillaAppearanceObservationMixin", "FixtureSkinMixin"))
+        mixins["client"].extend(("PackObservationMixin", "WorldAppearanceObservationMixin", "VanillaAppearanceObservationMixin", "FixtureSkinMixin",
+                                 "CartCutoverMixin", "ArrowCutoverMixin"))
     if mode in ("experience", "restart-policy"):
         mixins["client"].append("AdminPreviewObservationMixin")
     with zipfile.ZipFile(fixture, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -989,7 +990,7 @@ def run(args, work):
             (legacy / "client_selection.json").write_text(json.dumps({"model_id": "default", "texture_id": "default"}))
             (legacy / "legacy-model-note.txt").write_bytes(b"fixture user file\n")
         elif args.experience:
-            make_model(client_dirs["Publisher"], with_action=True, size=1152, alternate_texture=True)
+            make_model(client_dirs["Publisher"], with_action=True, size=1152, alternate_texture=True, cutover_attachments=True)
             make_model(client_dirs["Publisher"], name="replacement-fixture", size=1024, seed=1208, opaque_texture=True)
             make_model(client_dirs["ViewerA"], name="private-fixture", size=32, alternate_texture=True)
             make_model(serv_dir, name="directory-fixture", size=32, alternate_texture=True, storage="openysm_showcase_server", source_dir="public-models")

@@ -103,7 +103,8 @@ public final class ShowcaseAttachments {
             }
             var look = ShowcaseMaidClient.attachmentLook(maid, observe);
             if (look == null) return clear(capability);
-            return bind(capability, maid, look.revision(), look.assembly(), ShowcaseMaidClient.playback(maid).values(), observe, false);
+            return bind(capability, maid, look.revision(), look.assembly(),
+                    ShowcaseMaidClient.renderedPlayback(maid, look).values(), observe, false);
         }
         if (!(linked instanceof Player owner) || owner.isRemoved() || owner.isSpectator() || owner.level() != client.level
                 || (owner != client.player && (client.level.getPlayerByUUID(owner.getUUID()) != owner
@@ -120,7 +121,16 @@ public final class ShowcaseAttachments {
         if (look == null || look.kind() != Kind.CUSTOM) return clear(capability);
         if (observe && owner != client.player) ShowcaseClient.observe(owner);
         ModelAssembly assembly = ShowcaseClient.remoteAssembly(owner);
-        if (assembly == null && owner == client.player) {
+        if (assembly == null && owner != client.player) {
+            // A cold replacement may leave the old body on screen. Preserve only an existing exact
+            // binding, including its private animation state, on both tick and render paths.
+            var shown = ShowcaseModels.applied(owner);
+            if (shown == null) return clear(capability);
+            var retained = ShowcaseClient.retainedAssembly(owner, shown);
+            if (retained == null || !capability.matchesAttachment(owner, shown.revision(), retained)) return clear(capability);
+            return true;
+        }
+        if (assembly == null) {
             String model = ShowcaseClient.localPublicationSource(look);
             if (model != null) assembly = ClientModelManager.getModelContext(model).orElse(null);
         }

@@ -53,6 +53,8 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.resources.Identifier;
 
+import static org.openysm.showcase.publication.test.WireTap.boneScale;
+
 /** Inputs use the same controller as the production UI. Direct requests exercise server checks. */
 public final class ScenarioClient implements ClientModInitializer {
     private static final String MODEL_PATH = System.getProperty("showcase.test.actionModel", "showcase-fixture");
@@ -462,16 +464,6 @@ public final class ScenarioClient implements ClientModInitializer {
 
     private static float outfitScale(PlayerCapability capability) {
         return boneScale(capability, "fixture_outfit");
-    }
-
-    private static float boneScale(GeoEntity<?> entity, String boneName) {
-        if (entity == null || !entity.isModelReady() || entity.getCurrentModel() == null) return Float.NaN;
-        var model = entity.getCurrentModel();
-        var bones = model.getGeoModel().bakedBones();
-        for (int i = 0; i < bones.size(); i++) {
-            if (bones.get(i).name.equals(boneName)) return model.getMatrixData()[i * 12 + 6];
-        }
-        return Float.NaN;
     }
 
     private static boolean canRespawn(Screen screen) {
@@ -963,7 +955,12 @@ public final class ScenarioClient implements ClientModInitializer {
             case "builtin-invalid-texture" -> ShowcaseClient.select("default", "fixture-not-an-authored-texture");
             case "upload-barrier" -> WireTap.armUploadBarrier(input[1]);
             case "upload-release" -> WireTap.releaseUploadOffer();
-            case "cutover-arm" -> WireTap.armCutover(PUBLISHER, input[1]);
+            case "cutover-arm" -> {
+                var ids = Signals.read("attachments").split(" ");
+                WireTap.armAttachments(Integer.parseInt(ids[0]), Integer.parseInt(ids[1]), ShowcaseClient.appearance(PUBLISHER).revision(),
+                        ShowcaseClient.remoteAssembly(PUBLISHER));
+                WireTap.armCutover(PUBLISHER, input[1]);
+            }
             case "cutover-release" -> WireTap.releaseCutover(input[1]);
             case "expect-world-look" -> WireTap.expectWorldLook("showcase:" + input[1], input[2]);
             case "experience-respawn" -> click(Minecraft.getInstance().gui.screen(), "deathScreen.respawn");

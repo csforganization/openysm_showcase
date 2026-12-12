@@ -395,9 +395,10 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
                 command(server, "execute in minecraft:overworld run tp Publisher 8.0 81.25 5.7 0 18");
                 command(server, "execute in minecraft:overworld run tp ViewerA 6.1 81.25 5.7 0 18");
             }
-            case "maid-arrow" -> {
+            case "maid-arrow", "maid-cutover-arrow" -> {
                 var level = server.overworld();
-                int id = Integer.parseInt(Signals.read("maid-ids").split(" ")[0]);
+                boolean second = action.equals("maid-cutover-arrow");
+                int id = Integer.parseInt(Signals.read("maid-ids").split(" ")[second ? 1 : 0]);
                 var maid = level.getEntity(id);
                 var arrow = EntityTypes.ARROW.create(level, EntitySpawnReason.TRIGGERED);
                 if (maid == null || arrow == null) throw new IllegalStateException("Missing maid or fixture arrow");
@@ -405,7 +406,7 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
                 arrow.setNoGravity(true);
                 arrow.setOwner(maid);
                 if (!level.addFreshEntity(arrow)) throw new IllegalStateException("Could not spawn maid-owned arrow");
-                Signals.write("maid-arrow-id", Integer.toString(arrow.getId()));
+                Signals.write(second ? "maid-cutover-arrow-id" : "maid-arrow-id", Integer.toString(arrow.getId()));
             }
             case "maid-warm-distance" -> {
                 // Keep this Tsumugi maid paired within its native tracking range while the camera faces away.

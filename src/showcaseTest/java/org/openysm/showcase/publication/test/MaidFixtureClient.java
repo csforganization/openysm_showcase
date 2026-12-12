@@ -379,6 +379,13 @@ public final class MaidFixtureClient implements ClientModInitializer {
                 state.append("clip").append(i).append('=').append(draw.clip()).append('\n');
             }
         }
+        String cutoverId = Signals.read("maid-cutover-arrow-id");
+        if (!cutoverId.isEmpty() && level.getEntity(Integer.parseInt(cutoverId)) instanceof Projectile arrow
+                && maids[1] != null && arrow.getOwner() == maids[1]) {
+            var cap = ProjectileCapability.get(arrow).orElse(null);
+            if (cap != null) state.append("cutoverScale=").append(cap.hasTransientModel()
+                    ? Float.toString(WireTap.boneScale(cap, "roaming_probe")) : "vanilla").append('\n');
+        }
         String arrowId = Signals.read("maid-arrow-id");
         if (!arrowId.isEmpty() && maids[0] != null && level.getEntity(Integer.parseInt(arrowId)) instanceof Projectile arrow
                 && arrow.getOwner() == maids[0]) {
@@ -419,7 +426,17 @@ public final class MaidFixtureClient implements ClientModInitializer {
             }
             case "upload-barrier" -> WireTap.armUploadBarrier(action[1]);
             case "upload-release" -> WireTap.releaseUploadOffer();
-            case "cutover-arm" -> WireTap.armCutover(UUID.fromString(action[1]), action[2]);
+            case "cutover-values" -> {
+                var maid = maids[1];
+                var look = APPEARANCES.get(maid.getUUID());
+                ClientPlayNetworking.send(new LookProtocol.ToServer(new LookProtocol.MaidValues(maid.getUUID(),
+                        look.revision(), Map.of("v.roaming.fixture_cutover", 1.5f), true)));
+            }
+            case "cutover-arm" -> {
+                var look = ShowcaseMaidClient.peekLook(maids[1]);
+                WireTap.armAttachments(-1, Integer.parseInt(Signals.read("maid-cutover-arrow-id")), look.revision(), look.assembly());
+                WireTap.armCutover(UUID.fromString(action[1]), action[2]);
+            }
             case "cutover-release" -> WireTap.releaseCutover(action[1]);
             case "cutover-picker" -> {
                 var maid = maids[Integer.parseInt(action[1])];

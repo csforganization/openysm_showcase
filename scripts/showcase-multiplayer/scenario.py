@@ -19,7 +19,7 @@ LOW_UPLOAD_BYTES = 1 << 17
 
 
 def make_model(instance, name="showcase-fixture", with_action=False, storage="openysm_showcase_client", sound=None,
-               size=256, seed=1206, alternate_texture=False, source_dir="custom", opaque_texture=False):
+               size=256, seed=1206, alternate_texture=False, source_dir="custom", opaque_texture=False, cutover_attachments=False):
     """Generate a legacy folder model with a small multi-window runtime texture."""
     root = instance / "config" / storage
     if storage == "openysm_showcase_client":
@@ -60,6 +60,15 @@ def make_model(instance, name="showcase-fixture", with_action=False, storage="op
     (model / f"{texture_name}.png").write_bytes(png(pixels))
     if alternate_texture:
         (model / "accent.png").write_bytes(png((b"\0" + b"\x28\xa9\xdc\xff" * size) * size))
+    if cutover_attachments:
+        attached = {"model": "main.json", "texture": "accent.png"}
+        (model / "ysm.json").write_text(json.dumps({
+            "metadata": {"name": "showcase-fixture"},
+            "properties": {"default_texture": "surface", "extra_animation": {"extra0": "Long turn", "extra1": "Short turn", "extra2": "Looping turn"}},
+            "files": {"player": {"model": {"main": "main.json", "arm": "arm.json"},
+                                 "animation": {"extra": "extra.animation.json"}, "texture": ["surface.png", "accent.png"]},
+                      "vehicles": {"minecraft:minecart": attached}, "projectiles": {"minecraft:arrow": attached}},
+        }), encoding="utf-8")
     if sound is not None:
         add_parity_assets(model, sound, geometry, png_chunk, texture_name)
     if with_action:
@@ -850,6 +859,9 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
     restart(viewer, suffix="-experience-cutover")
     server("experience-near cold-replacement")
     wait("the observer submits the existing body before replacement", lambda: draws_public(viewer))
+    server("attachments")
+    wait("old player cart and arrow use the approved assembly", lambda:
+         get(viewer, "cartState") == get(viewer, "arrowState") == "remote")
     previous = state(viewer)
     client(viewer, f"cutover-arm showcase:{digest}:{texture}")
     client(PUBLISHER, "upload-barrier replacement-fixture")
@@ -869,6 +881,12 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
          get(viewer, "publisherModel") == "replacement-fixture" and get(viewer, "publisherSha") != digest
          and get(viewer, "heldPullRevision") == get(viewer, "publisherRevision"))
     assert_pending_frames(wait, state, viewer, previous["down"])
+    wait("both attachments rendered during withheld pull", lambda: all(
+        int(get(viewer, key)) >= 20 for key in ("cutoverCartDraws", "cutoverArrowDraws")))
+    held = state(viewer)
+    note(f"Withheld pull: cart={held['cutoverCartDraws']} arrow={held['cutoverArrowDraws']} "
+         f"wrong={held['cutoverAttachmentErrors']} states={held['cartState']}/{held['arrowState']}.")
+    require(held["cutoverAttachmentErrors"] == "0", "The old player lost the approved cart or arrow during replacement")
     new_digest = get(viewer, "publisherSha")
     client(viewer, f"cutover-release showcase:{new_digest}:surface")
     try:
@@ -881,7 +899,12 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
             "worldDrawModel", "worldDrawTexture", "worldDrawTextureMatches", "heldPullRevision",
             "cutoverWaitingFrames", "cutoverNewFrames", "cutoverWrongFrames", "failedStatus", "down")}))
         raise
+    wait("the replacement has no attachment models and releases both overrides", lambda:
+         get(viewer, "cartState") == get(viewer, "arrowState") == "vanilla")
     after = state(viewer)
+    note(f"Through cold decode: cart={after['cutoverCartDraws']} arrow={after['cutoverArrowDraws']} "
+         f"wrong={after['cutoverAttachmentErrors']}; replacement released both overrides.")
+    require(after["cutoverAttachmentErrors"] == "0", "Cold player attachment mismatch before assembly availability")
     require(after["worldDrawCurrent"] == "true" and after["worldDrawInstance"] == previous["worldDrawInstance"]
             and after["cutoverWrongFrames"] == "0" and int(after["down"]) > int(previous["down"]),
             f"Player replacement skipped a body, used the wrong texture, or reverted after cutover: {after}")
@@ -2714,6 +2737,11 @@ def make_maid_models(instance, sound):
                 clip["bones"][bone] = {"position": [expr, 0, 0]}
         extra_path.write_text(json.dumps(extra))
         (folder / "main.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": motions}))
+        (folder / "arrow.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": {
+            "arrow_pose": {"loop": True, "animation_length": 1, "bones": {
+                "roaming_probe": {"scale": "v.roaming.fixture_cutover ?? 0.5"}}}}}))
+        (folder / "arrow.controller.json").write_text(json.dumps({"format_version": "1.10.0", "animation_controllers": {
+            "projectile.pre_main": {"initial_state": "idle", "states": {"idle": {"animations": ["arrow_pose"]}}}}}))
         (folder / "ysm.json").write_text(json.dumps({
             "metadata": {"name": name},
             "properties": {"default_texture": "surface", "width_scale": 1, "height_scale": 1,
@@ -2728,7 +2756,8 @@ def make_maid_models(instance, sound):
             "files": {"player": {"model": {"main": "main.json", "arm": "arm.json"},
                                  "texture": ["surface.png", "accent.png"],
                                  "animation": {"main": "main.animation.json", "extra": "extra.animation.json"}},
-                      "projectiles": {"minecraft:arrow": {"model": "main.json", "texture": "accent.png"}}},
+                      "projectiles": {"minecraft:arrow": {"model": "main.json", "texture": "accent.png",
+                                                           "animation": "arrow.animation.json", "controller": "arrow.controller.json"}}},
         }))
 
 
@@ -3657,6 +3686,9 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     server("op-viewer-a cold-picker")
     wait("the observer can edit the nearby maid as OP", lambda: get(observer, "edit1") == "true")
     wait("observer draws the current maid body before replacement", lambda: get(observer, "draw1") == second_draw)
+    server("maid-cutover-arrow")
+    client(owner, "cutover-values")
+    wait("second maid arrow evaluates the approved roaming value", lambda: get(observer, "cutoverScale") == "1.5")
     previous = state(observer)
     client(observer, f"cutover-arm {maid_uuids[1]} {second_draw}")
     client(owner, "upload-barrier maid-cutover")
@@ -3676,6 +3708,12 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
          get(observer, "wireModel1").endswith("maid-cutover") and get(observer, "sha1") != shared_hash
          and get(observer, "heldPullRevision") == get(observer, "revision1"))
     assert_pending_frames(wait, state, observer, previous["down"])
+    wait("old maid arrow rendered during withheld pull", lambda: int(get(observer, "cutoverArrowDraws")) >= 20)
+    held = state(observer)
+    note(f"Maid arrow during withheld pull: draws={held['cutoverArrowDraws']} wrong binding={held['cutoverAttachmentErrors']} "
+         f"scale={held['cutoverScale']} (before={previous['cutoverScale']}).")
+    require(held["cutoverAttachmentErrors"] == "0" and held["cutoverScale"] == "1.5",
+            "The old maid arrow did not retain its matching revision and values")
     client(observer, "cutover-picker 1 cold")
     wait("the current picker label names the applied maid while its replacement body is cold", lambda:
          "maid-cutover" in get(observer, "pickerName") and get(observer, "pickerPreview") == ""
@@ -3686,7 +3724,10 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     client(observer, f"cutover-release {second_draw}")
     wait("the observer submits at least 20 frames of the new maid body", lambda:
          int(get(observer, "cutoverNewFrames") or 0) >= 20)
+    wait("replacement maid without arrow model releases the old attachment", lambda: get(observer, "cutoverScale") == "vanilla")
     after = state(observer)
+    require(after["cutoverAttachmentErrors"] == after["cutoverPoseErrors"] == "0",
+            "A held maid arrow frame used the wrong binding or pose")
     require(after["uuid1"] == maid_uuids[1] and after["instance1"] == previous["instance1"]
             and after["cutoverWrongFrames"] == "0" and int(after["down"]) > int(previous["down"]),
             f"Maid replacement submitted a native or wrong body or reverted after cutover: {after}")

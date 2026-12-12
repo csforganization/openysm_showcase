@@ -308,6 +308,17 @@ public final class ShowcaseClient {
         return TRANSFERS.assembly(appearance);
     }
 
+    /** Read only the body already retained by keepDisplayed; never request the superseded revision. */
+    static @Nullable ModelAssembly retainedAssembly(Player player, Appearance shown) {
+        var session = current;
+        if (session == null || player == session.client.player) return null;
+        var ref = session.references.get(player.getUUID());
+        if (!session.renderable(ref) || ref.entity != player || ref.seen < 0
+                || !ShowcaseModels.replacement(ref.appearance) || shown.kind() != Kind.CUSTOM
+                || shown.revision() >= ref.appearance.revision() || !shown.player().equals(player.getUUID())) return null;
+        return TRANSFERS.assembly(shown);
+    }
+
     /** Keeps exact local sources used by a pending publication or by the visible player. */
     public static boolean retainsLocalPublicationSource(String id, String sourceHash) {
         var session = current;
