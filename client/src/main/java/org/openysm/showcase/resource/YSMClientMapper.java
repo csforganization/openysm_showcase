@@ -939,7 +939,8 @@ public class YSMClientMapper {
         List<String> path = new ArrayList<>();
         Set<String> visited = new HashSet<>();
         String current = targetBone;
-        while (current != null && parentMap.containsKey(current)) {
+        // A cached empty parent denotes a root, even when an actual unnamed bone exists.
+        while (current != null && !current.isEmpty() && parentMap.containsKey(current)) {
             if (!visited.add(current)) throw new IllegalArgumentException("Cyclic model locator: " + targetBone);
             path.add(current);
             current = parentMap.get(current);

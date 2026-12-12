@@ -85,7 +85,7 @@ public final class ShowcaseAttachments {
             }
             var look = ShowcaseMaidClient.attachmentLook(maid, observe);
             if (look == null) return clear(capability);
-            return bind(capability, maid, look.revision(), look.assembly(), ShowcaseMaidClient.playback(maid).values(), observe);
+            return bind(capability, maid, look.revision(), look.assembly(), ShowcaseMaidClient.playback(maid).values(), observe, false);
         }
         if (!(linked instanceof Player owner) || owner.isRemoved() || owner.isSpectator() || owner.level() != client.level
                 || (owner != client.player && (client.level.getPlayerByUUID(owner.getUUID()) != owner
@@ -106,7 +106,7 @@ public final class ShowcaseAttachments {
             String model = ShowcaseClient.localPublicationSource(look);
             if (model != null) assembly = ClientModelManager.getModelContext(model).orElse(null);
         }
-        return bind(capability, owner, look.revision(), assembly, look.values(), observe);
+        return bind(capability, owner, look.revision(), assembly, look.values(), observe, true);
     }
 
     private static boolean bindLocalProjectile(AttachedGeoEntity<?> capability, Player owner, boolean observe) {
@@ -122,11 +122,11 @@ public final class ShowcaseAttachments {
             roaming.forEachVar(name -> snapshot.put("v.roaming." + name, roaming.getProperty(StringPool.getName(name))));
             values = snapshot;
         }
-        return bind(capability, owner, LOCAL_MODEL_REVISION, assembly, values, observe);
+        return bind(capability, owner, LOCAL_MODEL_REVISION, assembly, values, observe, false);
     }
 
     private static boolean bind(AttachedGeoEntity<?> capability, Entity owner, long revision,
-                                ModelAssembly assembly, Map<String, ?> values, boolean observe) {
+                                ModelAssembly assembly, Map<String, ?> values, boolean observe, boolean publishedPlayerLook) {
         if (assembly == null || (!observe && !capability.matchesAttachment(owner, revision, assembly))) {
             return clear(capability);
         }
@@ -134,7 +134,7 @@ public final class ShowcaseAttachments {
         var type = entity.getType().builtInRegistryHolder().key().identifier();
         var models = entity instanceof Projectile ? assembly.getProjectileModels() : assembly.getVehicleModels();
         if (!models.containsKey(type)) return clear(capability);
-        capability.bindAttachment(owner, revision, assembly, values);
+        capability.bindAttachment(owner, revision, assembly, values, publishedPlayerLook);
         return true;
     }
 

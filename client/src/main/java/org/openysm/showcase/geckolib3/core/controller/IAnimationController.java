@@ -27,9 +27,6 @@ public interface IAnimationController<T extends AnimatableEntity<?>> {
         if (clip != null) consumer.accept(clip);
     }
 
-    /** The selected clip remains valid, but supplies no transforms in this pose. */
-    default boolean isPosePaused() { return false; }
-
     void init(List<BoneTopLevelSnapshot> list, Object2ReferenceMap<String, List<IValue>> object2ReferenceMap);
 
     void process(AnimationEvent<T> event, ExpressionEvaluator<AnimationContext<?>> evaluator, boolean z);

@@ -457,11 +457,15 @@ public final class ScenarioClient implements ClientModInitializer {
     }
 
     private static float outfitScale(PlayerCapability capability) {
-        if (capability == null || !capability.isModelReady() || capability.getCurrentModel() == null) return Float.NaN;
-        var model = capability.getCurrentModel();
+        return boneScale(capability, "fixture_outfit");
+    }
+
+    private static float boneScale(GeoEntity<?> entity, String boneName) {
+        if (entity == null || !entity.isModelReady() || entity.getCurrentModel() == null) return Float.NaN;
+        var model = entity.getCurrentModel();
         var bones = model.getGeoModel().bakedBones();
         for (int i = 0; i < bones.size(); i++) {
-            if (bones.get(i).name.equals("fixture_outfit")) return model.getMatrixData()[i * 12 + 6];
+            if (bones.get(i).name.equals(boneName)) return model.getMatrixData()[i * 12 + 6];
         }
         return Float.NaN;
     }
@@ -519,7 +523,11 @@ public final class ScenarioClient implements ClientModInitializer {
             }
         }
         state.append("cartState=").append(attachmentState(vehicle, remote)).append('\n')
-                .append("arrowState=").append(arrowState).append('\n');
+                .append("arrowState=").append(arrowState).append('\n')
+                .append("cartPrivateScale=").append(boneScale(vehicle, "fixture_attachment_private")).append('\n')
+                .append("cartSnapshotScale=").append(boneScale(vehicle, "fixture_attachment_snapshot")).append('\n')
+                .append("arrowPrivateScale=").append(boneScale(projectile, "fixture_attachment_private")).append('\n')
+                .append("arrowSnapshotScale=").append(boneScale(projectile, "fixture_attachment_snapshot")).append('\n');
     }
 
     private static String attachmentState(GeoEntity<?> entity, ModelAssembly remote) {

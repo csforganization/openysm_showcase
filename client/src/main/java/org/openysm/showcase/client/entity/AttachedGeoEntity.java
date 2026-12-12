@@ -13,7 +13,7 @@ import java.util.UUID;
 /** Keeps the actor attachment separate from the directory model ID and properties. */
 public abstract class AttachedGeoEntity<T extends Entity> extends GeoEntity<T> {
     private Binding attachment;
-    private Struct attachmentRoaming;
+    private Int2FloatOpenHashMapStruct attachmentRoaming;
     private Map<Integer, Object> pendingValues = Map.of();
     private int lastAttachmentSeen;
 
@@ -37,15 +37,24 @@ public abstract class AttachedGeoEntity<T extends Entity> extends GeoEntity<T> {
                 && revision == bound.revision() && assembly == bound.assembly();
     }
 
-    public final void bindAttachment(Entity owner, long revision, ModelAssembly assembly, Map<String, ?> values) {
+    public final void bindAttachment(Entity owner, long revision, ModelAssembly assembly, Map<String, ?> values,
+                                     boolean boundedSnapshot) {
         boolean modelChanged = !matchesAttachment(owner, revision, assembly);
         boolean valuesChanged = modelChanged || !values.equals(this.attachment.values());
         if (valuesChanged || !isModelReady()) awaitAsyncResult();
         if (modelChanged) clearModel();
         if (valuesChanged) {
-            var changes = ShowcaseStateValues.changed(modelChanged ? Map.of() : this.attachment.values(), values);
+            var previous = modelChanged ? Map.<String, Object>of() : this.attachment.values();
+            var changes = ShowcaseStateValues.changed(previous, values);
             this.attachment = new Binding(owner, owner.getUUID(), revision, assembly, values);
-            this.attachmentRoaming = new Int2FloatOpenHashMapStruct(ShowcaseStateValues.changed(Map.of(), values).roaming());
+            if (modelChanged) {
+                this.attachmentRoaming = new Int2FloatOpenHashMapStruct(changes.roaming());
+            } else if (boundedSnapshot) {
+                // A values-only update must not reset this attachment's already-running controller state.
+                ShowcaseStateValues.updateRoaming(this.attachmentRoaming, previous, values, changes.roaming());
+            } else {
+                this.attachmentRoaming = new Int2FloatOpenHashMapStruct(ShowcaseStateValues.changed(Map.of(), values).roaming());
+            }
             this.pendingValues = changes.flat();
         }
         if (modelChanged || !isModelReady()) refreshModel();

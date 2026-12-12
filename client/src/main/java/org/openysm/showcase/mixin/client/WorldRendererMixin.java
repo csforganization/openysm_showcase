@@ -31,7 +31,6 @@ public class WorldRendererMixin {
                                           Operation<Void> original) {
         var client = Minecraft.getInstance();
         float partialTick = client.getDeltaTracker().getGameTimeDeltaPartialTick(true);
-        if (OpenYsmShowcase.isAvailable()) RendererManager.getHandRenderer().beginWorldFrame();
         ModelPreviewRenderer.setFirstPersonMode(true);
         try {
             CrowdRenderDetail.beginWorldFrame(client, state.cameraRenderState.isPanoramicMode);

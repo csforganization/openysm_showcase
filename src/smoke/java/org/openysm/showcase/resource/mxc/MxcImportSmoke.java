@@ -2,7 +2,9 @@ package org.openysm.showcase.resource.mxc;
 
 import org.openysm.showcase.audio.ModelAudioPlaybackSmoke;
 import org.openysm.showcase.audio.NativeAudioDecoder;
+import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.publication.LookPackage;
+import org.openysm.showcase.resource.YSMClientMapper;
 import org.openysm.showcase.resource.MxcAuthorAvatarSmoke;
 import org.openysm.showcase.resource.YSMBinaryDeserializer;
 import org.openysm.showcase.resource.YSMBinarySerializer;
@@ -73,6 +75,7 @@ public final class MxcImportSmoke {
                 check(archived.properties.sha256.equals(imported.properties.sha256), "archive and direct model identity agree");
             }
 
+            unnamedRoot(imported, look);
             Files.write(source, Arrays.copyOf(fixture, fixture.length - 1));
             assertRejected(source);
             fixture[fixture.length - 1] ^= 1;
@@ -85,6 +88,46 @@ public final class MxcImportSmoke {
             Files.deleteIfExists(directory);
         }
         System.out.println("Official MXC fixture, local body, validated publication and archive checks passed.");
+    }
+
+    private static void unnamedRoot(RawYsmModel imported, Path look) throws Exception {
+        var geometry = imported.mainEntity.mainModel;
+        String parent = geometry.bones.getFirst().name;
+        var unnamed = new RawYsmModel.RawBone();
+        unnamed.name = ""; // Valid MXC name; optional parent is a distinct notion.
+        geometry.bones.add(unnamed);
+        var right = new RawYsmModel.RawBone();
+        right.name = "RightHandLocator";
+        geometry.bones.add(right);
+        var left = new RawYsmModel.RawBone();
+        left.name = "LeftHandLocator";
+        left.parentName = parent;
+        geometry.bones.add(left);
+        checkLocatorPaths(imported, parent);
+        try (var binary = YSMBinarySerializer.serialize(imported, 32, true);
+             var reader = new YSMBinaryDeserializer(binary.toArray(), 32)) {
+            var cached = reader.deserializeKeepOpen();
+            cached.properties.sha256 = imported.properties.sha256;
+            check(cached.mainEntity.mainModel.bones.get(1).name.isEmpty()
+                          && cached.mainEntity.mainModel.bones.get(2).parentName.isEmpty(),
+                    "format 32 retains the empty bone and uses an empty parent for an independent root");
+            checkLocatorPaths(cached, parent);
+            try {
+                LookPackage.pack(cached, look, PACKED_LIMIT, UNPACKED_LIMIT);
+                throw new AssertionError("Current LOOK cannot represent an empty bone name");
+            } catch (IOException expected) {
+                check(expected.getMessage().contains("bone name"), "unmodified LOOK rejection is for the empty bone name");
+            }
+        }
+        System.out.println("MXC unnamed root: local and format-32 locators agree; current LOOK name boundary unchanged.");
+    }
+
+    private static void checkLocatorPaths(RawYsmModel model, String parent) {
+        var mesh = YSMClientMapper.buildParsedBundle(model, "unnamed-root-fixture").getMainModelData().getModels().getFirst();
+        check(Arrays.equals(mesh.rightHandIds.toIntArray(), new int[]{StringPool.getName("RightHandLocator")}),
+                "an independent right locator must not descend from the unnamed bone");
+        check(Arrays.equals(mesh.leftHandIds.toIntArray(), new int[]{StringPool.getName(parent), StringPool.getName("LeftHandLocator")}),
+                "a named parent remains in the left locator path");
     }
 
     private static void checkImported(RawYsmModel model) {

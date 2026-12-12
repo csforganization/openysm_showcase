@@ -88,13 +88,28 @@ def add_parity_assets(model, sound, geometry, png_chunk, texture_name):
     sub_geometry = json.loads(json.dumps(geometry))
     description = sub_geometry["minecraft:geometry"][0]["description"]
     description["texture_width"] = description["texture_height"] = 32
+    for name in ("fixture_attachment_private", "fixture_attachment_snapshot"):
+        sub_geometry["minecraft:geometry"][0]["bones"].append({"name": name, "pivot": [0, 4, 0],
+                                                             "cubes": [{"origin": [-1, 3, -1], "size": [2, 2, 2], "uv": [0, 0]}]})
     (model / "attached.json").write_text(json.dumps(sub_geometry), encoding="utf-8")
+    (model / "attached.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": {
+        "attachment_pose": {"loop": True, "animation_length": 1, "bones": {
+            "fixture_attachment_private": {"scale": "v.roaming.fixture_attachment_init / 1000000"},
+            "fixture_attachment_snapshot": {"scale": "v.roaming.fixture_outfit ?? 2"},
+        }},
+    }}), encoding="utf-8")
+    (model / "attached.controller.json").write_text(json.dumps({"format_version": "1.10.0", "animation_controllers": {
+        kind + ".pre_main": {"initial_state": "start", "states": {"start": {
+            "on_entry": [f"v.roaming.fixture_attachment_init = {value};"], "animations": ["attachment_pose"],
+        }}} for kind, value in (("vehicle", 2000000), ("projectile", 3000000))
+    }}), encoding="utf-8")
     attached_png = (b"\x89PNG\r\n\x1a\n"
                     + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 32, 32, 8, 6, 0, 0, 0))
                     + png_chunk(b"IDAT", zlib.compress((b"\x00" + b"\xfb\x30\x81\xff" * 32) * 32))
                     + png_chunk(b"IEND", b""))
     (model / "attached.png").write_bytes(attached_png)
-    attached = {"model": "attached.json", "texture": "attached.png"}
+    attached = {"model": "attached.json", "texture": "attached.png", "animation": "attached.animation.json",
+                "controller": "attached.controller.json"}
     geometry["minecraft:geometry"][0]["bones"].append({"name": "fixture_outfit", "pivot": [0, 19, 0],
                                                        "cubes": [{"origin": [-4, 16, -3], "size": [8, 6, 6], "uv": [0, 0]}]})
     (model / "main.json").write_text(json.dumps(geometry), encoding="utf-8")
@@ -1511,6 +1526,17 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
     server("attachments")
     await_state("both observers bind the published model to stock minecart and arrow entities", lambda:
                 attachments_are("remote", "remote"))
+    if not args.action_source:
+        def attachment_scales(choice):
+            return all(state(role).get("cartPrivateScale") == "2.0" and state(role).get("arrowPrivateScale") == "3.0"
+                       and state(role).get("cartSnapshotScale") == f"{choice}.0"
+                       and state(role).get("arrowSnapshotScale") == f"{choice}.0" for role in VIEWERS)
+        await_state("public cart and arrow seed distinct local values", lambda: attachment_scales(1))
+        for choice in (0, 1):
+            send(PUBLISHER, f"authored-outfit {choice} attachments")
+            await_state(f"attachment pose shows owner value {choice} without overwriting attachment-local state",
+                        lambda: attachments_are("remote", "remote") and attachment_scales(choice))
+        note("Both observers kept distinct one-shot cart and arrow variables through owner snapshot updates 1 → 0 → 1.")
     server("dismount")
     await_state("dismounted minecart returns to vanilla while the arrow retains the model", lambda:
                 attachments_are("vanilla", "remote"))
