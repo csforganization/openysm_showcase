@@ -1718,6 +1718,15 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
                         and state(PUBLISHER).get("parityGrandchildScale") == ("4.0" if choice == 0 else "1.0")
                         and state(PUBLISHER).get("parityParallelChildScale") == ("5.0" if choice == 0 else "1.0"))
             check_math((PUBLISHER,), choice, "LOCAL")
+        send(PUBLISHER, "authored-radio ochre")
+        await_state("the private flat form is live before rebuilding controllers", lambda:
+                    state(PUBLISHER).get("persistActions") == "true" and state(PUBLISHER).get("parityRadio") == "ochre")
+        send(PUBLISHER, "rebuild-local-controllers")
+        rebuilt = int(state(PUBLISHER)["localPlayerTick"])
+        await_state("the same local model recovers its saved form after a controller reset", lambda:
+                    int(state(PUBLISHER).get("localPlayerTick", 0)) >= rebuilt + 10
+                    and state(PUBLISHER).get("parityRadio") == "ochre" and state(PUBLISHER).get("parityOutfit") == "1.0")
+        note("LOCAL controller rebuild retained the private radio value and outfit on the same model.")
         send(PUBLISHER, "check-item-stages")
         note("Both hands matched only their own hold/use/swing continuation, not a different root, absent clip or foreign slot.")
         send(PUBLISHER, "check-author-avatars")

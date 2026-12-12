@@ -324,6 +324,7 @@ public final class ScenarioClient implements ClientModInitializer {
                 .append("parityNextUnit=").append(animation == null ? Float.NaN : animation.nextUnit()).append('\n')
                 .append("paritySync=").append(animation == null ? Float.NaN : animation.sync()).append('\n')
                 .append("parityParticle=").append(animation != null && animation.particle()).append('\n')
+                .append("localPlayerTick=").append(client.player.tickCount).append('\n')
                 .append("parityRadio=").append(animation == null ? "" : animation.radio()).append('\n')
                 .append("wingOutline=").append(wing).append('\n')
                 .append("shoulderDraws=").append(shoulderDraws).append('\n')
@@ -810,6 +811,13 @@ public final class ScenarioClient implements ClientModInitializer {
                 if (function == null) throw new IllegalStateException("Missing model event trigger function");
                 client.options.setCameraType(CameraType.THIRD_PERSON_BACK);
                 capability.getEvaluationContext().execute(function, true, false, null);
+            }
+            case "rebuild-local-controllers" -> {
+                var cap = PlayerCapability.get(Minecraft.getInstance().player).orElseThrow();
+                cap.awaitAsyncResult();
+                long generation = cap.showcaseGeneration();
+                cap.clearAnimationControllers();
+                if (generation == cap.showcaseGeneration()) throw new IllegalStateException("Controllers did not reset");
             }
             case "authored-radio" -> {
                 var capability = PlayerCapability.get(Minecraft.getInstance().player).orElseThrow();

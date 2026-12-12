@@ -509,6 +509,7 @@ public final class ShowcaseClient {
         private @Nullable PrivateAnimationStates privateStates;
         private @Nullable LocalPlayer privatePlayer;
         private String privateModel = "";
+        private long privateGeneration;
         private Playback privatePlayback = Playback.EMPTY;
 
         Session(ClientPacketListener listener, PacketSender sender, Minecraft client) {
@@ -1334,7 +1335,8 @@ public final class ShowcaseClient {
             if (capability == null || !capability.isModelReady()) return false;
             String model = capability.getModelAssembly().getModelData().getModelHash();
             if (model == null || model.isEmpty()) return false;
-            if (privatePlayer != client.player || !privateModel.equals(model)) {
+            boolean changedModel = privatePlayer != client.player || !privateModel.equals(model);
+            if (changedModel) {
                 if (privatePlayer != null && !privatePlayer.isAlive()) privatePlayback = privatePlayback.withoutAction();
                 savePrivatePlayer();
                 privatePlayer = client.player;
@@ -1342,6 +1344,11 @@ public final class ShowcaseClient {
                 var storage = privateAnimationStates();
                 privatePlayback = storage == null ? Playback.EMPTY
                         : storage.get(false, self, model, level.getLevelData().getGameTime());
+            }
+            // Rebuilding controllers clears applied variables even when the player and model hash survive.
+            // Keep the live playback; reopening storage here could discard pending edits or restart an action.
+            if (changedModel || privateGeneration != capability.showcaseGeneration()) {
+                privateGeneration = capability.showcaseGeneration();
                 ShowcaseModels.applyOwnPrivateState(privatePlayback);
             }
             return true;
