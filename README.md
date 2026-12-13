@@ -18,9 +18,9 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 
 ## 正式版与 CFS 升级
 
-- **[客户端 1.2.1](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-client-1.2.1)**（`1.2.0` → `1.2.1+mc26.2`）：修复第一人称换装、作者手持物和 Hold My Items 联动，改善模型加载与公开外观切换，修复女仆跳跃及与 LibJF 同装时看见雕像或手办崩溃的问题。玩家替换通用客户端 JAR，移除旧客户端包，不安装专服包。
-- **[服务端 1.2.0](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.0)**（`1.2.0+mc26.2`，不变）：独立 Tag 沿用原版三个 x64 专服包，已安装 1.2.0 的服主无需换包。两端共享核心仍为 `1.0.0-dev.15`；同 JVM 共装须同核心。
-- **当前协议不变：**公开外观 `appearance_v17`，正文 LOOK v5，服务端模型目录 `directory_v2`。版本号相同不是协议检查的替代品。缺少匹配的公开频道时不能公开，仍可用本地外观；频道已匹配但尚未收到回复时，客户端会低频重试。开发版中，Showcase 的 Zstandard 加载警告会触发[备用编解码器](#开发版公开外观与-mxc-的-zstandard)，不表示 ZstdNet 的网络协商成功或失败。
+- **[客户端 1.2.2](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-client-1.2.2)**（`1.2.1` → `1.2.2+mc26.2`）：不再内置 zstd-jni。优先复用 ZstdNet 提供的绑定，否则使用 Java。玩家移除旧客户端包并换用新版通用包。连接专服无需另装服务端包或核心。
+- **[服务端 1.2.1](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.1)**（`1.2.0` → `1.2.1+mc26.2`）：优先使用 ZstdNet，其次是专服私有的对应平台 JNI，最后回退到 Java。服主按平台更换专服 JAR。两端共享核心为 `1.0.0-dev.16`；单机 LAN 房主共装时必须同时更换两包，不可与旧核心混装。
+- **当前协议不变：**公开外观 `appearance_v17`，正文 LOOK v5，服务端模型目录 `directory_v2`。版本号相同不是协议检查的替代品。缺少匹配的公开频道时不能公开，仍可用本地外观；频道已匹配但尚未收到回复时，客户端会低频重试。Showcase 的 Zstandard 加载警告会触发[备用编解码器](#公开外观与-mxc-的-zstandard)，不表示 ZstdNet 的网络协商成功或失败。
 - **CFS 测试服地址：**`192.168.3.4:25565`，仅供可信局域网测试。GitHub [发布列表](https://github.com/csforganization/openysm_showcase/releases)按 `showcase-client-<版本>` 和 `showcase-server-<版本>` 分开发布，Latest 只代表其中一端，发布状态不代表测试服实时状态。部署按[发布与回退手册](<docs/verification/showcase-release-runbook.md>)执行。
 
 **Y → 设置 → 性能 → LOD 优化**只简化远景几何，不降低动画姿态求值频率。拥挤、距离和低帧率仍可独立触发几何简化；近景、自身和模型预览保持原细节。新 Android 配置默认开、模型加载额度 16 MB，其他平台默认关、64 MB；既有设置不覆盖。符合条件的公开世界大贴图会在后台解码，渲染线程仍负责上传，此优化不依赖 LOD 开关。
@@ -83,7 +83,7 @@ C++ 库用 x64 SSE2 或 ARM64 NEON 计算模型骨骼和顶点，Blaze3D 负责�
 
 平台或 JVM 缺少适用的渲染库时使用 Java 渲染。高级设置里的「兼容性渲染器」或 `-Dopenysm.showcase.disableNative=true` 也可选用 Java。此设置不影响模型压缩。
 
-### 开发版：公开外观与 MXC 的 Zstandard
+### 公开外观与 MXC 的 Zstandard
 
 - **客户端（包括 Android 与单机 LAN 房主）**：客户端包与共享核心均不携带 `zstd-jni`。仅在 Fabric 确认 ZstdNet 的内嵌绑定已启用时才尝试复用；未安装、接口不兼容或库加载失败时使用内置 Java 编解码器。Android 等待 ZstdNet 自己加载 Bionic 库，未就绪时走 Java。
 - **独立专服**：优先使用 ZstdNet 的绑定。没有可用绑定时，使用专服包内与平台匹配的私有 JNI；它不注册成 Fabric 模组，不参与其他模组的依赖选择。私有库也不可用时改用 Java。
