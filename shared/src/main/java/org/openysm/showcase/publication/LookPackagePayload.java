@@ -26,7 +26,6 @@ import java.util.function.IntSupplier;
 
 import static org.openysm.showcase.publication.LookPackage.invalid;
 import static org.openysm.showcase.publication.LookPackage.rejected;
-import static org.openysm.showcase.resource.ModelImageDecoder.MAX_DIMENSION;
 
 /** The current body. Keep the reader and writer on the same field walk. */
 final class LookPackagePayload {
@@ -34,7 +33,6 @@ final class LookPackagePayload {
     private static final int MAX_BONE_DEPTH = 64;
     private static final int MAX_FACES_PER_CUBE = 6;
     private static final int FACE_BYTES = (3 + 4 * 3 + 2 * 4) * Float.BYTES;
-    private static final long MAX_PIXELS = 16L * 1024 * 1024;
     private static final int MAX_BONE_NAME_REFS = 1024;
     private static final int MAX_SOUND_BYTES = 4 * 1024 * 1024;
     private static final int MAX_TOTAL_SOUND_BYTES = 8 * 1024 * 1024;
@@ -57,8 +55,6 @@ final class LookPackagePayload {
     private static final int INITIAL_LIST_CAPACITY = 256;
 
     private static final float MAX_COORDINATE = 65536f;
-    private static final float MAX_LOGICAL_ATLAS_DIMENSION = MAX_COORDINATE;
-    private static final float MAX_CHANNEL_VALUE = 1_000_000f;
     private static final float MAX_TIME = 86400f;
 
     private final DataInputStream in;
@@ -74,7 +70,7 @@ final class LookPackagePayload {
     private int structuralNameChars;
     private final Map<String, Integer> writtenBoneNames;
     private final List<String> readBoneNames;
-    private long pixels, localTextureBytes, scanFaces;
+    private long scanFaces;
     private long resourceBytes = RESOURCE_BYTES;
     private int soundBytes;
     private final LookPackageExpression sources = new LookPackageExpression();
@@ -405,13 +401,14 @@ final class LookPackagePayload {
         if (raw == null) throw invalid("missing main geometry");
         String identifier = name(orEmpty(raw.identifier), true, "geometry identifier");
         // Atlas dimensions describe authored UV space. Pixel allocation uses the texture's own dimensions.
-        float width = number(raw.textureWidth, Float.MIN_NORMAL, MAX_LOGICAL_ATLAS_DIMENSION, "geometry texture width");
-        float height = number(raw.textureHeight, Float.MIN_NORMAL, MAX_LOGICAL_ATLAS_DIMENSION, "geometry texture height");
-        float boundsWidth = number(raw.visibleBoundsWidth, -MAX_COORDINATE, MAX_COORDINATE, "visible bounds width");
-        float boundsHeight = number(raw.visibleBoundsHeight, -MAX_COORDINATE, MAX_COORDINATE, "visible bounds height");
+        float width = number(raw.textureWidth, Float.MIN_NORMAL, Float.MAX_VALUE, "geometry texture width");
+        float height = number(raw.textureHeight, Float.MIN_NORMAL, Float.MAX_VALUE, "geometry texture height");
+        float boundsWidth = finite(raw.visibleBoundsWidth, "visible bounds width");
+        float boundsHeight = finite(raw.visibleBoundsHeight, "visible bounds height");
         int offsets = count(raw.visibleBoundsOffset == null ? 0 : raw.visibleBoundsOffset.length, 3, 4, "bounds offsets");
-        float[] offset = vector(raw.visibleBoundsOffset, offsets, "visible bounds offset");
-        List<RawBone> bones = list(raw.bones, 28, BONE_BYTES, "bones", this::bone);
+        float[] offset = vector(raw.visibleBoundsOffset, offsets, "visible bounds offset", Float.MAX_VALUE);
+        // Two possibly empty names, six floats, and the cube count.
+        List<RawBone> bones = list(raw.bones, 27, BONE_BYTES, "bones", this::bone);
         checkParents(bones);
         if (in != null) {
             raw.modelType = type;
@@ -428,8 +425,10 @@ final class LookPackagePayload {
 
     private RawBone bone(RawBone raw) throws IOException {
         if (in != null) raw = new RawBone();
-        String name = structuralName(name(raw.name, false, "bone name"));
-        String parent = name(orEmpty(raw.parentName), true, "parent bone");
+        // An unnamed bone is real geometry. An empty parent is always the root sentinel,
+        // never a reference to that bone (see checkParents and the local mesh mapper).
+        String name = boneName(text(raw.name, MAX_NAME_BYTES), "bone name");
+        String parent = checkNameCharacters(text(orEmpty(raw.parentName), MAX_NAME_BYTES), "parent bone");
         float[] pivot = vector(raw.pivot, 3);
         float[] rotation = vector(raw.rotation, 3);
         List<RawCube> boneCubes = list(raw.cubes, Integer.MAX_VALUE, 1, CUBE_BYTES, "cubes", !validating, this::cube);
@@ -549,19 +548,16 @@ final class LookPackagePayload {
     private Pixels pixels(int width, int height, int format, byte[] data, long geometryFaces) throws IOException {
         width = dimension(width);
         height = dimension(height);
+        // LOOK stores literal RGBA. Bound that storage by the remaining frame before
+        // narrowing or allocating, not by a second pixel cap or the object graph budget.
         long area = (long) width * height;
-        pixels += area;
-        if (pixels > MAX_PIXELS) throw rejected(Problem.TEXTURE, "total texture pixel limit exceeded");
+        if (area > remaining.getAsInt() / 4) throw rejected(Problem.SIZE, "unpacked size limit exceeded");
         int bytes = (int) (area * 4);
-        // RGBA, the mapper's ARGB image and PNG output, plus alpha flags and tile prefixes.
         long prefixCells = ((width + 7L) / 8 + 1) * ((height + 7L) / 8 + 1);
         // The alpha scanner visits each base texture for each face and may walk UV edges.
         long scanWork = geometryFaces * (8 + (width + height) / 64);
-        requireBytes(bytes);
-        spendResources(13 * area + 16 * prefixCells + scanWork + 256, "texture data");
+        spendResources(16 * prefixCells + scanWork + 256, "texture indexing");
         if (out != null) {
-            if (data != null) localTextureBytes += data.length;
-            if (localTextureBytes > 96L * 1024 * 1024) throw rejected(Problem.TEXTURE, "total local texture byte limit exceeded");
             LookPackageTextures.writeRgba(out, width, height, format, data, bytes);
             return new Pixels(width, height, null);
         }
@@ -715,6 +711,11 @@ final class LookPackagePayload {
         return name;
     }
 
+    private String boneName(String value, String field) throws IOException {
+        // Bone identifiers are literal map keys, not filesystem paths.
+        return structuralName(checkNameCharacters(value, field));
+    }
+
     // Even tokens carry a literal UTF-8 byte count. Odd tokens carry a backward reference.
     // After the table fills, new names are still accepted as literals.
     private String animatedBoneName(String name) throws IOException {
@@ -729,7 +730,7 @@ final class LookPackagePayload {
             if (length > MAX_NAME_BYTES) throw invalid("invalid text length");
             requireBytes(length);
             spendText(length, false);
-            name = structuralName(checkName(textReader.read(in, length, true), false, "animated bone name"));
+            name = boneName(textReader.read(in, length, true), "animated bone name");
             if (readBoneNames.size() < MAX_BONE_NAME_REFS) readBoneNames.add(name);
             return name;
         }
@@ -737,7 +738,7 @@ final class LookPackagePayload {
         if (ref != null) {
             writeVarint((ref << 1) | 1);
         } else {
-            structuralName(checkName(name, false, "animated bone name"));
+            boneName(name, "animated bone name");
             writeText(name, MAX_NAME_BYTES, false, true);
             if (writtenBoneNames.size() < MAX_BONE_NAME_REFS) writtenBoneNames.put(name, writtenBoneNames.size());
         }
@@ -815,8 +816,7 @@ final class LookPackagePayload {
                 float value = switch (type) {
                     case 2 -> 0f;
                     case 3 -> 1f;
-                    default -> number(out != null ? (Float) data[i] : 0f,
-                            -MAX_CHANNEL_VALUE, MAX_CHANNEL_VALUE, "animation value");
+                    default -> finite(out != null ? (Float) data[i] : 0f, "animation value");
                 };
                 if (materialize) data[i] = value;
             }
@@ -923,7 +923,7 @@ final class LookPackagePayload {
 
     private int dimension(int value) throws IOException {
         if (in != null) value = readVarint();
-        if (value < 1 || value > MAX_DIMENSION) throw rejected(Problem.TEXTURE, "texture dimensions are out of bounds");
+        if (value < 1) throw rejected(Problem.TEXTURE, "texture dimensions must be positive");
         if (out != null) writeVarint(value);
         return value;
     }
@@ -944,10 +944,10 @@ final class LookPackagePayload {
     }
 
     private float[] vector(float[] values, int size) throws IOException {
-        return vector(values, size, "numeric value");
+        return vector(values, size, "numeric value", MAX_COORDINATE);
     }
 
-    private float[] vector(float[] values, int size, String field) throws IOException {
+    private float[] vector(float[] values, int size, String field, float limit) throws IOException {
         if (in != null) {
             requireBytes(4L * size);
             if (values == null) values = new float[size];
@@ -955,7 +955,7 @@ final class LookPackagePayload {
             throw invalid("invalid vector length");
         }
         for (int i = 0; i < size; i++) {
-            float value = number(values[i], -MAX_COORDINATE, MAX_COORDINATE, field);
+            float value = number(values[i], -limit, limit, field);
             if (in != null) values[i] = value;
         }
         return values;
@@ -963,6 +963,10 @@ final class LookPackagePayload {
 
     private float coordinate(float value) throws IOException {
         return number(value, -MAX_COORDINATE, MAX_COORDINATE, "numeric value");
+    }
+
+    private float finite(float value, String field) throws IOException {
+        return number(value, -Float.MAX_VALUE, Float.MAX_VALUE, field);
     }
 
     private float time(float value) throws IOException {

@@ -281,9 +281,10 @@ public class YSMClientMapper {
 
         try {
             if (imageFormat == -1) {
-                if (width > 0 && height > 0 && data.length >= width * height * 4) {
+                if (width > 0 && height > 0 && (long) width * height <= data.length / 4) {
                     BufferedImage img = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
-                    int[] pixels = new int[width * height];
+                    // Fill the new image directly: a second full ARGB array costs 64 MiB at 4K.
+                    int[] pixels = ((java.awt.image.DataBufferInt) img.getRaster().getDataBuffer()).getData();
                     for (int i = 0; i < pixels.length; i++) {
                         int r = data[i * 4] & 0xFF;
                         int g = data[i * 4 + 1] & 0xFF;
@@ -291,7 +292,6 @@ public class YSMClientMapper {
                         int a = data[i * 4 + 3] & 0xFF;
                         pixels[i] = (a << 24) | (r << 16) | (g << 8) | b;
                     }
-                    img.setRGB(0, 0, width, height, pixels, 0, width);
                     return img;
                 } else throw new RuntimeException("Invalid RGBA texture");
             } else {

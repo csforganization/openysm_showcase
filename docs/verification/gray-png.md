@@ -6,7 +6,7 @@
 
 [本地贴图](<../../client/src/main/java/org/openysm/showcase/client/texture/OuterFileTexture.java#L49-L59>)将 PNG 交给 Minecraft 的 NativeImage。[公开打包](<../../shared/src/main/java/org/openysm/showcase/publication/LookPackageTextures.java#L23-L42>)先用 Java 解码，再用 getRGB 转为 sRGB。Java 对灰度按线性亮度做颜色转换，而本地按原始灰度字节复制到 RGB。旧版的中灰 128 在公开包内已是 188；接收端与公开包一致。对照 RGB 图没有该变化。16 位灰度透明图还存在舍入差异，例如透明度 0x00ff 在本地取高字节 0，旧包取 1。接收端无法区分已转换的灰度与作者本来的彩色像素，因此不能在渲染时反向调暗。
 
-[上传投影](<../../client/src/main/java/org/openysm/showcase/publication/client/ShowcaseGrayPng.java>)复用现有受限图片解码器读取灰度和透明通道，按本地高字节语义生成 LOOK 已支持的原始 RGBA。包括主贴图、载具、投射物和附加材质。非目标格式和无效数据留给原处理器。先检查整体像素、解包预算、原始与预计投影后的总字节数，避免通过转换绕过限制。无额外常驻缓存；最多新增 64 MiB 的快照 RGBA 数据，不含逐图临时解码内存。未来若共享核心直接按相同语义转换，应移除客户端预处理并保留往返断言。
+当时的修复在客户端预处理整个上传快照。自开发版 `appearance_v18` 起，[共享贴图写入器](<../../shared/src/main/java/org/openysm/showcase/publication/LookPackageTextures.java>)在解码后按本地高字节语义逐行写入灰度及透明通道。主贴图、载具、投射物和附加材质共用这条路径，不再额外展开并保留整包 RGBA 副本。下方旧版验收记录保留，像素往返断言继续运行。
 
 ## 证据与边界
 

@@ -15,14 +15,21 @@ import java.util.Iterator;
 
 /** Dimension-checked decoding shared by imported model files and public texture normalization. */
 public final class ModelImageDecoder {
-    public static final int MAX_DIMENSION = 2048;
-    public static final int MAX_SOURCE_BYTES = 24 * 1024 * 1024;
+    // Guard raster/row allocations independently: wide atlases need not be square.
+    public static final int MAX_DIMENSION = 16_384;
+    private static final long MAX_RASTER_PIXELS = 64L << 20;
+    public static final int MAX_SOURCE_BYTES = 64 << 20;
 
     private ModelImageDecoder() {}
 
+    private static boolean validRaster(int width, int height) {
+        return width > 0 && width <= MAX_DIMENSION && height > 0 && height <= MAX_DIMENSION
+                && (long) width * height <= MAX_RASTER_PIXELS;
+    }
+
     public static BufferedImage read(byte[] source, int format, int width, int height) throws IOException {
         if (source == null || source.length == 0 || source.length > MAX_SOURCE_BYTES
-                || width < 1 || width > MAX_DIMENSION || height < 1 || height > MAX_DIMENSION) {
+                || !validRaster(width, height)) {
             throw new IOException("Model image is outside its size bounds");
         }
         if (format == 0) format = detectSourceFormat(source);
@@ -156,7 +163,7 @@ public final class ModelImageDecoder {
                     if (limit - body < 12) return false;
                     int w = bytes.getInt(body + 4);
                     int h = bytes.getInt(body + 8);
-                    if (w <= 0 || w > MAX_DIMENSION || h <= 0 || h > MAX_DIMENSION) return false;
+                    if (!validRaster(w, h)) return false;
                     if (w == width && h == height) match = true;
                 }
                 cursor = limit;

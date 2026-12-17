@@ -134,14 +134,16 @@ public final class MxcImportSmoke {
                           && cached.mainEntity.mainModel.bones.get(2).parentName.isEmpty(),
                     "format 32 retains the empty bone and uses an empty parent for an independent root");
             checkLocatorPaths(cached, parent);
-            try {
-                LookPackage.pack(cached, look, PACKED_LIMIT, UNPACKED_LIMIT);
-                throw new AssertionError("Current LOOK cannot represent an empty bone name");
-            } catch (IOException expected) {
-                check(expected.getMessage().contains("bone name"), "unmodified LOOK rejection is for the empty bone name");
+            var descriptor = LookPackage.pack(cached, look, PACKED_LIMIT, UNPACKED_LIMIT);
+            check(descriptor.equals(LookPackage.validate(look, PACKED_LIMIT, UNPACKED_LIMIT)), "unnamed bone validates");
+            try (var input = Files.newInputStream(look)) {
+                var received = LookPackage.readExact(input, descriptor.packedBytes(), descriptor.unpackedBytes());
+                check(received.mainEntity.mainModel.bones.get(1).name.isEmpty(), "unnamed bone has not been renamed");
+                received.properties.sha256 = descriptor.sha256();
+                checkLocatorPaths(received, parent);
             }
         }
-        System.out.println("MXC unnamed root: local and format-32 locators agree; current LOOK name boundary unchanged.");
+        System.out.println("MXC unnamed root: local, format-32 and public locators agree.");
     }
 
     private static void checkLocatorPaths(RawYsmModel model, String parent) {

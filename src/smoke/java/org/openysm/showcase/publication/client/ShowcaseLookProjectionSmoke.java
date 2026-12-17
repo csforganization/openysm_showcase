@@ -1,6 +1,7 @@
 package org.openysm.showcase.publication.client;
 
 import org.openysm.showcase.publication.LookPackage;
+import org.openysm.showcase.publication.LookProtocol;
 import org.openysm.showcase.resource.pojo.RawYsmModel;
 import org.openysm.showcase.resource.pojo.RawYsmModel.*;
 
@@ -16,34 +17,23 @@ public final class ShowcaseLookProjectionSmoke {
     public static void main(String[] args) throws Exception {
         Path frame = Files.createTempFile("showcase-look-projection-", ".pack");
         try {
-            var ordinary = sample(1_000_000f);
-            ordinary.mainEntity.mainModel.visibleBoundsWidth = 65_536f;
-            var unchanged = LookPackage.pack(ordinary, frame, LIMIT, LIMIT);
-            check(unchanged.equals(ShowcaseLookProjection.pack(ordinary, frame, LIMIT, LIMIT)),
-                    "ordinary payloads are byte-identical, even at the exact LOOK v5 limits");
-            ordinary.mainEntity.mainModel.visibleBoundsWidth = Math.nextUp(65_536f);
-            rejects("visible bounds width", () -> LookPackage.pack(ordinary, frame, LIMIT, LIMIT));
-            var justOver = sample(Math.nextUp(1_000_000f));
-            rejects("animation value", () -> LookPackage.pack(justOver, frame, LIMIT, LIMIT));
-            var projectedLimit = ShowcaseLookProjection.pack(justOver, frame, LIMIT, LIMIT);
-            check(projectedLimit.equals(LookPackage.validate(frame, LIMIT, LIMIT)), "projected boundary validates");
-
             var oversized = sample(-100_000_000f);
+            oversized.mainEntity.mainModel.textureWidth = 131_072f;
             oversized.mainEntity.mainModel.visibleBoundsHeight = 6_250_003f;
             oversized.mainEntity.armModel.visibleBoundsOffset = new float[]{0f, -3_124_995.5f, 0f};
             oversized.vehicles.getFirst().model.visibleBoundsWidth = 80_000f;
             oversized.projectiles.getFirst().model.visibleBoundsHeight = -80_000f;
-            rejects("visible bounds height", () -> LookPackage.pack(oversized, frame, LIMIT, LIMIT));
-            var descriptor = ShowcaseLookProjection.pack(oversized, frame, LIMIT, LIMIT);
-            check(descriptor.equals(LookPackage.validate(frame, LIMIT, LIMIT)), "the unmodified server validator accepts the projection");
+            var descriptor = LookPackage.pack(oversized, frame, LIMIT, LIMIT);
+            check(descriptor.equals(LookPackage.validate(frame, LIMIT, LIMIT)), "authored bounds validate");
             try (var input = Files.newInputStream(frame)) {
                 var copy = LookPackage.readExact(input, descriptor.packedBytes(), descriptor.unpackedBytes());
-                check(copy.mainEntity.mainModel.visibleBoundsHeight == 65_536f
-                                && copy.mainEntity.armModel.visibleBoundsOffset[1] == -65_536f
-                                && copy.vehicles.getFirst().model.visibleBoundsWidth == 65_536f
-                                && copy.projectiles.getFirst().model.visibleBoundsHeight == -65_536f
+                check(copy.mainEntity.mainModel.visibleBoundsHeight == 6_250_003f
+                                && copy.mainEntity.mainModel.textureWidth == 131_072f
+                                && copy.mainEntity.armModel.visibleBoundsOffset[1] == -3_124_995.5f
+                                && copy.vehicles.getFirst().model.visibleBoundsWidth == 80_000f
+                                && copy.projectiles.getFirst().model.visibleBoundsHeight == -80_000f
                                 && copy.mainEntity.mainModel.visibleBoundsWidth == 7f,
-                        "only overflow of descriptive bounds is adjusted, on all mesh types");
+                        "authored dimensions and finite bounds survive on all mesh types");
                 var clip = clip(copy);
                 check(clip.length == 4f && clip.timelineEvents.getFirst().events.equals(List.of("v.test = 1;"))
                                 && clip.boneAnimations.size() == 2,
@@ -52,10 +42,10 @@ public final class ShowcaseLookProjectionSmoke {
                                 && clip.soundEffects.getFirst().effectName.equals("test_sound"),
                         "sound cues are independent of the projected pose tracks");
                 var dormant = clip.boneAnimations.getFirst().position.getFirst();
-                check(dormant.postData[1].equals(-1_000_000f) && dormant.preData[1].equals(1_000_000f)
+                check(dormant.postData[1].equals(-100_000_000f) && dormant.preData[1].equals(100_000_000f)
                                 && dormant.postData[0].equals("v.offset") && dormant.postData[2].equals(4f)
                                 && dormant.timestamp == 0.5f && dormant.interpolationMode == 1,
-                        "only finite overflow in the absent bone's pre and post values changes");
+                        "finite pre and post values are never rewritten");
                 check(clip.boneAnimations.getLast().position.getFirst().postData[1].equals(21f), "live transforms are unchanged");
                 for (var sub : List.of(copy.vehicles.getFirst(), copy.projectiles.getFirst())) {
                     var attachmentClip = sub.animationFiles.get("main").animations.get("clip");
@@ -63,8 +53,8 @@ public final class ShowcaseLookProjectionSmoke {
                     check(attachmentClip.boneAnimations.size() == 1 && track.boneName.equals(UNBOUND),
                             "an absent target does not erase an otherwise dormant clip");
                     for (var channel : List.of(track.position, track.rotation, track.scale)) {
-                        check(channel.getFirst().postData[1].equals(-1_000_000f),
-                                "all channels of independent attachment clips receive the same projection");
+                        check(channel.getFirst().postData[1].equals(-100_000_000f),
+                                "all attachment channels keep their values");
                     }
                 }
             }
@@ -78,21 +68,74 @@ public final class ShowcaseLookProjectionSmoke {
                     default -> live.projectiles.getFirst().model;
                 };
                 geometry.bones.add(bone(UNBOUND)); // Even a locator without cubes can drive behavior.
-                rejects("animation value", () -> ShowcaseLookProjection.pack(live, frame, LIMIT, LIMIT));
+                var d = LookPackage.pack(live, frame, LIMIT, LIMIT);
+                try (var input = Files.newInputStream(frame)) {
+                    var received = LookPackage.readExact(input, d.packedBytes(), d.unpackedBytes());
+                    check(clip(received).boneAnimations.getFirst().position.getFirst().postData[1].equals(-100_000_000f),
+                            "bound and unbound tracks use identical numeric semantics");
+                }
             }
             var badBounds = sample(0f);
             badBounds.mainEntity.mainModel.visibleBoundsHeight = Float.NaN;
-            rejects("visible bounds height", () -> ShowcaseLookProjection.pack(badBounds, frame, LIMIT, LIMIT));
+            rejects("visible bounds height", () -> LookPackage.pack(badBounds, frame, LIMIT, LIMIT));
             var badFrame = sample(0f);
             clip(badFrame).boneAnimations.getFirst().position.getFirst().preData[1] = Float.POSITIVE_INFINITY;
-            rejects("animation value", () -> ShowcaseLookProjection.pack(badFrame, frame, LIMIT, LIMIT));
+            rejects("animation value", () -> LookPackage.pack(badFrame, frame, LIMIT, LIMIT));
             var badPivot = sample(0f);
             badPivot.mainEntity.mainModel.bones.getFirst().pivot[1] = 65_537f;
-            rejects("numeric value", () -> ShowcaseLookProjection.pack(badPivot, frame, LIMIT, LIMIT));
+            rejects("numeric value", () -> LookPackage.pack(badPivot, frame, LIMIT, LIMIT));
             verifyPng(frame);
+            verifyFullResolution(frame);
             System.out.println("SHOWCASE LOOK PROJECTION PASS");
         } finally {
             Files.deleteIfExists(frame);
+        }
+    }
+
+    private static void verifyFullResolution(Path frame) throws Exception {
+        var model = sample(0f);
+        var bones = model.mainEntity.mainModel.bones;
+        bones.add(bone(""));
+        clip(model).boneAnimations.getFirst().boneName = "";
+        var skin = model.mainEntity.textures.get("skin");
+        skin.width = skin.height = 4096;
+        skin.data = new byte[4 * skin.width * skin.height];
+        skin.data[0] = 51; // Keep color even under zero alpha.
+        skin.data[skin.data.length - 1] = (byte) 255;
+        var layer = new RawTexture.SubTexture();
+        layer.specularType = 1;
+        layer.width = 8192;
+        layer.height = 2048;
+        layer.imageFormat = -1;
+        layer.data = skin.data;
+        model.projectiles.getFirst().textures.get("skin").subTextures.add(layer);
+        var wide = model.vehicles.getFirst().textures.get("skin");
+        wide.width = 16_385;
+        wide.data = new byte[wide.width * wide.height * 4];
+        int max = LookProtocol.MAX_UNPACKED;
+        int packed = LookProtocol.DEFAULT_LIMITS.packedLimit();
+        check(packed == LookProtocol.MAX_PACKED && new LookProtocol.Limits(true, 12345, 4, 4, 2, 16).packedLimit() == 12345,
+                "fresh server has no extra cap; explicit server policy still applies");
+        var d = LookPackage.pack(model, frame, packed, max);
+        check(d.unpackedBytes() > (128 << 20) && LookPackage.verifyBody(frame, packed, max).descriptor().equals(d),
+                "large mixed texture set validates without a second source or pixel cap");
+        try (var input = Files.newInputStream(frame)) {
+            var copy = LookPackage.readExact(input, d.packedBytes(), d.unpackedBytes());
+            var base = copy.mainEntity.textures.get("skin");
+            var material = copy.projectiles.getFirst().textures.get("skin").subTextures.getFirst();
+            check(copy.vehicles.getFirst().textures.get("skin").width == wide.width, "raw RGBA does not inherit encoded image limits");
+            check(base.width == 4096 && base.height == 4096 && java.util.Arrays.equals(base.data, skin.data)
+                    && material.width == 8192 && material.height == 2048 && java.util.Arrays.equals(material.data, layer.data),
+                    "main and attachment material pixels are exact");
+            check(copy.mainEntity.mainModel.bones.getLast().name.isEmpty()
+                    && clip(copy).boneAnimations.getFirst().boneName.isEmpty(), "unnamed bone and track preserved");
+        }
+        bones.add(bone(""));
+        try {
+            LookPackage.pack(model, frame, LIMIT, max);
+            throw new AssertionError("accepted duplicate empty bone names");
+        } catch (IOException expected) {
+            check(expected.getMessage().contains("duplicate bone name"), "duplicate detection still applies");
         }
     }
 
@@ -124,14 +167,13 @@ public final class ShowcaseLookProjectionSmoke {
                 layer.data = png;
                 attachment.subTextures.add(layer);
             }
-            var original = LookPackage.pack(model, frame, LIMIT, LIMIT);
-            var descriptor = ShowcaseLookProjection.pack(model, frame, LIMIT, LIMIT);
+            var descriptor = LookPackage.pack(model, frame, LIMIT, LIMIT);
             check(descriptor.equals(LookPackage.validate(frame, LIMIT, LIMIT)), "PNG projection validates");
             try (var input = Files.newInputStream(frame);
                  var local = org.openysm.showcase.resource.YSMClientMapper.toTexture(png, 2, 2, 2).decode()) {
                 var copy = LookPackage.readExact(input, descriptor.packedBytes(), descriptor.unpackedBytes());
                 byte[] rgba = copy.mainEntity.textures.get("skin").data;
-                if (png[25] == 2) check(original.equals(descriptor), "RGB package changed");
+                check(skin.data == png && skin.imageFormat == 2, "shared writer must preserve the original PNG");
                 for (var part : List.of(copy.vehicles.getFirst(), copy.projectiles.getFirst())) {
                     var attachment = part.textures.get("skin");
                     check(java.util.Arrays.equals(attachment.data, rgba)
@@ -149,30 +191,40 @@ public final class ShowcaseLookProjectionSmoke {
         }
         check(errors == 0, "local vs public PNG mismatches: " + errors);
 
+        var authored = sample(0);
+        var image = new java.awt.image.BufferedImage(4096, 3, java.awt.image.BufferedImage.TYPE_BYTE_GRAY);
+        image.getRaster().setSample(4095, 2, 0, 128);
+        var encoded = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "png", encoded);
+        var strip = authored.mainEntity.textures.get("skin");
+        strip.width = image.getWidth();
+        strip.height = image.getHeight();
+        strip.imageFormat = 2;
+        strip.data = encoded.toByteArray();
+        var d = LookPackage.pack(authored, frame, LIMIT, LIMIT);
+        try (var input = Files.newInputStream(frame)) {
+            var decoded = LookPackage.readExact(input, d.packedBytes(), d.unpackedBytes()).mainEntity.textures.get("skin");
+            check(decoded.width == 4096 && decoded.height == 3 && decoded.data[decoded.data.length - 4] == (byte) 128,
+                    "large encoded grayscale preserves dimensions and last sample");
+        }
+
         var invalid = sample(0);
         var gray = invalid.mainEntity.textures.get("skin");
         gray.imageFormat = 2;
         gray.data = java.util.Base64.getDecoder().decode(fixtures.get(1));
-        ShowcaseGrayPng.project(invalid, 47); // Three 2x2 textures need at least 48 bytes.
-        check(gray.imageFormat == 2, "over-budget projection expanded an image");
+        try {
+            LookPackage.pack(invalid, frame, LIMIT, 47);
+            throw new AssertionError("unpacked limit ignored");
+        } catch (LookPackage.Rejected failure) {
+            check(failure.problem() == LookPackage.Problem.SIZE && gray.imageFormat == 2, "over-budget PNG mutated");
+        }
         gray.width = 3;
         try {
-            ShowcaseLookProjection.pack(invalid, frame, LIMIT, LIMIT);
+            LookPackage.pack(invalid, frame, LIMIT, LIMIT);
             throw new AssertionError("accepted mismatched gray PNG dimensions");
         } catch (LookPackage.Rejected failure) {
             check(failure.problem() == LookPackage.Problem.TEXTURE, "expected a texture rejection");
         }
-        gray.width = 2;
-        var large = new byte[1024 * 1024];
-        for (int i = 0; i < 96; i++) {
-            var other = texture();
-            other.name = "extra" + i;
-            other.data = large;
-            other.imageFormat = 2;
-            invalid.mainEntity.textures.put(other.name, other);
-        }
-        ShowcaseGrayPng.project(invalid, LIMIT);
-        check(gray.imageFormat == 2, "projection hid excess source bytes");
     }
 
     private static RawYsmModel sample(float dormantValue) {

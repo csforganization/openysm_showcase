@@ -17,7 +17,8 @@ import java.util.UUID;
 
 /** Versioned independently of Showcase’s directory transport and runtime package. */
 public final class LookProtocol {
-    public static final int VERSION = 17;
+    // v17 receivers cannot materialize full-resolution or unnamed-bone LOOK v5 bodies.
+    public static final int VERSION = 18;
     public static final int CHUNK_BYTES = 24 * 1024;
     public static final int PULL_WINDOW = 8;
     public static final int BYTES_PER_MB = 1 << 20;
@@ -33,7 +34,7 @@ public final class LookProtocol {
     public static final int MAX_PUBLIC_LOOK_EXPIRY_DAYS = 36_500;
     public static final int DEFAULT_MAID_DEATH_LOOK_EXPIRY_DAYS = 1;
     public static final int MAX_MAID_DEATH_LOOK_EXPIRY_DAYS = MAX_PUBLIC_LOOK_EXPIRY_DAYS;
-    public static final Limits DEFAULT_LIMITS = new Limits(true, 8 * BYTES_PER_MB, 4, 4, 2, 16);
+    public static final Limits DEFAULT_LIMITS = new Limits(true, 0, 4, 4, 2, 16);
     public static final int MAX_ACTION_TICKS = 20 * 60 * 5;
     public static final int MAX_VALUES = 64;
     public static final int MAX_EVENT_ARGUMENTS = 16;

@@ -245,10 +245,10 @@ public final class LookPackageCompatibilitySmoke {
             check(new ArrayList<>(copy.mainEntity.animationFiles.keySet())
                     .equals(new ArrayList<>(model.mainEntity.animationFiles.keySet())), "15 animation slots retain order");
         }
-        model.mainEntity.mainModel.textureWidth = 65537;
+        model.mainEntity.mainModel.textureWidth = 0;
         reject("geometry texture width", () -> LookPackage.pack(model, frame, LIMIT, LIMIT));
         model.mainEntity.mainModel.textureWidth = 4096;
-        model.mainEntity.textures.get("skin").width = 4096;
+        model.mainEntity.textures.get("skin").width = 0;
         reject("texture dimensions", () -> LookPackage.pack(model, frame, LIMIT, LIMIT));
         model.mainEntity.textures.get("skin").width = 2;
         model.properties.extraAnimationButtons.getFirst().name = "\uD800";

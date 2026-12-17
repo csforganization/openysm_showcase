@@ -14,7 +14,10 @@ import zlib
 PUBLISHER = "Publisher"
 VIEWERS = ("ViewerA", "ViewerB")
 CANCEL_PULL_ID = 1_000_001
-DEFAULT_UPLOAD_BYTES = 8 << 20
+DEFAULT_UPLOAD_MB = 0
+FRAME_BYTES = 256 << 20
+DEFAULT_UPLOAD_BYTES = (DEFAULT_UPLOAD_MB << 20) or FRAME_BYTES
+PUBLIC_GENERATION = "18"
 LOW_UPLOAD_BYTES = 1 << 17
 
 
@@ -312,7 +315,7 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
     assert_legacy_config_hashes(work, signals)
     server("catalog-scope startup")
     require_legacy_configs_unchanged(work)
-    require(get(PUBLISHER, "maxUploadBytes") == str(8 * 1024 * 1024), "Legacy server TOML was applied")
+    require(get(PUBLISHER, "maxUploadBytes") == str(DEFAULT_UPLOAD_MB << 20), "Legacy server TOML was applied")
     require((work / PUBLISHER / "config/openysm_showcase_client-client.toml").is_file(), "New client TOML missing")
     assert (signals / "legacy-world-state").read_text() == "preserved"
     assert (work / "server/config/openysm_showcase/custom/split-migration-sentinel.txt").read_text() == "server"
@@ -1052,7 +1055,7 @@ def run_scenario(args, work, signals, watch, restart, marker, wait_for):
                                                                   for role in (PUBLISHER, "ViewerB")))
     require(all(get(role, "operator") == "false" for role in (PUBLISHER, *VIEWERS)), "Expected non-OP policies")
     require(all(number(role, "maxPacked") == DEFAULT_UPLOAD_BYTES for role in (PUBLISHER, *VIEWERS)),
-            "Expected the fresh server to report the 8 MB upload cap")
+            "Expected the fresh server to apply only the frame bound")
     require(get(PUBLISHER, "publisherKind") == "NONE" or get(PUBLISHER, "publisherMode") == "LOCAL",
             "A fresh authenticated play session is already published")
 
@@ -1092,7 +1095,7 @@ def run_scenario(args, work, signals, watch, restart, marker, wait_for):
     quiescent()
     require(all(number(role, "pulls") == number(role, "down") == 0 and not custom(role) for role in VIEWERS),
             "Distant viewers got a custom reference or body before tracking")
-    note(f"An ordinary player uploaded a validated {size}-byte model under the default 8 MB cap. Both Nether viewers received zero bytes before tracking.")
+    note(f"An ordinary player uploaded a validated {size}-byte model under the default policy. Both Nether viewers received zero bytes before tracking.")
     require(get(PUBLISHER, "publisherModel") == "showcase-fixture", "Published label leaked its internal local identity")
     client(PUBLISHER, "select same active model")
     quiescent()
@@ -2132,7 +2135,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
         await_state(command, lambda: path.is_file() and path.read_text() == command)
 
     mib = 1 << 20
-    hard_cap = 256 * mib
+    hard_cap = FRAME_BYTES
     fields = ("uploadsGlobal", "uploadWindow", "pullsPerClient", "pullsGlobal")
     config_fields = ("UploadsGlobal", "UploadWindow", "PullsPerClient", "PullsGlobal")
     defaults, migrated, edited = (4, 4, 2, 16), (3, 2, 1, 5), (6, 5, 3, 24)
@@ -2235,7 +2238,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
         action(f"local {stage}", staff)
         await_state("ordinary test peer returned to Local", lambda: get(staff, "clientMode") == "LOCAL")
 
-    initial_mb, initial_allow, initial_knobs = (0.75, False, migrated) if args.migrate_policy else (8, True, defaults)
+    initial_mb, initial_allow, initial_knobs = (0.75, False, migrated) if args.migrate_policy else (DEFAULT_UPLOAD_MB, True, defaults)
     check_policy("initial", initial_mb, initial_allow, initial_knobs)
     await_state("server reads the default or explicitly migrated upload switch", lambda: uploads_active(initial_allow))
     scope, address = (get(PUBLISHER, key) for key in ("serverScope", "serverAddress"))
@@ -2607,10 +2610,10 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
              and get(role, "managerDefaultMode") == mode and get(role, "limitsDefaultMode") == mode
              and get(role, "limitsInputs") == f"{cap},4,4,2,16" and get(role, "limitsSaveActive") == "false")
 
-    wait("generation 17 peers start in Local", lambda: all(
-        get(role, "protocolGeneration") == "17" and get(role, "policyDefaultMaidMode") == "VANILLA"
+    wait("current peers start in Local", lambda: all(
+        get(role, "protocolGeneration") == PUBLIC_GENERATION and get(role, "policyDefaultMaidMode") == "VANILLA"
         and mode_is(role, "LOCAL") for role in roles))
-    settings("LOCAL", 8)
+    settings("LOCAL", DEFAULT_UPLOAD_MB)
     wait("the retained local source is indexed", lambda: get(PUBLISHER, "localSource") == "true")
     action("seed-local-choice", PUBLISHER)
     wait("validated retained local source and texture", lambda: get(PUBLISHER, "retainedLocalChoice") == "true")
@@ -2624,19 +2627,19 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
          and get(PUBLISHER, "managerWireId") == get(PUBLISHER, "managerProbeId"))
     require(get(PUBLISHER, "rows") == "0", "The denied request exposed management rows")
     action("menu-close ordinary", PUBLISHER)
-    settings("LOCAL", 8)
-    note("Generation 15 defaults to Local. An ordinary client saw no operator entry and its wire edit was denied.")
+    settings("LOCAL", DEFAULT_UPLOAD_MB)
+    note("Local is the default. An ordinary client saw no operator entry and its wire edit was denied.")
 
     action("op")
     action("op-viewer-a")
-    open_limits(staff, "first-editor", "LOCAL", 8)
-    open_limits(editor, "second-editor", "LOCAL", 8)
+    open_limits(staff, "first-editor", "LOCAL", DEFAULT_UPLOAD_MB)
+    open_limits(editor, "second-editor", "LOCAL", DEFAULT_UPLOAD_MB)
     action("limits-edit true 10 4 4 2 16 stale-cap", editor)
     action("limits-mode PUBLIC first-default", staff)
-    save(staff, "first-default", "updated", "PUBLIC", 8)
-    settings("PUBLIC", 8)
+    save(staff, "first-default", "updated", "PUBLIC", DEFAULT_UPLOAD_MB)
+    settings("PUBLIC", DEFAULT_UPLOAD_MB)
     unchanged = config.read_bytes()
-    save(editor, "stale-cap", "limits_changed", "PUBLIC", 8)
+    save(editor, "stale-cap", "limits_changed", "PUBLIC", DEFAULT_UPLOAD_MB)
     require(config.read_bytes() == unchanged and all(mode_is(role, "LOCAL") for role in roles),
             "A stale transfer edit overwrote the mode, or a live session changed modes")
 
@@ -2660,8 +2663,8 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
     note("A reconnect with no saved mode used the server's Public model despite a valid retained local model. Picking the local card and cancelling consent sent zero offers and zero upload bytes.")
 
     # The dimension changes used for tracking close the editor screens.
-    open_limits(editor, "transfer-editor", "PUBLIC", 8)
-    open_limits(staff, "mode-editor", "PUBLIC", 8)
+    open_limits(editor, "transfer-editor", "PUBLIC", DEFAULT_UPLOAD_MB)
+    open_limits(staff, "mode-editor", "PUBLIC", DEFAULT_UPLOAD_MB)
     action("limits-edit true 12 4 4 2 16 new-cap", editor)
     action("limits-mode VANILLA stale-mode", staff)
     save(editor, "new-cap", "updated", "PUBLIC", 12)
@@ -2953,9 +2956,9 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     def stays_original(role, index):
         return get(role, f"draw{index}") == original[role][index] and not get(role, f"model{index}")
 
-    wait("generation 17 negotiates initial Vanilla maids and Local players", lambda: all(
+    wait("current peers negotiate initial Vanilla maids and Local players", lambda: all(
         get(role, "policy") == "true" and get(role, "operator") == "false"
-        and get(role, "protocolGeneration") == "17" and get(role, "defaultMaidMode") == "VANILLA"
+        and get(role, "protocolGeneration") == PUBLIC_GENERATION and get(role, "defaultMaidMode") == "VANILLA"
         and get(role, "defaultMode") == "LOCAL" and get(role, "persistActions") == "false" for role in (owner, observer)))
     config = work / "server/config/openysm_showcase_server-server.toml"
     initial_config = tomllib.loads(config.read_text())["showcase"]
@@ -3487,8 +3490,8 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     server("maid-save")
     signals, watch = reboot()
     maid_default("VANILLA")
-    wait("fresh generation 17 maid clients are ordinary again", lambda: all(
-         get(role, "policy") == "true" and get(role, "protocolGeneration") == "17" and get(role, "operator") == "false"
+    wait("fresh maid clients are ordinary again", lambda: all(
+         get(role, "policy") == "true" and get(role, "protocolGeneration") == PUBLIC_GENERATION and get(role, "operator") == "false"
          for role in peers))
     server("maid-stage")
     wait("both restarted clients reach the saved platform", lambda: all(get(role, "onStage") == "true" for role in peers))

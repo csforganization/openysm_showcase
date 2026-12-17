@@ -179,7 +179,10 @@ public final class LookPackageSmoke {
         rejectedByBoth(read, malformedFace);
 
         int texture = locate(raw, new byte[]{3, 2, 0x11, 0x22, 0x33, 0x44});
-        rejectedByBoth(read, replace(raw, texture, 1, 0x81, 0x10)); // dimension 2049
+        rejectedByBoth(read, replace(raw, texture, 1, 0)); // zero width
+        rejectedByBoth(read, replace(raw, texture, 2, 0xff, 0xff, 0xff, 0xff, 7, 0xff, 0xff, 0xff, 0xff, 7)); // area * 4 overflows long
+        rejectedByBoth(read, replace(raw, texture, 2, 0x80, 0x80, 1, 0x80, 0x80, 1)); // raster cannot fit frame
+        rejectedByBoth(read, replace(raw, texture, 1, 0x81, 0x10)); // 2049 is valid but pixel data is truncated
         for (boolean materialize : new boolean[]{false, true}) {
             rejected(Problem.SIZE, () -> readBody(read, Arrays.copyOf(raw, texture + 2 + 23), materialize));
         }

@@ -26,8 +26,28 @@ final class LookPackageTextures {
         } catch (IOException e) {
             throw rejected(Problem.TEXTURE, e.getMessage());
         }
-        int[] argb = new int[width];
         byte[] rgba = new byte[width * 4];
+        // NativeImage replicates the high gray sample byte, including at alpha zero.
+        // BufferedImage.getRGB instead treats gray as linear light. Use the decoded
+        // alpha band (including PNG tRNS), without retaining a second full raster.
+        if ((format == 0 || format == 2) && source.length >= 33 && source[0] == (byte) 0x89
+                && source[1] == 'P' && source[2] == 'N' && source[3] == 'G'
+                && (source[24] == 8 || source[24] == 16) && (source[25] == 0 || source[25] == 4)) {
+            var raster = image.getRaster();
+            int shift = source[24] - 8;
+            boolean alpha = image.getColorModel().hasAlpha();
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    int offset = 4 * x;
+                    byte gray = (byte) (raster.getSample(x, y, 0) >>> shift);
+                    rgba[offset] = rgba[offset + 1] = rgba[offset + 2] = gray;
+                    rgba[offset + 3] = alpha ? (byte) (raster.getSample(x, y, 1) >>> shift) : (byte) 255;
+                }
+                out.write(rgba);
+            }
+            return;
+        }
+        int[] argb = new int[width];
         for (int y = 0; y < height; y++) {
             image.getRGB(0, y, width, 1, argb, 0, width);
             for (int x = 0; x < width; x++) {
