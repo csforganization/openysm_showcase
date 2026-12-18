@@ -22,7 +22,8 @@ python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --minimum-fabric 
 Use the CFS instance `mods` directory as a read-only input. Each run copies the selected JAR bytes to a fresh directory, filters client/server-only and client-GUI dependency chains, and writes a SHA-256 manifest. The original launcher instance and its personal configuration are not copied or modified. CFS tests keep the zstdnet JAR but disable its port takeover and its extra listeners in the staged dedicated config. Use a fresh evidence destination per run.
 
 ```sh
-CFS="$HOME/.local/share/SJMCL/.minecraft/versions/CFS创造服/mods"
+CFS="$HOME/.local/share/SJMCL/.minecraft/versions/洌泉/mods"
+# This instance currently declares Fabric Loader 0.20.1 and Fabric API 0.161.2+26.2.
 python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$CFS" --mod "$CLIENT" --server-mod "$SERVER" --native --release-smoke
 # Also toggle the real Tweakeroo free camera, look back at the Showcase body, then restore first person.
 python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$CFS" --mod "$CLIENT" --server-mod "$SERVER" --native --release-smoke --free-camera-smoke

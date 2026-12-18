@@ -13,8 +13,8 @@ import zipfile
 
 
 MINECRAFT = "26.2"
-LOADER = "0.19.5"
-API = "0.161.0+26.2"
+LOADER = "0.20.1"
+API = "0.161.2+26.2"
 MAID = "1.0.24+mc26.2"
 SIDES = ("client", "server")
 MANIFEST = "cfs-modpack.json"
@@ -25,9 +25,9 @@ ZSTD_DIRECT = b"enabled=false\nauto_takeover=false\nvoice_chat_passthrough=false
 # These specific universal-declared builds only activate client entrypoints/GUI
 # tweaks. Audited external consumers in this pack use them for client screens.
 CLIENT_GUI = {
-    "cloth-config": ("def4be7639cd66704f7e304d658ea0f6bf490fb4a6eaa2dbf18ec2c3999d6349",
+    "cloth-config": ("c867b1afb77f87a8b9cddd585aea1369678f1502dcc4a9d4d4d9002bef8c525d",
                      "only client/Mod Menu entrypoints and client-only access widener; no server consumer"),
-    "yet_another_config_lib_v3": ("69ab51b2475332d1d26ef4f3b3a2b7e5c47dfc904a76730462f83a9c38780e39",
+    "yet_another_config_lib_v3": ("21c0bafcc789a38b3c6d6243e9b01287170888ec0d4598c2b67b245e1a67416a",
                                 "only client entrypoint, GUI mixins and client class tweaks; no server consumer"),
 }
 

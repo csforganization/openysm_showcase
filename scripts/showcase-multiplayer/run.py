@@ -309,6 +309,16 @@ def setup_instance(directory, mods, config=None):
         (target / mod.name).symlink_to(mod)
     if config is not None and config.is_dir():
         shutil.copytree(config, directory / "config")
+    # Announcement IDs are independent of the installed mod version. A fresh
+    # client shows both generations before it processes quick-play arguments.
+    if any(mod.name.startswith("openysm-showcase-client-") for mod in mods) and any(
+            "InventoryParticles-5.0.0+26.2+fabric.jar" in mod.name for mod in mods):
+        receipt = directory / "config/mossylib.json5"
+        receipt.parent.mkdir(exist_ok=True)
+        with receipt.open("x", encoding="utf-8") as output:
+            json.dump({"seen_announcements": ["inventory_particles:4.0.0/cache_regeneration",
+                                              "inventory_particles:4.0.0/particles_editor",
+                                              "inventory_particles:5.0.0/particles_editor"]}, output)
 
 
 def copy_historical_jar(source, work):

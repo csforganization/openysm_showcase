@@ -21,7 +21,9 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 - **[客户端 1.2.2](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-client-1.2.2)**（`1.2.1` → `1.2.2+mc26.2`）：不再内置 zstd-jni。优先复用 ZstdNet 提供的绑定，否则使用 Java。玩家移除旧客户端包并换用新版通用包。连接专服无需另装服务端包或核心。
 - **[服务端 1.2.1](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.1)**（`1.2.0` → `1.2.1+mc26.2`）：优先使用 ZstdNet，其次是专服私有的对应平台 JNI，最后回退到 Java。服主按平台更换专服 JAR。两端共享核心为 `1.0.0-dev.16`；单机 LAN 房主共装时必须同时更换两包，不可与旧核心混装。
 - **上述正式版**使用公开外观 `appearance_v17`，正文 LOOK v5，服务端模型目录 `directory_v2`。Showcase 的 Zstandard 加载警告会触发[备用编解码器](#公开外观与-mxc-的-zstandard)，不表示 ZstdNet 的网络协商成功或失败。
-- **源码开发版（未发布）**：客户端 `1.2.3-dev.2` 和服务端 `1.2.2-dev.2` 使用核心 `1.0.0-dev.18`。两端优先用 `appearance_v19`，兼容起点固定为上述正式版 `appearance_v17`，后续发版不自动抬高下限。不为更早发布版或开发协议 v18 追加适配。跨版本互联指不同进程间的连接，不改变单机 LAN 房主共装时的核心版本要求。
+- **[客户端 1.2.3](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-client-1.2.3)**：从 1.2.2 升级可保留原尺寸贴图，改善密集动画及音轨兼容性。旧客户端仍可连接新服，要显示新版专属外观请换通用客户端包。
+- **[服务端 1.2.2](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.2)**：从 1.2.1 升级请按平台替换专服包。新配置不另设上传大小上限，已有配置不变。服务端按接收方能力筛选公开外观。
+- **新版组合**使用核心 `1.0.0-dev.18`，单机 LAN 房主共装时需同时更新两包。两端优先用 `appearance_v19`，兼容起点固定为客户端 1.2.2、服务端 1.2.1（`appearance_v17`），后续发版不自动抬高下限。不为更早发布版或开发协议 v18 追加适配。跨版本互联仅指不同进程间的连接。
 - **新客户端连接旧服**：在 **Y → 外观模式** 查看兼容提示。旧公开包照常使用；旧版读不了的模型在上传前拦截，仍可用于本地模式。没有共同频道时只禁用公开功能；频道匹配但没收到回复时会低频重试。
 - **旧客户端连接新服**：兼容的公开外观照常显示。不兼容时服务端清除旧引用，不发送新包，旧客户端显示原版外观；同服新版玩家不受影响。已发布的旧客户端没有新版提示界面。
 - **升级前**：停服备份世界中的 `openysm_showcase_server/`，保留 `server-scope` 和 `saved-looks/` 下成对的 JSON 与 LOOK 文件。正文仍为 LOOK v5，目录仍为 `directory_v2`；首次使用时重新校验摘要、大小和正文，无需批量重打包。损坏或缺失的包不能靠升级修复。
