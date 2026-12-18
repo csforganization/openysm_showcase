@@ -24,6 +24,23 @@
 
 限制：unsigned candidate verifier 不是签名验证；本机没有 GPG 私钥；Windows/macOS x64 没有真实运行证据；项目规定的 CFS 模组目录当前缺失，代表性模组物品同步未验收；1128 项真实模型语料结果引用 2026-12-17 已记录结果，本轮语料源路径不存在而未复测。未推送、打 Tag、创建 GitHub Release 或部署。开发版号不得直接视为正式版号。
 
+## 2026-12-18 正式版号候选准备
+
+用户指定继续递增每端最近正式版号：client `1.2.2` → `1.2.3`，server `1.2.1` → `1.2.2`。新增核心锁项为 `1.0.0-dev.18`，包裹器报告的 core member SHA-256 为 `b25eb6fd387d5d504ff8fd47de650d97633f001946da64611de39487f82fd552`。
+
+不带 `showcaseAllowNewCore` 执行 `./gradlew --offline --max-workers=3 -PshowcaseCoreVersion=1.0.0-dev.18 -PshowcaseClientVersion=1.2.3+mc26.2 -PshowcaseServerVersion=1.2.2+mc26.2 assembleShowcaseDistributions`，`BUILD SUCCESSFUL`。未签名候选 matrix/client/server verifier 和各端 checksum 均通过；四包嵌入相同 core，SHA-256 `7119df3d72fd1abaefcec33cca119ee8728a6db992644303e18f9c05c796866c`。
+
+| 构件 | SHA-256 |
+| --- | --- |
+| 客户端 1.2.3+mc26.2 | `2a33a7b98831c76bcec78699c0eb7c08b94895fb312567d8f2821a4821c6e714` |
+| 服务端 1.2.2+mc26.2 Windows x64 | `9f1a481bc75dceaa7c8806fb8331b62dfd6d2f81c96f081ba7a51c61cb8e80f6` |
+| 服务端 1.2.2+mc26.2 Linux x64 | `0935ec1e1f945726b23507475ebab882b6a11eff8a4f3875d9d669682cf777f3` |
+| 服务端 1.2.2+mc26.2 macOS x64 | `4785b8cc3e51bad86897d41e8e8e8629e3e93403881a2f2b03190b766888c60b` |
+
+本版号构件实测三组隔离组合：`v17-server` 新客户端连接正式 v17 服务端、`v17-client` 正式 v17 客户端连接新候选 Linux 服务端，以及 current 新包互联，均进入 PLAY、协商成功、通过非 OP/OP4 断言并完成合成 LOOK 流程。`smoke-showcase-server-codec.py` 在 Linux x64 候选上验证 private JNI、纯 Java、缺少 ZstdNet 时的回退路径。Windows/macOS 仅作包结构/ABI 验证，本轮没有对应原生运行环境。
+
+状态仍为 **built, unsigned candidate**：没有创建 `dist/releases/showcase-client-1.2.3` / `showcase-server-1.2.2` 签名归档、Tag 或 GitHub Release。客户端发布说明须在服务端发布页已创建后填写「支持的服务端版本：1.2.2」链接。GPG 私钥、CFS 模组目录、对应平台实跑和 CFS 物品同步未具备，不能签发/发布/部署；本轮没有上传私人模型或改动游戏实例。
+
 前两个合成向量均为 2×2 白色 RGBA，动画时长分别为 1 和 90,000 秒；第三个为 2049×1，字节见 `seed_compatibility`。存档索引和上传模型均为测试生成，不涉及实际用户模型或生产迁移。旧版尺寸判断以正式版内嵌 core 为准。另在本次密集动画修改前用 `--default-mode` 验证过三客户端、重启、授权及恢复零重传。
 
 ## 密集动画复测（仅离线）
