@@ -32,7 +32,7 @@ public class YSMFolderDeserializer implements AutoCloseable {
     private static final String DEFAULT_LANGUAGE_DIRECTORY = "lang/";
     private static final String DEFAULT_FUNCTION_DIRECTORY = "functions/";
     // Cached model bodies are keyed by this digest, independently of the catalog version.
-    private static final byte[] IMPORT_REVISION = "OpenYSM Showcase folder import 1\0".getBytes(StandardCharsets.US_ASCII);
+    public static final String IMPORT_REVISION = "OpenYSM Showcase folder import 2";
 
     private final Map<String, String> readFilesMd5Map = new TreeMap<>();
     private String finalFolderHash;
@@ -774,10 +774,15 @@ public class YSMFolderDeserializer implements AutoCloseable {
                 if (aObj.has("sound_effects") && aObj.get("sound_effects").isJsonObject()) {
                     JsonObject sfxObj = aObj.getAsJsonObject("sound_effects");
                     for (Map.Entry<String, JsonElement> sfxEntry : sfxObj.entrySet()) {
-                        RawYsmModel.RawSoundEffect sfx = new RawYsmModel.RawSoundEffect();
-                        sfx.timestamp = Float.parseFloat(sfxEntry.getKey());
-                        sfx.effectName = getStr(sfxEntry.getValue().getAsJsonObject(), "effect", "");
-                        anim.soundEffects.add(sfx);
+                        float timestamp = Float.parseFloat(sfxEntry.getKey());
+                        JsonElement value = sfxEntry.getValue();
+                        Iterable<JsonElement> sounds = value.isJsonArray() ? value.getAsJsonArray() : Collections.singletonList(value);
+                        for (JsonElement sound : sounds) {
+                            var sfx = new RawYsmModel.RawSoundEffect();
+                            sfx.timestamp = timestamp;
+                            sfx.effectName = soundName(sound);
+                            anim.soundEffects.add(sfx);
+                        }
                     }
                 }
 
@@ -856,6 +861,11 @@ public class YSMFolderDeserializer implements AutoCloseable {
         return arr;
     }
 
+    private static String soundName(JsonElement sound) {
+        if (sound.isJsonPrimitive() && sound.getAsJsonPrimitive().isString()) return sound.getAsString();
+        return getStr(sound.getAsJsonObject(), "effect", "");
+    }
+
     private void parseAnimationControllers(byte[] data, Map<String, RawYsmModel.RawAnimationController> targetMap) {
         String json = new String(data, StandardCharsets.UTF_8);
         JsonObject root = JsonParser.parseString(json).getAsJsonObject();
@@ -912,16 +922,19 @@ public class YSMFolderDeserializer implements AutoCloseable {
 
                     if (sObj.has("sound_effects") && sObj.get("sound_effects").isJsonArray()) {
                         for (JsonElement se : sObj.getAsJsonArray("sound_effects")) {
-                            if (se.isJsonObject()) state.soundEffects.add(getStr(se.getAsJsonObject(), "effect", ""));
-                            else if (se.isJsonPrimitive()) state.soundEffects.add(se.getAsString());
+                            if (se.isJsonObject() || (se.isJsonPrimitive() && se.getAsJsonPrimitive().isString())) {
+                                state.soundEffects.add(soundName(se));
+                            }
                         }
                     }
 
+                    state.blendViaShortestPath = getBool(sObj, "blend_via_shortest_path", false);
                     if (sObj.has("blend_transition")) {
                         JsonElement btElem = sObj.get("blend_transition");
                         if (btElem.isJsonPrimitive() && btElem.getAsJsonPrimitive().isNumber()) {
                             state.blendTransitionValue = btElem.getAsFloat();
                         } else if (btElem.isJsonObject()) {
+                            state.blendTransitions = new TreeMap<>();
                             for (Map.Entry<String, JsonElement> btEntry : btElem.getAsJsonObject().entrySet()) {
                                 state.blendTransitions.put(Float.parseFloat(btEntry.getKey()), btEntry.getValue().getAsFloat());
                             }
@@ -1139,7 +1152,8 @@ public class YSMFolderDeserializer implements AutoCloseable {
     private String calculateFinalFolderHash() {
         try {
             MessageDigest digest = MessageDigest.getInstance("MD5");
-            digest.update(IMPORT_REVISION);
+            digest.update(IMPORT_REVISION.getBytes(StandardCharsets.US_ASCII));
+            digest.update((byte) 0);
             for (Map.Entry<String, String> entry : readFilesMd5Map.entrySet()) {
                 digest.update(entry.getKey().getBytes(StandardCharsets.UTF_8));
                 digest.update(entry.getValue().getBytes(StandardCharsets.UTF_8));

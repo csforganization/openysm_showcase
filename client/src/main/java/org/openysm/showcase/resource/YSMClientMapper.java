@@ -657,14 +657,15 @@ public class YSMClientMapper {
                     lengthTicks = lastTick;
                 }
             }
-            Animation anim = new Animation(ra.name, lengthTicks, loopMode, blendWeight, null, null, null, boneAnims.toArray(new BoneAnimation[0]), soundEffects.toArray(new EventKeyFrame[0]), new ParticleEventKeyFrame[0], timelineEvents.toArray(new EventKeyFrame[0]));
+            Animation anim = new Animation(ra.name, lengthTicks, loopMode, null, null, blendWeight, null, boneAnims.toArray(new BoneAnimation[0]), soundEffects.toArray(new EventKeyFrame[0]), new ParticleEventKeyFrame[0], timelineEvents.toArray(new EventKeyFrame[0]));
             result.put(ra.name, anim);
         }
         return result;
     }
 
     private static List<BoneKeyFrame> parseKeyframes(List<RawYsmModel.RawKeyframe> frames, boolean isRotation, AnimationExpressions expressions) {
-        List<RawBoneKeyFrame> builders = new ArrayList<>();
+        if (frames.isEmpty()) return List.of();
+        List<RawBoneKeyFrame> builders = new ArrayList<>(frames.size());
         for (RawYsmModel.RawKeyframe rk : frames) {
             RawBoneKeyFrame builder = new RawBoneKeyFrame();
             builder.startTick = rk.timestamp * 20.0f;

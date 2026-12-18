@@ -93,7 +93,11 @@ public final class ShowcaseServer {
     public static void register() {
         ServerPlayNetworking.registerGlobalReceiver(ToServer.TYPE, (packet, context) -> {
             ShowcaseServer state = SERVERS.get(context.server());
-            if (state != null) state.receive(context.player(), packet.message());
+            if (state != null) state.receive(context.player(), packet.message(), Dialect.CURRENT);
+        });
+        ServerPlayNetworking.registerGlobalReceiver(V17ToServer.TYPE, (packet, context) -> {
+            ShowcaseServer state = SERVERS.get(context.server());
+            if (state != null) state.receive(context.player(), packet.message(), Dialect.V17);
         });
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             if (!OpenYsmShowcase.isAvailable()) return;
@@ -240,15 +244,16 @@ public final class ShowcaseServer {
         return server.isDedicatedServer() || server.isPublished();
     }
 
-    private void receive(ServerPlayer player, Request request) {
-        if (!available() || !canSend(player) || player.connection.player != player
+    private void receive(ServerPlayer player, Request request, Dialect dialect) {
+        if (!available() || !canSend(player, dialect) || player.connection.player != player
                 || server.getPlayerList().getPlayer(player.getUUID()) != player) return;
         Peer peer = peers.get(player.getUUID());
         if (request instanceof Hello hello) {
-            hello(player, peer, hello);
+            if (peer != null && peer.connection == player.connection && peer.dialect != dialect) return;
+            hello(player, peer, hello, dialect);
             return;
         }
-        if (peer == null || peer.connection != player.connection || peer.player() != player) return;
+        if (peer == null || peer.dialect != dialect || peer.connection != player.connection || peer.player() != player) return;
         if (request instanceof Cosmetics || request instanceof RunFormAction || request instanceof Restore || request instanceof Select
                 || request instanceof MaidAct || request instanceof MaidValues || request instanceof MaidForm || request instanceof MaidSelect) {
             refreshSettings();
@@ -291,7 +296,7 @@ public final class ShowcaseServer {
         }
     }
 
-    private void hello(ServerPlayer player, Peer previous, Hello hello) {
+    private void hello(ServerPlayer player, Peer previous, Hello hello, Dialect dialect) {
         if (previous != null && previous.connection == player.connection) {
             if (previous.helloRate.take(System.nanoTime())) sendPolicy(previous);
             return;
@@ -299,6 +304,7 @@ public final class ShowcaseServer {
         if (previous != null) disconnect(previous.connection);
         refreshSettings();
         Peer peer = new Peer(player, files.saved.nextRevision());
+        peer.dialect = dialect;
         peer.maidModels = hello.maidModels() && MaidIntegration.supported();
         peer.mode = hello.localOnly() ? Mode.LOCAL : defaultMode;
         peer.kind = peer.mode == Mode.PUBLIC ? Kind.DEFAULT : Kind.VANILLA;
@@ -309,7 +315,10 @@ public final class ShowcaseServer {
         broadcast(peer, appearance(peer));
         // Some entities began tracking before the client negotiated the channel.
         for (Peer target : peers.values()) {
-            if (target != peer && tracks(peer, target)) send(peer, appearance(target));
+            if (target != peer && tracks(peer, target)) {
+                Reply visible = visibleTo(peer, target, appearance(target));
+                if (visible != null) send(peer, visible);
+            }
         }
         maids.initial(peer);
     }
@@ -442,6 +451,7 @@ public final class ShowcaseServer {
             if (snapshot != files.saved.snapshot(peer.id)) failRestore(peer, "restore_unavailable");
             else if (restored.content() == null) failRestore(peer, restored.failureStatus("restore_unavailable"));
             else if (!canChoose(peer)) failRestore(peer, "switch_denied");
+            else if (!restored.content().supports(peer)) failRestore(peer, "restore_unavailable");
             else {
                 var content = restored.content();
                 content.references++;
@@ -694,17 +704,19 @@ public final class ShowcaseServer {
     public static @Nullable Packet<? super ClientGamePacketListener> pairingAppearance(Entity entity, ServerPlayer viewer) {
         if (entity == viewer || entity.level() != viewer.level()) return null;
         ShowcaseServer state = SERVERS.get(viewer.level().getServer());
-        if (state == null || !state.available() || !canSend(viewer)) return null;
+        if (state == null || !state.available()) return null;
         Peer watcher = state.pairingPeer(viewer);
-        if (watcher == null) return null;
+        if (watcher == null || watcher.dialect == null || !canSend(viewer, watcher.dialect)) return null;
         Reply appearance;
         if (entity instanceof ServerPlayer target) {
             Peer owner = state.pairingPeer(target);
-            appearance = owner == null ? null : state.appearance(owner, owner.intent, target);
+            appearance = owner == null ? null : visibleTo(watcher, owner, state.appearance(owner, owner.intent, target));
         } else if (watcher.maidModels && MaidIntegration.isMaid(entity)) {
             appearance = state.maids.pairing(entity, watcher);
         } else return null;
-        return appearance == null ? null : ServerPlayNetworking.createClientboundPacket(new ToClient(appearance));
+        if (appearance == null) return null;
+        return ServerPlayNetworking.createClientboundPacket(watcher.dialect == Dialect.V17
+                ? new V17ToClient(appearance) : new ToClient(appearance));
     }
 
     private Peer pairingPeer(ServerPlayer player) {
@@ -1006,8 +1018,19 @@ public final class ShowcaseServer {
                 body == null ? ServerModelManager.resolveLegacyDirectoryId(saved.model()) : saved.model(), saved.texture(),
                 body == null ? "" : body.sha256(), body == null ? 0 : body.packedBytes(),
                 body == null ? 0 : body.unpackedBytes(), "", 0, 0, Map.of());
-        if (send(actor, new Inspection(requestId, look, "ok"))) {
-            inspections.put(actor, new ActiveInspection(requestId, owner, snapshot));
+        var pending = new ActiveInspection(requestId, owner, snapshot);
+        inspections.put(actor, pending);
+        if (body != null && actor.dialect == Dialect.V17) {
+            transfers.restoreSaved(saved, restored -> {
+                if (inspections.get(actor) != pending || !connected(actor)) return;
+                String reason = inspectionBlockReason(actor, pending);
+                if (reason != null) stopInspection(actor, reason);
+                else if (restored.content() == null) stopInspection(actor, restored.failureStatus("unavailable"));
+                else if (!restored.content().supports(actor)) stopInspection(actor, "incompatible");
+                else if (!send(actor, new Inspection(requestId, look, "ok"))) stopInspection(actor, null);
+            });
+        } else if (!send(actor, new Inspection(requestId, look, "ok"))) {
+            stopInspection(actor, null);
         }
     }
 
@@ -1085,9 +1108,17 @@ public final class ShowcaseServer {
         for (ServerPlayer player : PlayerLookup.tracking(peer.player())) {
             Peer viewer = peers.get(player.getUUID());
             if (viewer != null && viewer != peer && viewer.player() == player && player.level() == peer.player().level()) {
-                send(viewer, message);
+                Reply visible = visibleTo(viewer, peer, message);
+                if (visible != null) send(viewer, visible);
             }
         }
+    }
+
+    static @Nullable Reply visibleTo(Peer viewer, Peer owner, Reply message) {
+        if (viewer.dialect != Dialect.V17 || message instanceof Gone) return message;
+        if (owner.kind != Kind.CUSTOM || owner.content != null && owner.content.supports(viewer)) return message;
+        // Clear an earlier compatible reference and suppress its replacement's incremental events.
+        return message instanceof Appearance look ? new Gone(look.player(), look.revision()) : null;
     }
 
     Peer peer(UUID uuid) {
@@ -1157,14 +1188,16 @@ public final class ShowcaseServer {
         }
     }
 
-    private static boolean canSend(ServerPlayer player) {
+    private static boolean canSend(ServerPlayer player, Dialect dialect) {
         return player.connection != null && player.connection.isAcceptingMessages()
-                && ServerPlayNetworking.canSend(player, ToClient.TYPE);
+                && ServerPlayNetworking.canSend(player, dialect == Dialect.V17
+                ? V17ToClient.TYPE : ToClient.TYPE);
     }
 
     static boolean send(Peer peer, Reply message) {
-        if (!canSend(peer.player())) return false;
-        ServerPlayNetworking.send(peer.player(), new ToClient(message));
+        if (peer == null || peer.dialect == null || !canSend(peer.player(), peer.dialect)) return false;
+        if (peer.dialect == Dialect.V17) ServerPlayNetworking.send(peer.player(), new V17ToClient(message));
+        else ServerPlayNetworking.send(peer.player(), new ToClient(message));
         return true;
     }
 
@@ -1205,6 +1238,7 @@ public final class ShowcaseServer {
         long lastInspection;
         long intent;
         long revision;
+        @Nullable Dialect dialect;
         long lastPull;
         int activeDownloads;
         Mode mode = Mode.LOCAL;

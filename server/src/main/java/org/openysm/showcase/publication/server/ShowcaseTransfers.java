@@ -244,16 +244,28 @@ final class ShowcaseTransfers {
                 if (!last) return null;
                 String digest = HexFormat.of().formatHex(upload.digest.digest());
                 return digest.equals(upload.reuse.descriptor.sha256())
-                        ? new ShowcaseFiles.Validation(upload.reuse.descriptor, "published")
+                        ? new ShowcaseFiles.Validation(upload.reuse.descriptor, "published", "", null,
+                        upload.reuse.legacyCompatible)
                         : new ShowcaseFiles.Validation(null, "hash_mismatch");
             }
             if (upload.memoryBytes != 0) {
-                var result = ShowcaseFiles.validate(chunks, upload.offer);
+                var result = ShowcaseFiles.validate(chunks, upload.offer,
+                        upload.owner.dialect == Dialect.V17 ? LookPackage.Profile.V17 : LookPackage.Profile.CURRENT);
+                if (result.descriptor() != null) {
+                    result = new ShowcaseFiles.Validation(result.descriptor(), result.status(), result.detail(),
+                            result.verified(), upload.owner.dialect == Dialect.V17
+                                    || ShowcaseFiles.legacyCompatible(chunks, upload.offer));
+                }
                 if (result.descriptor() != null && !upload.cancelled) ShowcaseFiles.writeWindow(upload.path, 0, chunks);
                 return result;
             }
             ShowcaseFiles.writeWindow(upload.path, start, chunks);
-            return last && !upload.cancelled ? ShowcaseFiles.validate(upload.path, upload.offer) : null;
+            if (!last || upload.cancelled) return null;
+            var result = ShowcaseFiles.validate(upload.path, upload.offer,
+                    upload.owner.dialect == Dialect.V17 ? LookPackage.Profile.V17 : LookPackage.Profile.CURRENT);
+            return result.descriptor() == null ? result
+                    : new ShowcaseFiles.Validation(result.descriptor(), result.status(), result.detail(), result.verified(),
+                    upload.owner.dialect == Dialect.V17 || ShowcaseFiles.legacyCompatible(upload.path, upload.offer));
         } catch (IOException | RuntimeException e) {
             return new ShowcaseFiles.Validation(null, "io_error");
         }
@@ -288,6 +300,9 @@ final class ShowcaseTransfers {
             String route = upload.reuse != null ? "shared" : upload.memoryBytes != 0 ? "memory" : "file";
             logRejection(upload.offer, result.status(), route + ": " + result.detail(), server.now());
             stopUpload(peer, result.status());
+        } else if (peer.dialect == Dialect.V17 && !result.legacyCompatible()) {
+            // Deduplication proves byte ownership, not that the publisher can read those bytes.
+            stopUpload(peer, "incompatible");
         } else {
             // Only bytes received and verified for this connection can acquire a publication reference.
             Content content = contents.get(result.descriptor().sha256());
@@ -297,7 +312,7 @@ final class ShowcaseTransfers {
                 content = upload.reuse;
             } else {
                 if (content == null) {
-                    content = new Content(upload.path, result.descriptor());
+                    content = new Content(upload.path, result.descriptor(), result.legacyCompatible());
                     contents.put(result.descriptor().sha256(), content);
                     retireUpload(upload);
                 } else {
@@ -366,6 +381,7 @@ final class ShowcaseTransfers {
         Peer target = server.peer(request.target());
         String block = pullBlockReason(viewer, target, request, true);
         if (block == null && (target.content == null || server.hasLegacyOverride(target))) block = "unavailable";
+        if (block == null && !target.content.supports(viewer)) block = "incompatible";
         if (block == null && pullLimitReached(viewer, target.content.descriptor)) block = "busy";
         if (block != null) {
             server.send(viewer, new PullFailed(request.id(), block));
@@ -400,6 +416,7 @@ final class ShowcaseTransfers {
             String failure = activeBlockReason(download, true);
             if (failure != null) finish(download, failure);
             else if (restored.content() == null) finish(download, restored.failureStatus("unavailable"));
+            else if (!restored.content().supports(actor)) finish(download, "incompatible");
             else startDownload(download, restored.content());
         });
     }
@@ -682,6 +699,12 @@ final class ShowcaseTransfers {
         }
     }
 
+    Content verifiedContent(ShowcaseSavedLooks.Entry entry) {
+        Content known = contents.get(entry.body().sha256());
+        return known != null && known.descriptor.equals(entry.body())
+                && known.path.equals(files.saved.packagePath(entry.blob())) ? known : null;
+    }
+
     void restoreSaved(ShowcaseSavedLooks.Entry entry, Consumer<SavedRestore> completion) {
         Path path = files.saved.packagePath(entry.blob());
         if (!files.usableSavedPath(path)) {
@@ -696,7 +719,7 @@ final class ShowcaseTransfers {
         verifySaved(entry, checked -> {
             var body = entry.body();
             Content content = checked.verified() == null ? null
-                    : contents.computeIfAbsent(body.sha256(), ignored -> new Content(path, body));
+                    : contents.computeIfAbsent(body.sha256(), ignored -> new Content(path, body, checked.legacyCompatible()));
             completeRestore(new SavedRestore(content != null && content.descriptor.equals(body) ? content : null,
                     checked.status().equals("server_codec_unavailable")), completion);
         });
@@ -754,7 +777,11 @@ final class ShowcaseTransfers {
     private static ShowcaseFiles.Validation validateSaved(Path path, LookPackage.Descriptor body) {
         try {
             var verified = LookPackage.verifyBody(path, body.packedBytes(), body.unpackedBytes());
-            if (verified.descriptor().equals(body)) return new ShowcaseFiles.Validation(body, "verified", "", verified);
+            if (verified.descriptor().equals(body)) {
+                return new ShowcaseFiles.Validation(body, "verified", "", verified,
+                        ShowcaseFiles.legacyCompatible(path, new Offer(0, "", body.sha256(),
+                                body.packedBytes(), body.unpackedBytes(), "")));
+            }
         } catch (LookPackage.CodecUnavailable unavailable) {
             ShowcaseFiles.logCodecUnavailable(unavailable);
             return new ShowcaseFiles.Validation(null, "server_codec_unavailable");
@@ -977,11 +1004,17 @@ final class ShowcaseTransfers {
         // A new verified staging file is promoted before the first publication uses it.
         Path path;
         final LookPackage.Descriptor descriptor;
+        final boolean legacyCompatible;
         int references;
 
-        Content(Path path, LookPackage.Descriptor descriptor) {
+        Content(Path path, LookPackage.Descriptor descriptor, boolean legacyCompatible) {
             this.path = path;
             this.descriptor = descriptor;
+            this.legacyCompatible = legacyCompatible;
+        }
+
+        boolean supports(Peer viewer) {
+            return viewer.dialect != Dialect.V17 || legacyCompatible;
         }
     }
 

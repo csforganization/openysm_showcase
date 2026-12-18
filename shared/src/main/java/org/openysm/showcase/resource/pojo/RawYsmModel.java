@@ -127,9 +127,21 @@ public class RawYsmModel {
     public static class RawKeyframe {
         public float timestamp;
         public int interpolationMode; // 0: linear, 1: catmullrom
-        public Object[] postData = new Object[3];
-        public Object[] preData = new Object[3];
+        public Object[] postData;
+        public Object[] preData;
         public boolean hasPreData;
+
+        public RawKeyframe() {
+            postData = new Object[3];
+            preData = new Object[3];
+        }
+
+        /** Decoders already have the vectors. A continuous key has no incoming override. */
+        public RawKeyframe(Object[] post, Object[] pre) {
+            postData = post;
+            preData = pre;
+            hasPreData = pre != null;
+        }
     }
 
     public static class RawTimelineEvent {

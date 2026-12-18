@@ -99,6 +99,7 @@ public final class ShowcaseTransferPressureSmoke {
                 fixture.cancelAndReopen();
                 fixture.storageAndUpload(cycle);
                 if (cycle == 0) {
+                    fixture.crossVersion();
                     fixture.uploadThreshold();
                     fixture.concurrentAdmission();
                     fixture.uploadCredits();
@@ -729,6 +730,57 @@ public final class ShowcaseTransferPressureSmoke {
             } finally {
                 releaseWorkers.countDown();
             }
+        }
+
+        void crossVersion() throws Exception {
+            Peer owner = addPeer(), old = addPeer(), modern = addPeer();
+            owner.dialect = modern.dialect = Dialect.CURRENT;
+            old.dialect = Dialect.V17;
+            owner.kind = Kind.CUSTOM;
+            for (int width : new int[] { 2048, 2049 }) {
+                var model = pack(82, width, 1);
+                upload(owner, model);
+                var body = model.descriptor();
+                var look = new Appearance(owner.id, owner.revision, 1, Mode.PUBLIC, Kind.CUSTOM,
+                        "fixture", "skin0", body.sha256(), body.packedBytes(), body.unpackedBytes(), "", 0, 0, Map.of());
+                check(ShowcaseServer.visibleTo(modern, owner, look) == look, "v19 keeps the full appearance");
+                Reply visible = ShowcaseServer.visibleTo(old, owner, look);
+                if (width == 2048) {
+                    check(visible == look, "v17 sees compatible content published by v19");
+                } else {
+                    check(visible.equals(new Gone(owner.id, owner.revision)), "v17 clears the previous reference");
+                    check(ShowcaseServer.visibleTo(old, owner, new ModelEvent(owner.id, owner.revision, new float[0])) == null,
+                            "no event for a hidden model");
+                    long reads = transfers.ioStats().physicalWindows();
+                    transfers.pull(old, new Pull(1, owner.id, owner.revision), now);
+                    check(replies.get(old).remove().equals(new PullFailed(1, "incompatible"))
+                            && old.activeDownloads == 0 && transfers.ioStats().physicalWindows() == reads,
+                            "an explicit legacy pull opens no read window and sends no bytes");
+                    offer(old, model);
+                    var inbox = replies.get(old);
+                    sendUploadParts(old, model, (UploadPermit) inbox.remove(), 0);
+                    await(() -> !inbox.isEmpty());
+                    check(inbox.remove().equals(new UploadResult(old.intent, false, "incompatible"))
+                            && old.content == null, "deduplicated uploads cannot bypass the old reader profile");
+                    owner.content.path = files.preservePackage(owner.content.path);
+                    var entry = new ShowcaseSavedLooks.Entry("fixture", "skin0", files.preservedId(owner.content.path), body);
+                    check(files.saved.putMaid(owner.id, entry), "persist a v19-only maid body");
+                    withdraw(owner);
+                    transfers.close();
+                    check(files.close().get(5, TimeUnit.SECONDS), "close before cold v17 pull");
+                    reopen();
+                    var snapshot = files.saved.maidSnapshot(owner.id);
+                    transfers.pull(old, new Pull(2, owner.id, snapshot.revision(), 0, true), now);
+                    await(() -> !inbox.isEmpty());
+                    check(inbox.remove().equals(new PullFailed(2, "incompatible")) && old.activeDownloads == 0
+                            && transfers.ioStats().physicalWindows() == 0, "cold saved maid cannot leak a v19-only body");
+                    check(files.saved.removeMaid(owner.id), "retire saved v19 fixture");
+                    transfers.retireSaved(snapshot.entry());
+                }
+                if (owner.content != null) withdraw(owner);
+                await(() -> files.reservedBytes() == 0);
+            }
+            System.out.println("v17/v19 visibility, stale removal, zero-read pull and reuse checks passed.");
         }
 
         void sharedAfterRestart() throws Exception {

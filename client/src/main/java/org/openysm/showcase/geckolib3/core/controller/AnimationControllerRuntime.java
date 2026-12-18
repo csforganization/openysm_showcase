@@ -84,7 +84,7 @@ public class AnimationControllerRuntime<T extends AnimatableEntity<?>> implement
     }
 
     @Override
-    public void process(AnimationEvent<T> event, ExpressionEvaluator<AnimationContext<?>> evaluator, boolean isMoving) {
+    public void process(AnimationEvent<T> event, ExpressionEvaluator<AnimationContext<?>> evaluator, boolean playEffects) {
         if (this.animationEntries == null) {
             return;
         }
@@ -93,7 +93,7 @@ public class AnimationControllerRuntime<T extends AnimatableEntity<?>> implement
         float currentTick = event.currentTick;
         this.visitedEntries.clear();
         boolean transitioned = false;
-        while (evaluateTransitions(evaluator)) {
+        while (evaluateTransitions(evaluator, playEffects)) {
             transitioned = true;
             if (this.activeSlotCount != 0) {
                 break;
@@ -114,7 +114,7 @@ public class AnimationControllerRuntime<T extends AnimatableEntity<?>> implement
                 }
             }
             if (this.childController != null) {
-                this.childController.process(event, evaluator, isMoving);
+                this.childController.process(event, evaluator, playEffects);
                 return;
             }
             return;
@@ -122,7 +122,7 @@ public class AnimationControllerRuntime<T extends AnimatableEntity<?>> implement
         for (int slotIndex = 0; slotIndex < this.activeSlotCount; slotIndex++) {
             AnimationSlot slot = this.animationSlots.get(slotIndex);
             slot.getCondition().evaluate(evaluator);
-            slot.getResampler().process(currentTick, evaluator, isMoving && slot.getCondition().isActive());
+            slot.getResampler().process(currentTick, evaluator, playEffects && slot.getCondition().isActive());
         }
         if (this.needsRebuild) {
             for (int i2 = 0; i2 < this.activeSlotCount; i2++) {
@@ -234,7 +234,7 @@ public class AnimationControllerRuntime<T extends AnimatableEntity<?>> implement
         this.depth = depth;
     }
 
-    private boolean evaluateTransitions(ExpressionEvaluator<AnimationContext<?>> evaluator) {
+    private boolean evaluateTransitions(ExpressionEvaluator<AnimationContext<?>> evaluator, boolean playEffects) {
         if (this.currentEntry == null) {
             AnimationState nextState = this.animationEntries.getStates().get(this.animationEntries.getStateId());
             if (nextState == null) {
@@ -242,7 +242,7 @@ public class AnimationControllerRuntime<T extends AnimatableEntity<?>> implement
             }
             this.visitedEntries.add(nextState.getHashId());
             updateDisplayName(nextState.getName());
-            transitionToEntry(nextState, evaluator);
+            transitionToEntry(nextState, evaluator, playEffects);
             return true;
         }
         int activeCount = 0;
@@ -269,14 +269,14 @@ public class AnimationControllerRuntime<T extends AnimatableEntity<?>> implement
                     return false;
                 }
                 updateDisplayName(nextState2.getName());
-                transitionToEntry(nextState2, evaluator);
+                transitionToEntry(nextState2, evaluator, playEffects);
                 return true;
             }
         }
         return false;
     }
 
-    private void transitionToEntry(@Nullable AnimationState nextState, ExpressionEvaluator<AnimationContext<?>> evaluator) {
+    private void transitionToEntry(@Nullable AnimationState nextState, ExpressionEvaluator<AnimationContext<?>> evaluator, boolean playEffects) {
         if (nextState == null && this.currentEntry == null) {
             return;
         }
@@ -284,7 +284,7 @@ public class AnimationControllerRuntime<T extends AnimatableEntity<?>> implement
         evaluator.entity().setIsClientSide(true);
         if (this.currentEntry != null) {
             if (this.currentEntry.getSubName() != null && this.childController != null) {
-                this.childController.transitionToEntry(null, evaluator);
+                this.childController.transitionToEntry(null, evaluator, playEffects);
             }
             for (IValue value : this.currentEntry.getPostExpressions()) {
                 value.evalSafe(evaluator);
@@ -295,7 +295,7 @@ public class AnimationControllerRuntime<T extends AnimatableEntity<?>> implement
                 value.evalSafe(evaluator);
             }
             for (String str : nextState.getSoundEffects()) {
-                if (!StringUtils.isNoneBlank(str)) {
+                if (playEffects && StringUtils.isNotBlank(str)) {
                     this.playbackFlags.getAudioPlayerManager().playSound(evaluator.entity().geoInstance(), 0, str, false, null);
                 }
             }

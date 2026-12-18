@@ -21,16 +21,20 @@ public final class ModelOggTrack {
     private ModelOggTrack() {}
 
     public static void check(byte[] data) throws IOException {
-        check(data, 0);
+        check(data, 0, true);
+    }
+
+    public static void checkV17(byte[] data) throws IOException {
+        check(data, 0, false);
     }
 
     /** Checks an MXC Opus track against its declared per-channel PCM frames at 48 kHz. */
     public static void validateOpus(byte[] data, long pcmFrames) throws IOException {
         if (pcmFrames <= 0 || pcmFrames > (long) OPUS_RATE * MAX_SECONDS) throw invalid();
-        check(data, pcmFrames);
+        check(data, pcmFrames, false);
     }
 
-    private static void check(byte[] data, long pcmFrames) throws IOException {
+    private static void check(byte[] data, long pcmFrames, boolean extendedVorbis) throws IOException {
         boolean mxcOpus = pcmFrames > 0;
         ByteBuffer bytes = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
         int cursor = 0;
@@ -73,7 +77,13 @@ public final class ModelOggTrack {
                 // Vorbis and Opus identification packets each finish on the starting page.
                 int idBytes = bytes.get(lacingStart) & 0xff;
                 if (idBytes == 255) throw invalid();
-                maxGranule = (long) sampleRate(bytes, body, idBytes) * MAX_SECONDS;
+                int rate = sampleRate(bytes, body, idBytes);
+                maxGranule = (long) rate * MAX_SECONDS;
+                // A low-rate Vorbis track can run longer without exceeding the decoded sample
+                // count of a 30-minute 16 kHz track. Keep a hard one-hour ceiling even at 8 kHz.
+                if (extendedVorbis && rate < 16_000) {
+                    maxGranule = Math.min(16_000L * MAX_SECONDS, (long) rate * 3600);
+                }
                 if (mxcOpus) {
                     if (idBytes != 19 || !matches(bytes, body, OPUS_HEAD) || bytes.get(body + 18) != 0
                             || laces != 1 || flags != 2 || granule != 0) throw invalid();

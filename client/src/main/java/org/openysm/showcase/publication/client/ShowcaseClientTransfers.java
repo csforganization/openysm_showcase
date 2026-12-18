@@ -53,6 +53,7 @@ final class ShowcaseClientTransfers {
         void detachHash(String hash);
         long tickNow();
         String scope();
+        boolean legacyDialect();
         Limits limits();
         void uploadStatus(long intent, String status);
         void uploadSubmitted(long intent, String hash);
@@ -336,6 +337,7 @@ final class ShowcaseClientTransfers {
 
     private static String packingFailureStatus(Throwable failure) {
         if (failure instanceof LookPackage.CodecUnavailable) return "client_codec_unavailable";
+        if (failure instanceof LegacyCompatibilityRejected) return "compat_legacy_rejected";
         if (!(failure instanceof LookPackage.Rejected rejected)) return "pack_failed";
         return switch (rejected.problem()) {
             case AUDIO -> "pack_audio";
@@ -384,6 +386,18 @@ final class ShowcaseClientTransfers {
         boolean keep = false;
         try {
             var descriptor = LookPackage.pack(source, file, transfer.limits.packedLimit(), MAX_UNPACKED);
+            if (transfer.legacy) {
+                // Validate the exact generated frame against the previous parser before any Offer is sent.
+                try {
+                    var legacy = LookPackage.validate(file, descriptor.packedBytes(), descriptor.unpackedBytes(),
+                            LookPackage.Profile.V17);
+                    if (!descriptor.equals(legacy)) throw new LegacyCompatibilityRejected();
+                } catch (LookPackage.CodecUnavailable | LegacyCompatibilityRejected rejected) {
+                    throw rejected;
+                } catch (IOException rejected) {
+                    throw new LegacyCompatibilityRejected(rejected);
+                }
+            }
             if (transfer.cancelled) return null;
             keep = true;
             return new Packed(file, descriptor);
@@ -425,6 +439,11 @@ final class ShowcaseClientTransfers {
 
     private record Packed(Path file, LookPackage.Descriptor descriptor) {}
 
+    private static final class LegacyCompatibilityRejected extends IOException {
+        LegacyCompatibilityRejected() { super("Look package is not compatible with the previous official profile"); }
+        LegacyCompatibilityRejected(Throwable cause) { super("Look package is not compatible with the previous official profile", cause); }
+    }
+
     private static final class UploadTransfer {
         private final Connection connection;
         private final long intent;
@@ -432,6 +451,7 @@ final class ShowcaseClientTransfers {
         private final String label;
         private final String expectedSourceHash;
         private final Limits limits;
+        private final boolean legacy;
         private volatile boolean cancelled;
         private boolean acknowledged;
         private boolean offered;
@@ -445,6 +465,7 @@ final class ShowcaseClientTransfers {
 
         UploadTransfer(UploadOrder order, Limits limits) {
             connection = order.connection();
+            legacy = connection.legacyDialect();
             intent = order.intent();
             model = order.model();
             label = order.label();

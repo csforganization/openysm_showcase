@@ -139,12 +139,14 @@ final class ShowcaseMaidServer {
         var maid = loadedMaid(peer, request.maid());
         if (maid == null || !mayEdit(peer, maid)) return;
         MaidAppearance look = appearance(maid, files.saved.maidSnapshot(request.maid()));
-        if (!PlayerLookup.tracking(maid).contains(peer.player())) {
-            // An editor receipt does not grant a world reference or permission to pull.
-            look = new MaidAppearance(look.maid(), -1, look.revision(), look.model(), look.texture(),
-                    look.sha256(), look.packedBytes(), look.unpackedBytes(), look.mode(), look.playback());
-        }
-        send(peer, look);
+        sendVisible(peer, maid, editorReceipt(peer, maid, look), true);
+    }
+
+    private static MaidAppearance editorReceipt(Peer peer, TamableAnimal maid, MaidAppearance look) {
+        if (PlayerLookup.tracking(maid).contains(peer.player())) return look;
+        // An editor receipt does not grant a world reference or permission to pull.
+        return new MaidAppearance(look.maid(), -1, look.revision(), look.model(), look.texture(),
+                look.sha256(), look.packedBytes(), look.unpackedBytes(), look.mode(), look.playback());
     }
 
     void texture(Peer peer, MaidTexture request) {
@@ -446,7 +448,7 @@ final class ShowcaseMaidServer {
     @Nullable Reply pairing(Entity entity, Peer viewer) {
         if (!viewer.maidModels || !connected(viewer) || !(entity instanceof TamableAnimal maid) || !liveMaid(maid)
                 || maid.level() != viewer.player().level()) return null;
-        return appearance(maid, files.saved.maidSnapshot(maid.getUUID()));
+        return visible(viewer, maid, appearance(maid, files.saved.maidSnapshot(maid.getUUID())), false);
     }
 
     void initial(Peer viewer) {
@@ -455,7 +457,7 @@ final class ShowcaseMaidServer {
         for (UUID id : files.saved.maidSnapshots().keySet()) {
             TamableAnimal maid = loadedMaid(viewer, id);
             if (maid != null && PlayerLookup.tracking(maid).contains(player)) {
-                send(viewer, appearance(maid, files.saved.maidSnapshot(id)));
+                sendVisible(viewer, maid, appearance(maid, files.saved.maidSnapshot(id)), false);
             }
         }
     }
@@ -794,13 +796,47 @@ final class ShowcaseMaidServer {
                 Mode.PUBLIC, state);
     }
 
+    private void sendVisible(Peer viewer, TamableAnimal maid, Reply reply, boolean editor) {
+        Reply result = visible(viewer, maid, reply, editor);
+        if (result != null) send(viewer, result);
+    }
+
+    private @Nullable Reply visible(Peer viewer, TamableAnimal maid, Reply reply, boolean editor) {
+        if (viewer.dialect != LookProtocol.Dialect.V17 || reply instanceof MaidGone) return reply;
+        if (reply instanceof MaidAppearance look && look.sha256().isEmpty()) return reply;
+        UUID id = maid.getUUID();
+        Snapshot snapshot = files.saved.maidSnapshot(id);
+        if (snapshot == null || snapshot.entry().body() == null) return reply;
+        Content known = transfers.verifiedContent(snapshot.entry());
+        if (known != null && known.supports(viewer)) return reply;
+        if (!(reply instanceof MaidAppearance look)) return null;
+        // Gone means loss of tracking: the released editor deliberately retains its last preview.
+        // Only replace it with an empty receipt once incompatibility is known, never while pending:
+        // a v17 client rejects a different body at the same revision.
+        if (known != null) return look.withoutBody();
+        transfers.restoreSaved(snapshot.entry(), result -> {
+            if (result.content() == null || !connected(viewer) || !viewer.maidModels
+                    || loadedMaid(viewer, id) != maid || files.saved.maidSnapshot(id) != snapshot
+                    || !publicBody(snapshot) || liveRevision(id, snapshot) != look.revision()) return;
+            boolean canEdit = editor && mayEdit(viewer, maid);
+            if (!canEdit && !PlayerLookup.tracking(maid).contains(viewer.player())) return;
+            boolean compatible = result.content().supports(viewer);
+            if (compatible && !canEdit && !visibleTo(maid, viewer.player())) return;
+            // Rebuild from the current binding, including any playback updates during validation.
+            MaidAppearance current = appearance(maid, snapshot);
+            if (!compatible) current = current.withoutBody();
+            send(viewer, canEdit ? editorReceipt(viewer, maid, current) : current);
+        });
+        return new MaidGone(id, look.revision());
+    }
+
     /** Actor appearance receipts do not depend on client tracking. */
     private void broadcast(TamableAnimal maid, Reply reply, @Nullable Peer actor, boolean echoActor) {
-        if (actor != null && echoActor) send(actor, reply);
+        if (actor != null && echoActor) sendVisible(actor, maid, reply, true);
         for (ServerPlayer player : PlayerLookup.tracking(maid)) {
             Peer viewer = peers.apply(player.getUUID());
             if (viewer != null && viewer != actor && viewer.maidModels && viewer.player() == player && connected(viewer)
-                    && player.level() == maid.level()) send(viewer, reply);
+                    && player.level() == maid.level()) sendVisible(viewer, maid, reply, false);
         }
     }
 

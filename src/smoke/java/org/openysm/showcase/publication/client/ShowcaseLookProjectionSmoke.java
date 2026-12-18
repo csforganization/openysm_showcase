@@ -82,8 +82,8 @@ public final class ShowcaseLookProjectionSmoke {
             clip(badFrame).boneAnimations.getFirst().position.getFirst().preData[1] = Float.POSITIVE_INFINITY;
             rejects("animation value", () -> LookPackage.pack(badFrame, frame, LIMIT, LIMIT));
             var badPivot = sample(0f);
-            badPivot.mainEntity.mainModel.bones.getFirst().pivot[1] = 65_537f;
-            rejects("numeric value", () -> LookPackage.pack(badPivot, frame, LIMIT, LIMIT));
+        badPivot.mainEntity.mainModel.bones.getFirst().pivot[1] = 131_073f;
+        rejects("bone pivot", () -> LookPackage.pack(badPivot, frame, LIMIT, LIMIT));
             verifyPng(frame);
             verifyFullResolution(frame);
             System.out.println("SHOWCASE LOOK PROJECTION PASS");

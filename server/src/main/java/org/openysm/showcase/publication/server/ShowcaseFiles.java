@@ -259,8 +259,12 @@ final class ShowcaseFiles {
     }
 
     static Validation validate(Path path, Offer offer) {
+        return validate(path, offer, LookPackage.Profile.CURRENT);
+    }
+
+    static Validation validate(Path path, Offer offer, LookPackage.Profile profile) {
         try {
-            return verifyDescriptor(LookPackage.verifyBody(path, offer.packedBytes(), offer.unpackedBytes()), offer);
+            return verifyDescriptor(LookPackage.verifyBody(path, offer.packedBytes(), offer.unpackedBytes(), profile), offer);
         } catch (IOException | RuntimeException e) {
             return invalidPackage(e);
         }
@@ -268,10 +272,32 @@ final class ShowcaseFiles {
 
     /** The network decoder already allocated these chunks. Validate the same bytes without staging a copy. */
     static Validation validate(List<byte[]> chunks, Offer offer) {
+        return validate(chunks, offer, LookPackage.Profile.CURRENT);
+    }
+
+    static Validation validate(List<byte[]> chunks, Offer offer, LookPackage.Profile profile) {
         try (var source = new ChunkInput(chunks)) {
-            return verifyDescriptor(LookPackage.verifyBody(source, offer.packedBytes(), offer.unpackedBytes()), offer);
+            return verifyDescriptor(LookPackage.verifyBody(source, offer.packedBytes(), offer.unpackedBytes(), profile), offer);
         } catch (IOException | RuntimeException e) {
             return invalidPackage(e);
+        }
+    }
+
+    static boolean legacyCompatible(Path path, Offer offer) {
+        try {
+            return verifyDescriptor(LookPackage.verifyBody(path, offer.packedBytes(), offer.unpackedBytes(),
+                    LookPackage.Profile.V17), offer).descriptor() != null;
+        } catch (IOException | RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    static boolean legacyCompatible(List<byte[]> chunks, Offer offer) {
+        try (var source = new ChunkInput(chunks)) {
+            return verifyDescriptor(LookPackage.verifyBody(source, offer.packedBytes(), offer.unpackedBytes(),
+                    LookPackage.Profile.V17), offer).descriptor() != null;
+        } catch (IOException | RuntimeException ignored) {
+            return false;
         }
     }
 
@@ -335,9 +361,14 @@ final class ShowcaseFiles {
         }
     }
 
-    record Validation(LookPackage.Descriptor descriptor, String status, String detail, LookPackage.VerifiedBody verified) {
+    record Validation(LookPackage.Descriptor descriptor, String status, String detail, LookPackage.VerifiedBody verified,
+                      boolean legacyCompatible) {
+        Validation(LookPackage.Descriptor descriptor, String status, String detail, LookPackage.VerifiedBody verified) {
+            this(descriptor, status, detail, verified, false);
+        }
+
         Validation(LookPackage.Descriptor descriptor, String status, String detail) {
-            this(descriptor, status, detail, null);
+            this(descriptor, status, detail, null, false);
         }
 
         Validation(LookPackage.Descriptor descriptor, String status) {

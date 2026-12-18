@@ -10,6 +10,9 @@ import java.util.Map;
 
 public class Vector3v {
     private static final ThreadLocal<Map<ConstantKey, Vector3v>> CONSTANT_POOL = new ThreadLocal<>();
+    // A dense clip may contain millions of unique samples. Retain common vectors, not
+    // a second hash-table representation of the entire animation during assembly.
+    private static final int MAX_POOLED_VECTORS = 65_536;
 
     private final float x;
     private final float y;
@@ -36,6 +39,10 @@ public class Vector3v {
         Map<ConstantKey, Vector3v> pool = CONSTANT_POOL.get();
         if (pool == null) return new Vector3v(x, y, z);
         ConstantKey key = new ConstantKey(Float.floatToIntBits(x), Float.floatToIntBits(y), Float.floatToIntBits(z));
+        if (pool.size() >= MAX_POOLED_VECTORS) {
+            Vector3v existing = pool.get(key);
+            return existing != null ? existing : new Vector3v(x, y, z);
+        }
         return pool.computeIfAbsent(key, ignored -> new Vector3v(x, y, z));
     }
 

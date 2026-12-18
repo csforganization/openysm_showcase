@@ -60,7 +60,14 @@ public final class ShowcaseClient {
         ClientPlayNetworking.registerGlobalReceiver(ToClient.TYPE, (packet, context) -> {
             Session session = current;
             if (session != null && session.sender == context.responseSender() && session.live()
-                    && session.transportEligible()) {
+                    && session.transportEligible() && session.accepts(Dialect.CURRENT)) {
+                session.receive(packet.message());
+            }
+        });
+        ClientPlayNetworking.registerGlobalReceiver(V17ToClient.TYPE, (packet, context) -> {
+            Session session = current;
+            if (session != null && session.sender == context.responseSender() && session.live()
+                    && session.transportEligible() && session.accepts(Dialect.V17)) {
                 session.receive(packet.message());
             }
         });
@@ -190,7 +197,16 @@ public final class ShowcaseClient {
         if (current == null) return "unavailable";
         String selection = selectionStatus(current);
         if (!selection.isEmpty()) return selection;
-        return current.policy == null ? connectionStatus() : current.pullStatus;
+        if (current.policy == null) return connectionStatus();
+        return current.pullStatus;
+    }
+
+    /** This advisory must not displace a publication error or disable public mode. */
+    public static String compatibilityStatus() {
+        Session session = current;
+        if (session == null || !session.live() || session.usablePolicy() == null) return "";
+        if (session.dialect == Dialect.V17) return "compat_previous";
+        return session.newerServerVersion > VERSION ? "compat_newer" : "";
     }
 
     /** An advertised Fabric channel can take longer to become usable than Minecraft login. */
@@ -198,13 +214,17 @@ public final class ShowcaseClient {
         Session session = current;
         if (session == null || !session.transportEligible() || !session.live()) return "unavailable";
         if (session.policy != null) return "";
-        if (!ClientPlayNetworking.canSend(ToServer.TYPE)) return "appearance_channel_missing";
+        if (session.dialect() == null) return session.newerServerVersion() > VERSION
+                ? "appearance_server_newer" : "appearance_channel_missing";
         return session.helloAttempts < HELLO_FAST_ATTEMPTS ? "appearance_handshake" : "appearance_no_reply";
     }
 
     /** The model picker reports only the owner's selection, never another player's download. */
     public static String publicationStatus() {
-        return current == null || current.mode != Mode.PUBLIC && !isRestoringAppearance() ? "" : selectionStatus(current);
+        if (current == null || current.mode != Mode.PUBLIC && !isRestoringAppearance()) return "";
+        String selection = selectionStatus(current);
+        if (!selection.isEmpty()) return selection;
+        return compatibilityStatus();
     }
 
     private static String selectionStatus(Session session) {
@@ -480,6 +500,8 @@ public final class ShowcaseClient {
         private int selectAttempts;
         private int helloAttempts;
         private long nextHello;
+        private @Nullable Dialect dialect;
+        private int newerServerVersion;
         private boolean preview;
         private @Nullable Source ownSource;
         private @Nullable Source displayedOwnSource;
@@ -536,7 +558,35 @@ public final class ShowcaseClient {
         }
 
         private boolean canSendOnTransport() {
-            return live() && transportEligible() && ClientPlayNetworking.canSend(ToServer.TYPE);
+            return live() && transportEligible() && (dialect == null ? dialect() != null
+                    : ClientPlayNetworking.canSend(dialect == Dialect.V17 ? V17ToServer.TYPE : ToServer.TYPE));
+        }
+
+        private @Nullable Dialect dialect() {
+            if (dialect != null) return dialect;
+            if (ClientPlayNetworking.canSend(ToServer.TYPE)) return Dialect.CURRENT;
+            if (ClientPlayNetworking.canSend(V17ToServer.TYPE)) return Dialect.V17;
+            return null;
+        }
+
+        private boolean accepts(Dialect incoming) {
+            return dialect == incoming;
+        }
+
+        private int newerServerVersion() {
+            if (newerServerVersion != 0) return newerServerVersion;
+            try {
+                for (var id : ClientPlayNetworking.getSendable()) {
+                    if (!OpenYsmShowcase.MOD_ID.equals(id.getNamespace())) continue;
+                    String path = id.getPath();
+                    if (!path.startsWith("appearance_v") || !path.endsWith("_c2s")) continue;
+                    String version = path.substring("appearance_v".length(), path.length() - "_c2s".length());
+                    if (version.matches("[0-9]{1,9}")) newerServerVersion = Math.max(newerServerVersion, Integer.parseInt(version));
+                }
+            } catch (IllegalStateException ignored) {
+                // Channel discovery is unavailable before play negotiation or for malformed announcements.
+            }
+            return newerServerVersion;
         }
 
         private @Nullable Policy usablePolicy() {
@@ -550,7 +600,10 @@ public final class ShowcaseClient {
 
         @Override public boolean send(Request request) {
             if ((!(request instanceof Hello) && policy == null) || !canSendOnTransport()) return false;
-            sender.sendPacket(new ToServer(request));
+            Dialect selected = dialect();
+            dialect = selected;
+            if (selected == Dialect.V17) sender.sendPacket(new V17ToServer(request));
+            else sender.sendPacket(new ToServer(request));
             return true;
         }
         @Override public long tickNow() { return clock; }
@@ -558,6 +611,7 @@ public final class ShowcaseClient {
             String endpoint = remoteConnection ? address : "integrated";
             return policy == null || endpoint == null ? null : policy.serverScope() + "|" + endpoint;
         }
+        @Override public boolean legacyDialect() { return dialect() == Dialect.V17; }
         @Override public Limits limits() { return policy.limits(); }
         @Override public boolean valid(ShowcaseClientTransfers.Wanted wanted) {
             if (!live() || level == null || level != client.level) return false;
@@ -657,7 +711,7 @@ public final class ShowcaseClient {
             if (policy != null || clock < nextHello || !send(new Hello(ClientOnlyMode.isForced(), maids != null))) return;
             helloAttempts++;
             if (helloAttempts == HELLO_FAST_ATTEMPTS + 1) {
-                OpenYsmShowcase.LOGGER.warn("[Showcase] No policy received on appearance_v{} yet. Retrying at a lower rate.", VERSION);
+                OpenYsmShowcase.LOGGER.warn("[Showcase] No policy received on appearance_v{} yet. Retrying at a lower rate.", dialect.version());
             }
             nextHello = clock + (helloAttempts < HELLO_FAST_ATTEMPTS ? HELLO_FAST_INTERVAL : HELLO_RETRY_INTERVAL);
         }
@@ -1097,6 +1151,7 @@ public final class ShowcaseClient {
                 clearInspection();
             }
             if (!first) return;
+            newerServerVersion();
             String scope = scope();
             UUID account = client.getUser().getProfileId();
             if (scope != null && account != null) {

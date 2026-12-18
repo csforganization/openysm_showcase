@@ -169,6 +169,8 @@ public final class ShowcaseModeScreen extends Screen {
         if (currentStatus != null && !currentStatus.isBlank()) {
             y = drawBody(graphics, status(currentStatus), left, y, bottom);
         }
+        String compatibility = ShowcaseClient.compatibilityStatus();
+        if (!compatibility.isEmpty()) y = drawBody(graphics, status(compatibility), left, y, bottom);
         if (policy != null) {
             drawBody(graphics, text("mode.server_default", policy.defaultModel(), policy.defaultTexture()), left, y, bottom);
         }

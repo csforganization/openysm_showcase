@@ -362,7 +362,8 @@ public final class ModelCatalogScanner {
             String key = catalogKey(sourceGroup, modelId);
             if (!dir.equals(source) && keepExistingArchiveEntry(source, modelId, key, scan.next)) return;
             CachedModelMetadata previous = scan.previous.models.get(key);
-            SourceSnapshot current = snapshot(source, previous == null || scan.recheckContent ? null : previous.source, scan.snapshots);
+            SourceSnapshot current = snapshot(source, previous == null || scan.recheckContent ? null : previous.source,
+                    scan.snapshots, YSMFolderDeserializer.IMPORT_REVISION);
             ServerModelData cached = restoreCachedModel(modelId, previous, current, scan);
             if (cached != null) {
                 registerModel(key, modelId, cached, previous, current, scan);

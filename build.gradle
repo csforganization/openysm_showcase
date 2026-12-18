@@ -180,6 +180,20 @@ sourceSets {
 // Reference encoder for independent interoperability and malformed-frame fixtures.
 dependencies { smokeImplementation zstdApi }
 
+tasks.register('localModelCorpusTest', JavaExec) {
+    group = 'verification'
+    description = 'Check every model in a local source directory offline (-PmodelRoot=... -PmodelCount=...).'
+    dependsOn tasks.named('smokeClasses')
+    def libraries = sourceSets.smoke.runtimeClasspath
+    classpath = providers.gradleProperty('javaCodec').isPresent() ? libraries.filter { !it.name.startsWith('zstd-jni-') } : libraries
+    mainClass = 'org.openysm.showcase.model.LocalModelCorpusSmoke'
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    maxHeapSize = '5g'
+    jvmArgs '--enable-native-access=ALL-UNNAMED', '-Djava.awt.headless=true'
+    args providers.gradleProperty('modelRoot').getOrElse(''), providers.gradleProperty('modelCount').getOrElse('0'),
+            layout.projectDirectory.dir('client/src/main/resources/assets/openysm_showcase/builtin/default').asFile
+}
+
 ['java', 'missing', 'blocked', 'jni'].each { mode ->
     def checkCodec = tasks.register("modelZstd${mode.capitalize()}Test", JavaExec) {
         group = 'verification'
@@ -324,9 +338,9 @@ tasks.register('verifyStandaloneJar') {
 
 // The root Loom JAR is an internal regression fixture, not a distribution.
 def sideVersions = [
-    core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.17'),
-    client: providers.gradleProperty('showcaseClientVersion').orElse('1.2.3-dev.1+mc26.2'),
-    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.2-dev.1+mc26.2')
+    core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.18'),
+    client: providers.gradleProperty('showcaseClientVersion').orElse('1.2.3-dev.2+mc26.2'),
+    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.2-dev.2+mc26.2')
 ]
 def distributionTasks = ['client', 'server'].collect { side ->
     tasks.register("assembleShowcase${side.capitalize()}", Exec) {

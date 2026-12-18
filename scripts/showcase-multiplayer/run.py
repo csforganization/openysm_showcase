@@ -378,6 +378,8 @@ def main():
     mode.add_argument("--lan-split", action="store_true", help="Verify the client-only and co-installed integrated LAN host paths.")
     mode.add_argument("--release-smoke", action="store_true",
                       help="Verify an offline-mode dedicated server's isolated TCP 25565, same-build client and OP4.")
+    parser.add_argument("--compat-pair", choices=("v17-server", "v17-client", "current"),
+                        help="With --release-smoke, verify protocol selection and synthetic saved LOOK previews.")
     parser.add_argument("--free-camera-smoke", action="store_true",
                         help="With --release-smoke and --cfs-mods, replay Tweakeroo free camera and vanilla F5.")
     mode.add_argument("--appearance-handshake", choices=("late-policy", "older-server"),
@@ -444,6 +446,8 @@ def main():
     parser.add_argument("--evidence-dir", type=Path, help="Save the scenario, GameTest XML and I/O counters outside the temporary instance.")
     parser.add_argument("--keep-work", action="store_true", help="Retain the isolated instance and full logs for debugging.")
     args = parser.parse_args()
+    if args.compat_pair and (not args.release_smoke or args.cfs_mods):
+        parser.error("--compat-pair requires a standalone --release-smoke")
     if args.free_camera_smoke and not (args.release_smoke and args.cfs_mods):
         parser.error("--free-camera-smoke requires --release-smoke and --cfs-mods")
     if args.settings_only and not args.actions:
@@ -587,6 +591,28 @@ def export_evidence(work, destination):
     print(f"Showcase evidence: {destination}", flush=True)
 
 
+def seed_compatibility(host, signals, pair):
+    # Release 1.2.2 and v19 LOOK v5 vectors: 2x2 with short/long clips, then a
+    # 2049x1 white bitmap with no animation. No external models or user state.
+    frames = {17: '59534d4c0000000528b52ffd2467050200f4023f3333333f3333330764656661756c7400428003000104736b696e0202ff0001046d61696e010477616c6b013f80000600c1b64077c04140c26ef0002c01eb400952',
+              19: '59534d4c0000000528b52ffd24670d020004033f3333333f3333330764656661756c7400428003000104736b696e0202ff0001046d61696e010477616c6b0147afc800060040114027c16940ec6ef0002c017748b083',
+              2049: '59534d4c0000000528b52ffd64491fbd010074023f3333333f3333330764656661756c7400428003000104736b696e811001ff000000000000000005000000f0081c0424ec060fc012130d1d42'}
+    saved = host / 'world/openysm_showcase_server/saved-looks'
+    saved.mkdir(parents=True)
+    for version, encoded in frames.items():
+        if pair == 'v17-server' and version != 17:
+            continue
+        body = bytes.fromhex(encoded)
+        digest = hashlib.sha256(body).hexdigest()
+        blob = str(uuid.uuid4())
+        (saved / f'{blob}.look').write_bytes(body)
+        record = dict(model=f'fixture{version}', name=f'Probe{version}', texture='skin', blob=blob,
+                      body=dict(sha256=digest, packedBytes=len(body), unpackedBytes=8265 if version == 2049 else 103))
+        (saved / f'{uuid.uuid4()}.json').write_text(json.dumps(record), encoding='utf8')
+        (signals / f'hash-{version}').write_text(digest)
+    (signals / 'compat-pair').write_text(pair)
+
+
 def run_release_smoke(args, work, client, server, java_options, env, main_class, natives, assets, asset_index,
                       client_mod, server_mod, fixture, client_extras, server_extras, server_config):
     if (os.readlink("/proc/self/ns/net") == os.environ.get("OPENYSM_SHOWCASE_PARENT_NET_NS")
@@ -599,6 +625,12 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
     host, visitor = work / "server", work / account
     setup_instance(host, [server_mod, *server_extras], server_config)
     setup_instance(visitor, [client_mod, fixture, *client_extras])
+    if args.compat_pair:
+        seed_compatibility(host, signals, args.compat_pair)
+        from scenario import make_model
+        widths = (2048,) if args.compat_pair == 'v17-client' else (2048, 2049)
+        for width in widths:
+            make_model(visitor, name=f'width{width}', size=32, bitmap_width=width)
     (host / "eula.txt").write_text("eula=true\n")
     (host / "server.properties").write_text(
         "server-ip=127.0.0.1\nserver-port=25565\nonline-mode=false\nop-permission-level=4\n"
@@ -655,6 +687,11 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
                 proof = signals / "free-camera-report"
                 wait_for("Tweakeroo free camera, world body and restored first person", proof.is_file, watch, args.timeout)
                 free_camera = proof.read_text(encoding="utf-8")
+            if args.compat_pair:
+                wait_for("saved LOOK compatibility", (signals / 'compat-pass').is_file, watch, args.timeout)
+                if has_log('Upload rejected:'):
+                    raise RuntimeError('A locally incompatible fixture reached server-side upload validation')
+                free_camera += (signals / 'compat-pass').read_text() + '\n'
             marker(signals, "permit-stop")
             if server_process.wait(timeout=40) != 0 or not has_log(f"[{account}: Stopping the server]") or not has_log("All dimensions are saved"):
                 raise RuntimeError("The OP client did not stop and save the isolated server normally")
@@ -819,7 +856,8 @@ def run(args, work):
                 core = client_jar.read(client_core)
                 if server_metadata["id"] == "openysm_showcase_server":
                     server_core, = (item["file"] for item in server_metadata["jars"])
-                    if core != server_jar.read(server_core) and not args.appearance_handshake:
+                    if (core != server_jar.read(server_core) and not args.appearance_handshake
+                            and args.compat_pair not in ('v17-server', 'v17-client')):
                         raise RuntimeError("This fixture requires matching embedded cores; use --appearance-handshake to test independent TCP releases")
                 embedded_core = work / "fixture-compile-core.jar"
                 embedded_core.write_bytes(core)

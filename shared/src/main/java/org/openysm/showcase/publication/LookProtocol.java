@@ -17,8 +17,10 @@ import java.util.UUID;
 
 /** Versioned independently of Showcase’s directory transport and runtime package. */
 public final class LookProtocol {
-    // v17 receivers cannot materialize full-resolution or unnamed-bone LOOK v5 bodies.
-    public static final int VERSION = 18;
+    // v19 receivers accept authored clip names, durations, bone pivots and audio collections fixed here.
+    public static final int VERSION = 19;
+    /** Fixed compatibility floor: client 1.2.2 / server 1.2.1. Keep when adding later release dialects. */
+    public static final int V17_VERSION = 17;
     public static final int CHUNK_BYTES = 24 * 1024;
     public static final int PULL_WINDOW = 8;
     public static final int BYTES_PER_MB = 1 << 20;
@@ -44,6 +46,13 @@ public final class LookProtocol {
 
     public enum Mode { VANILLA, LOCAL, PUBLIC }
     public enum Kind { VANILLA, DEFAULT, DIRECTORY, CUSTOM, FORCED_DIRECTORY, FORCED_VANILLA }
+    public enum Dialect {
+        CURRENT(VERSION), V17(V17_VERSION);
+
+        private final int version;
+        Dialect(int version) { this.version = version; }
+        public int version() { return version; }
+    }
 
     private static final Mode[] MODES = Mode.values();
     private static final Kind[] KINDS = Kind.values();
@@ -175,7 +184,12 @@ public final class LookProtocol {
     /** Only a public mode carries a body. An empty digest references the server catalog. */
     public record MaidAppearance(UUID maid, int entityId, long revision, String model, String texture,
                                  String sha256, int packedBytes, int unpackedBytes, Mode mode,
-                                 Playback playback) implements Reply {}
+                                 Playback playback) implements Reply {
+        /** An authoritative empty appearance clears the v17 editor as well as the world binding. */
+        public MaidAppearance withoutBody() {
+            return new MaidAppearance(maid, entityId, revision, "", "", "", 0, 0, mode, Playback.EMPTY);
+        }
+    }
     public record MaidState(UUID maid, long revision, Playback playback) implements Reply {}
     public record MaidFormApplied(UUID maid, long revision, FormInput form) implements Reply {}
     public record MaidEventApplied(UUID maid, long revision, float[] arguments, boolean capture) implements Reply {
@@ -212,11 +226,29 @@ public final class LookProtocol {
         @Override public Type<ToServer> type() { return TYPE; }
     }
 
+    /** Release v17 wire channel. Its record schema is intentionally frozen at v17. */
+    public record V17ToServer(Request message) implements CustomPacketPayload {
+        public static final Type<V17ToServer> TYPE = new Type<>(Identifier.fromNamespaceAndPath(
+                OpenYsmShowcase.MOD_ID, "appearance_v" + V17_VERSION + "_c2s"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, V17ToServer> CODEC = StreamCodec.of(
+                (buf, payload) -> writeRequest(buf, payload.message), buf -> new V17ToServer(readRequest(buf)));
+        @Override public Type<V17ToServer> type() { return TYPE; }
+    }
+
     public record ToClient(Reply message) implements CustomPacketPayload {
         public static final Type<ToClient> TYPE = new Type<>(Identifier.fromNamespaceAndPath(OpenYsmShowcase.MOD_ID, "appearance_v" + VERSION + "_s2c"));
         public static final StreamCodec<RegistryFriendlyByteBuf, ToClient> CODEC = StreamCodec.of(
                 (buf, payload) -> writeReply(buf, payload.message), buf -> new ToClient(readReply(buf)));
         @Override public Type<ToClient> type() { return TYPE; }
+    }
+
+    /** Release v17 wire channel. Its reply schema is intentionally frozen at v17. */
+    public record V17ToClient(Reply message) implements CustomPacketPayload {
+        public static final Type<V17ToClient> TYPE = new Type<>(Identifier.fromNamespaceAndPath(
+                OpenYsmShowcase.MOD_ID, "appearance_v" + V17_VERSION + "_s2c"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, V17ToClient> CODEC = StreamCodec.of(
+                (buf, payload) -> writeReply(buf, payload.message), buf -> new V17ToClient(readReply(buf)));
+        @Override public Type<V17ToClient> type() { return TYPE; }
     }
 
     private static void writeRequest(FriendlyByteBuf b, Request request) {

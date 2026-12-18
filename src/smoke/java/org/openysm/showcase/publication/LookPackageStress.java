@@ -293,14 +293,41 @@ public final class LookPackageStress {
         track.position = track.rotation;
         reject(LookPackage.Problem.RESOURCE, () -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT));
 
-        // The writer emits the second channel's count before checking it. Wrap that prefix as
-        // a frame to require a resource decision before consuming nonexistent frame entries.
+        // Highly repetitive samples do not get extra allowance from the configured maximum.
+        // Even with a complete body, the actual compressed length must control both readers.
         var raw = new ByteArrayOutputStream();
         reject(LookPackage.Problem.RESOURCE,
                 () -> LookPackagePayload.write(new DataOutputStream(raw), () -> BODY_LIMIT - raw.size(), model));
-        byte[] truncated = frame(raw.toByteArray(), 20, false);
-        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.validate(new ByteArrayInputStream(truncated), truncated.length, BODY_LIMIT));
-        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.read(new ByteArrayInputStream(truncated), truncated.length, BODY_LIMIT));
+        byte[] tiny = frame(raw.toByteArray(), 20, false);
+        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.validate(new ByteArrayInputStream(tiny), tiny.length, BODY_LIMIT));
+        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.read(new ByteArrayInputStream(tiny), tiny.length, BODY_LIMIT));
+
+        // Real samples have distinct times. Require a dense animation to survive the entire
+        // new path without moving the v17 limit or depending on the writer's maxPacked.
+        track.rotation = new java.util.AbstractList<>() {
+            @Override public int size() { return 530_000; }
+            @Override public RawKeyframe get(int i) {
+                int bits = 0x3f000000 | ((i * 0x9e3779b9) >>> 9);
+                var key = new RawKeyframe(new Object[]{Float.intBitsToFloat(bits), 1f, -0f}, null);
+                key.timestamp = i / 20f;
+                return key;
+            }
+        };
+        track.position = Collections.emptyList();
+        var dense = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
+        check(dense.equals(LookPackage.verifyBody(target, dense.packedBytes(), dense.unpackedBytes()).descriptor()),
+                "dense current body is accepted by streaming validation");
+        try (var in = Files.newInputStream(target)) {
+            var copy = LookPackage.readExact(in, dense.packedBytes(), dense.unpackedBytes());
+            var decoded = copy.mainEntity.animationFiles.get("main").animations.get("resource").boneAnimations.getFirst().rotation;
+            check(decoded.size() == track.rotation.size() && decoded.getLast().timestamp == track.rotation.getLast().timestamp
+                    && Arrays.equals(decoded.getLast().postData, track.rotation.getLast().postData), "dense samples kept exactly");
+        }
+        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT, LookPackage.Profile.V17));
+        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT, LookPackage.Profile.V17));
+        // Even an arbitrarily large packed limit cannot admit an unbounded declared channel.
+        track.rotation = Collections.nCopies(3_000_000, frame);
+        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.pack(model, target, Integer.MAX_VALUE, BODY_LIMIT));
     }
 
     private static LookPackage.Descriptor checkSourceLimits(Path target) throws Exception {

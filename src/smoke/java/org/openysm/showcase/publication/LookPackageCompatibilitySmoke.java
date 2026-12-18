@@ -1,6 +1,10 @@
 package org.openysm.showcase.publication;
 
 import net.minecraft.resources.Identifier;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import io.netty.buffer.ByteBufUtil;
+import io.netty.buffer.Unpooled;
 import org.openysm.showcase.client.gui.ModelMetadataPresenter;
 import org.openysm.showcase.client.model.ModelAssemblyFactory;
 import org.openysm.showcase.publication.client.ShowcaseModels;
@@ -25,6 +29,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /** Synthetic projection and observer assembly checks invoked by the package smoke. */
 public final class LookPackageCompatibilitySmoke {
@@ -70,8 +75,110 @@ public final class LookPackageCompatibilitySmoke {
         // The observer assigns the authenticated package digest immediately before assembly.
         decoded.properties.sha256 = descriptor.sha256();
         checkObserver(decoded);
+        checkPeerProfiles(frame);
+        checkV17WireContract();
         checkLimits(local, frame);
         checkCachedAnimationsAndAttachments(frame);
+    }
+
+    private static void checkV17WireContract() {
+        var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
+        try {
+            check(LookProtocol.V17_VERSION == 17
+                            && LookProtocol.V17ToServer.TYPE.id().toString().equals("openysm_showcase:appearance_v17_c2s")
+                            && LookProtocol.V17ToClient.TYPE.id().toString().equals("openysm_showcase:appearance_v17_s2c"),
+                    "fixed v17 release channels");
+            LookProtocol.V17ToServer.CODEC.encode(buffer, new LookProtocol.V17ToServer(new LookProtocol.Hello(false, true)));
+            check(ByteBufUtil.hexDump(buffer).equals("000001"), "v17 Hello golden bytes");
+            buffer.clear();
+            UUID id = new UUID(1, 2);
+            LookProtocol.V17ToServer.CODEC.encode(buffer, new LookProtocol.V17ToServer(
+                    new LookProtocol.Pull(9, id, 300, 5, false)));
+            check(ByteBufUtil.hexDump(buffer).equals("040900000000000000010000000000000002ac020500"),
+                    "v17 Pull golden bytes");
+            buffer.clear();
+            LookProtocol.V17ToClient.CODEC.encode(buffer, new LookProtocol.V17ToClient(new LookProtocol.Gone(id, 9)));
+            check(ByteBufUtil.hexDump(buffer).equals("020000000000000001000000000000000209"), "v17 Gone golden bytes");
+            buffer.clear();
+            LookProtocol.V17ToClient.CODEC.encode(buffer, new LookProtocol.V17ToClient(new LookProtocol.MaidGone(id, 9)));
+            check(ByteBufUtil.hexDump(buffer).equals("0d0000000000000001000000000000000209"), "v17 MaidGone golden bytes");
+            buffer.clear();
+            var maid = new LookProtocol.MaidAppearance(id, 3, 9, "fixture", "skin", "ab".repeat(32), 128, 4096,
+                    LookProtocol.Mode.PUBLIC, new LookProtocol.Playback("dance", 2, 5, true, Map.of()));
+            var cleared = maid.withoutBody();
+            LookProtocol.V17ToClient.CODEC.encode(buffer, new LookProtocol.V17ToClient(cleared));
+            check(ByteBufUtil.hexDump(buffer).equals("0c00000000000000010000000000000002030902000000")
+                            && LookProtocol.V17ToClient.CODEC.decode(buffer).message().equals(cleared) && !buffer.isReadable(),
+                    "v17 empty editor receipt clears playback and body, not mode or revision");
+            buffer.clear();
+            // Generated with the official client 1.2.2 core, not the development encoder.
+            buffer.writeBytes(java.util.HexFormat.of().parseHex(
+                    "0000000000000000010000000000000002018080800404040210000764656661756c7404736b696e00010100"));
+            var policy = new LookProtocol.Policy(id, new LookProtocol.Limits(true, 8 << 20, 4, 4, 2, 16),
+                    "default", "skin", false, LookProtocol.Mode.LOCAL, true, LookProtocol.Mode.VANILLA);
+            check(LookProtocol.V17ToClient.CODEC.decode(buffer).message().equals(policy) && !buffer.isReadable(),
+                    "v17 explicit 8 MiB policy survives newer defaults");
+        } finally { buffer.release(); }
+    }
+
+    private static void checkPeerProfiles(Path currentFrame) throws Exception {
+        var current = sample();
+        var currentDescriptor = LookPackage.pack(current, currentFrame, LIMIT, LIMIT);
+        check(LookPackage.validate(currentFrame, currentDescriptor.packedBytes(), currentDescriptor.unpackedBytes(),
+                        LookPackage.Profile.CURRENT).equals(currentDescriptor),
+                "the current peer profile accepts the current LOOK body");
+        check(LookPackage.validate(currentFrame, currentDescriptor.packedBytes(), currentDescriptor.unpackedBytes(),
+                        LookPackage.Profile.V17).equals(currentDescriptor),
+                "logical atlas units are not charged as physical pixels by v17");
+
+        for (int side : new int[] {2048, 2049, 4096, 16384, 16385}) {
+            for (boolean wide : new boolean[] {true, false}) {
+                var model = baseModel();
+                var skin = model.mainEntity.textures.get("skin");
+                skin.width = wide ? side : 1;
+                skin.height = wide ? 1 : side;
+                skin.data = new byte[4 * side];
+                var d = LookPackage.pack(model, currentFrame, LIMIT, LIMIT);
+                check(LookPackage.verifyBody(currentFrame, d.packedBytes(), d.unpackedBytes()).descriptor().equals(d),
+                        "current LOOK preserves full resolution");
+                try {
+                    LookPackage.validate(currentFrame, d.packedBytes(), d.unpackedBytes(), LookPackage.Profile.V17);
+                    check(side <= 2048, "v17 accepted an oversized bitmap");
+                } catch (LookPackage.Rejected failure) {
+                    check(side > 2048 && failure.problem() == LookPackage.Problem.TEXTURE, "v17 bitmap boundary");
+                }
+            }
+        }
+
+        var previous = baseModel();
+        previous.mainEntity.animationFiles.put("main", animation("walk", 1));
+        var oldDescriptor = LookPackage.pack(previous, currentFrame, LIMIT, LIMIT, LookPackage.Profile.V17);
+        check(LookPackage.validate(currentFrame, oldDescriptor.packedBytes(), oldDescriptor.unpackedBytes(),
+                        LookPackage.Profile.V17).equals(oldDescriptor)
+                        && LookPackage.validate(currentFrame, oldDescriptor.packedBytes(), oldDescriptor.unpackedBytes(),
+                        LookPackage.Profile.CURRENT).equals(oldDescriptor),
+                "a v17-compatible body remains readable by both profiles");
+
+        var longClip = baseModel();
+        longClip.mainEntity.animationFiles.put("main", animation("idle", 90_000));
+        var longDescriptor = LookPackage.pack(longClip, currentFrame, LIMIT, LIMIT, LookPackage.Profile.CURRENT);
+        boolean rejected = false;
+        try {
+            LookPackage.validate(currentFrame, longDescriptor.packedBytes(), longDescriptor.unpackedBytes(),
+                    LookPackage.Profile.V17);
+        } catch (IOException expected) { rejected = true; }
+        check(rejected, "v17 rejects a current-only long idle clip");
+        for (var name : List.of("", " ", ".", "..")) {
+            var model = baseModel();
+            var bone = new RawBone();
+            bone.name = name;
+            model.mainEntity.mainModel.bones.add(bone);
+            var body = LookPackage.pack(model, currentFrame, LIMIT, LIMIT);
+            try {
+                LookPackage.validate(currentFrame, body.packedBytes(), body.unpackedBytes(), LookPackage.Profile.V17);
+                throw new AssertionError("v17 must reject nonstandard bone keys");
+            } catch (IOException expected) { check(expected.getMessage().contains("bone"), "rejected bone key"); }
+        }
     }
 
     private static RawYsmModel sample() {

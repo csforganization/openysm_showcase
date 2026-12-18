@@ -111,8 +111,6 @@ public class JsonAnimationUtils {
             }
         }
 
-        customInstructionKeyframes.sort(Comparator.comparingDouble(EventKeyFrame::getStartTick));
-
         for (Map.Entry<String, JsonElement> bone : getBones(animationJsonObject)) {
             List<RawBoneKeyFrame> rotationKeyFrames = Lists.newArrayList();
             List<RawBoneKeyFrame> positionKeyFrames = Lists.newArrayList();

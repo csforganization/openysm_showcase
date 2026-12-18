@@ -769,40 +769,25 @@ public class YSMBinaryDeserializer implements AutoCloseable{
         if (keyframeCount == 0) return;
 
         for (int i = 0; i < keyframeCount; i++) {
-            RawYsmModel.RawKeyframe kf = new RawYsmModel.RawKeyframe();
-            kf.timestamp = reader.readFloat() / 20.0f;
-            kf.interpolationMode = reader.readVarInt();
-
-            Object[] firstData = new Object[3];
-            for (int j = 0; j < 3; j++) {
-                byte datatype = reader.readByte();
-                if (datatype == 0x01) {
-                    firstData[j] = reader.readFloat();
-                } else if (datatype == 0x02) {
-                    firstData[j] = reader.readString();
-                }
-            }
-
-            kf.hasPreData = reader.readVarInt() > 0;
-            if (kf.hasPreData) {
-                for (int j = 0; j < 3; j++) {
-                    byte datatype = reader.readByte();
-                    if (datatype == 0x01) {
-                        kf.postData[j] = reader.readFloat();
-                    } else if (datatype == 0x02) {
-                        kf.postData[j] = reader.readString();
-                    }
-                }
-
-                kf.preData = firstData;
-                kf.hasPreData = true;
-            } else {
-
-                kf.postData = firstData;
-                kf.hasPreData = false;
-            }
+            float timestamp = reader.readFloat() / 20.0f;
+            int interpolation = reader.readVarInt();
+            Object[] first = readKeyVector();
+            boolean hasPre = reader.readVarInt() > 0;
+            var kf = new RawYsmModel.RawKeyframe(hasPre ? readKeyVector() : first, hasPre ? first : null);
+            kf.timestamp = timestamp;
+            kf.interpolationMode = interpolation;
             channel.add(kf);
         }
+    }
+
+    private Object[] readKeyVector() {
+        Object[] data = new Object[3];
+        for (int j = 0; j < data.length; j++) {
+            byte datatype = reader.readByte();
+            if (datatype == 0x01) data[j] = reader.readFloat();
+            else if (datatype == 0x02) data[j] = reader.readString();
+        }
+        return data;
     }
 
     private void parseAnimationControllers(List<RawYsmModel.RawAnimationControllerFile> targetList, boolean readName) {

@@ -7,6 +7,8 @@ import org.openysm.showcase.geckolib3.core.molang.value.IValue;
 import it.unimi.dsi.fastutil.objects.ReferenceArrayList;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 
 public class Animation {
@@ -59,6 +61,9 @@ public class Animation {
         this.blendWeight = blendWeight;
         this.override = overridePrevAnim;
         this.boneAnimations = ReferenceArrayList.wrap(boneAnimations);
+        // Both executors advance a single cursor. Preserve author order for events on the same tick.
+        Arrays.sort(soundKeyFrames, Comparator.comparingDouble(EventKeyFrame::getStartTick));
+        Arrays.sort(customInstructionKeyframes, Comparator.comparingDouble(EventKeyFrame::getStartTick));
         this.soundKeyFrames = ReferenceArrayList.wrap(soundKeyFrames);
         this.particleKeyFrames = ReferenceArrayList.wrap(particleKeyFrames);
         this.customInstructionKeyframes = ReferenceArrayList.wrap(customInstructionKeyframes);

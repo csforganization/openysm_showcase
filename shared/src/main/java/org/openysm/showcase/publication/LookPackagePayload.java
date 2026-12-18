@@ -35,7 +35,6 @@ final class LookPackagePayload {
     private static final int FACE_BYTES = (3 + 4 * 3 + 2 * 4) * Float.BYTES;
     private static final int MAX_BONE_NAME_REFS = 1024;
     private static final int MAX_SOUND_BYTES = 4 * 1024 * 1024;
-    private static final int MAX_TOTAL_SOUND_BYTES = 8 * 1024 * 1024;
     private static final int MAX_LOCALE_BYTES = 128;
     private static final int MAX_METADATA_KEY_BYTES = 1024;
     private static final int MAX_METADATA_TEXT_BYTES = 8192;
@@ -48,10 +47,15 @@ final class LookPackagePayload {
     private static final int CUBE_BYTES = 128;
     // RawFace owns seven float arrays and a vertex array; baking adds quads and native vertex data.
     private static final int FACE_RESOURCE_BYTES = 576;
-    // RawKeyframe owns two arrays and boxed components. Playback adds a builder, a keyframe,
+    // A continuous key owns one vector; retain the conservative charge for assembly overhead.
+    // Playback adds a builder, a keyframe,
     // a vector and its possible constant-pool entry, plus references in three collections.
     private static final int KEYFRAME_BYTES = 384;
     private static final int PRE_VECTOR_BYTES = 128;
+    // Only animation samples may use the extension. Tie it to actual transfer bytes so
+    // tiny, highly compressible inputs cannot claim the full allowance. No wire change.
+    private static final long MAX_KEY_EXTENSION = 768L << 20;
+    private static final Float ZERO = 0f, ONE = 1f;
     private static final int INITIAL_LIST_CAPACITY = 256;
 
     private static final float MAX_COORDINATE = 65536f;
@@ -62,6 +66,7 @@ final class LookPackagePayload {
     private final IntSupplier remaining;
     private final boolean materialize;
     private final boolean validating;
+    private final LookPackage.Profile profile;
     private final byte[] transferBuffer;
     private final TextReader textReader;
     private final TextWriter textWriter;
@@ -70,16 +75,19 @@ final class LookPackagePayload {
     private int structuralNameChars;
     private final Map<String, Integer> writtenBoneNames;
     private final List<String> readBoneNames;
-    private long scanFaces;
+    private long pixels, localTextureBytes, scanFaces;
     private long resourceBytes = RESOURCE_BYTES;
+    private long keyAllowance;
     private int soundBytes;
     private final LookPackageExpression sources = new LookPackageExpression();
 
-    private LookPackagePayload(DataInputStream in, DataOutputStream out, IntSupplier remaining, boolean materialize) {
+    private LookPackagePayload(DataInputStream in, DataOutputStream out, IntSupplier remaining, boolean materialize,
+                               LookPackage.Profile profile) {
         this.in = in;
         this.out = out;
         this.remaining = remaining;
         this.materialize = materialize;
+        this.profile = profile;
         this.validating = in != null && !materialize;
         transferBuffer = validating ? new byte[8192] : null;
         textReader = in == null ? null : new TextReader();
@@ -89,16 +97,45 @@ final class LookPackagePayload {
         readBoneNames = in == null ? null : new ArrayList<>();
     }
 
-    static void write(DataOutputStream out, IntSupplier remaining, RawYsmModel model) throws IOException {
+    private static long keyExtension(LookPackage.Profile profile, int packedBytes) {
+        if (profile != LookPackage.Profile.CURRENT) return 0;
+        return Math.min(MAX_KEY_EXTENSION, 24L * Math.max(0, packedBytes - (1 << 20)));
+    }
+
+    // The final compressed length is only known after the frame is closed. Return the
+    // minimum extension actually needed, not the total amount of keyframe data.
+    static long write(DataOutputStream out, IntSupplier remaining, RawYsmModel model,
+                      LookPackage.Profile profile) throws IOException {
         try {
-            new LookPackagePayload(null, out, remaining, false).model(model);
+            var writer = new LookPackagePayload(null, out, remaining, false, profile);
+            long maximum = keyExtension(profile, Integer.MAX_VALUE);
+            writer.keyAllowance = maximum;
+            writer.model(model);
+            return Math.max(0, maximum - writer.keyAllowance - writer.resourceBytes);
         } catch (NullPointerException | IllegalArgumentException e) {
             throw new IOException("Look package: invalid local model", e);
         }
     }
 
+    static void write(DataOutputStream out, IntSupplier remaining, RawYsmModel model) throws IOException {
+        checkExtension(write(out, remaining, model, LookPackage.Profile.CURRENT), 0);
+    }
+
+    static void checkExtension(long required, int packedBytes) throws IOException {
+        if (required > keyExtension(LookPackage.Profile.CURRENT, packedBytes)) {
+            throw rejected(Problem.RESOURCE, "decoded resource budget exceeded at keyframes");
+        }
+    }
+
+    static RawYsmModel read(DataInputStream in, IntSupplier remaining, boolean materialize,
+                            LookPackage.Profile profile, int packedBytes) throws IOException {
+        var reader = new LookPackagePayload(in, null, remaining, materialize, profile);
+        reader.keyAllowance = keyExtension(profile, packedBytes);
+        return reader.model(new RawYsmModel());
+    }
+
     static RawYsmModel read(DataInputStream in, IntSupplier remaining, boolean materialize) throws IOException {
-        return new LookPackagePayload(in, null, remaining, materialize).model(new RawYsmModel());
+        return read(in, remaining, materialize, LookPackage.Profile.CURRENT, 0);
     }
 
     private RawYsmModel model(RawYsmModel model) throws IOException {
@@ -339,22 +376,28 @@ final class LookPackagePayload {
         }
         if (size < 4) throw rejected(Problem.AUDIO, "truncated Ogg asset");
         soundBytes += size;
-        if (soundBytes > MAX_TOTAL_SOUND_BYTES) throw invalid("total sound byte limit exceeded");
+        if (soundBytes > profile.maxTotalSoundBytes) throw invalid("total sound byte limit exceeded");
         spendResources(2L * size, "sound bytes");
-        // The server streams encoded tracks. The clients check Ogg packet bounds before audio use.
+        // v17 observers enforce a shorter duration even for low-rate Vorbis. Check one
+        // bounded track at a time for that profile; never retain its data during verification.
         if (out != null) {
             checkSound(data);
             out.write(data);
             return data;
+        }
+        if (validating && profile == LookPackage.Profile.V17) {
+            checkSound(readBytes(size));
+            return null;
         }
         byte[] sound = mediaBytes(size);
         if (materialize) checkSound(sound);
         return sound;
     }
 
-    private static void checkSound(byte[] data) throws IOException {
+    private void checkSound(byte[] data) throws IOException {
         try {
-            ModelOggTrack.check(data);
+            if (profile == LookPackage.Profile.V17) ModelOggTrack.checkV17(data);
+            else ModelOggTrack.check(data);
         } catch (IOException e) {
             throw rejected(Problem.AUDIO, "invalid or out-of-bounds Ogg stream");
         }
@@ -401,14 +444,14 @@ final class LookPackagePayload {
         if (raw == null) throw invalid("missing main geometry");
         String identifier = name(orEmpty(raw.identifier), true, "geometry identifier");
         // Atlas dimensions describe authored UV space. Pixel allocation uses the texture's own dimensions.
-        float width = number(raw.textureWidth, Float.MIN_NORMAL, Float.MAX_VALUE, "geometry texture width");
-        float height = number(raw.textureHeight, Float.MIN_NORMAL, Float.MAX_VALUE, "geometry texture height");
-        float boundsWidth = finite(raw.visibleBoundsWidth, "visible bounds width");
-        float boundsHeight = finite(raw.visibleBoundsHeight, "visible bounds height");
+        float width = number(raw.textureWidth, Float.MIN_NORMAL, profile.maxAtlasDimension, "geometry texture width");
+        float height = number(raw.textureHeight, Float.MIN_NORMAL, profile.maxAtlasDimension, "geometry texture height");
+        float boundsWidth = number(raw.visibleBoundsWidth, -profile.maxBounds, profile.maxBounds, "visible bounds width");
+        float boundsHeight = number(raw.visibleBoundsHeight, -profile.maxBounds, profile.maxBounds, "visible bounds height");
         int offsets = count(raw.visibleBoundsOffset == null ? 0 : raw.visibleBoundsOffset.length, 3, 4, "bounds offsets");
-        float[] offset = vector(raw.visibleBoundsOffset, offsets, "visible bounds offset", Float.MAX_VALUE);
+        float[] offset = vector(raw.visibleBoundsOffset, offsets, "visible bounds offset", profile.maxBounds);
         // Two possibly empty names, six floats, and the cube count.
-        List<RawBone> bones = list(raw.bones, 27, BONE_BYTES, "bones", this::bone);
+        List<RawBone> bones = list(raw.bones, profile.allowEmptyBoneName ? 27 : 28, BONE_BYTES, "bones", this::bone);
         checkParents(bones);
         if (in != null) {
             raw.modelType = type;
@@ -427,9 +470,10 @@ final class LookPackagePayload {
         if (in != null) raw = new RawBone();
         // An unnamed bone is real geometry. An empty parent is always the root sentinel,
         // never a reference to that bone (see checkParents and the local mesh mapper).
-        String name = boneName(text(raw.name, MAX_NAME_BYTES), "bone name");
-        String parent = checkNameCharacters(text(orEmpty(raw.parentName), MAX_NAME_BYTES), "parent bone");
-        float[] pivot = vector(raw.pivot, 3);
+        String name = boneName(text(raw.name, MAX_NAME_BYTES), "bone name", profile.allowEmptyBoneName);
+        String parent = profile == LookPackage.Profile.V17 ? name(orEmpty(raw.parentName), true, "parent bone")
+                : checkNameCharacters(text(orEmpty(raw.parentName), MAX_NAME_BYTES), "parent bone");
+        float[] pivot = vector(raw.pivot, 3, "bone pivot", profile.maxBonePivot);
         float[] rotation = vector(raw.rotation, 3);
         List<RawCube> boneCubes = list(raw.cubes, Integer.MAX_VALUE, 1, CUBE_BYTES, "cubes", !validating, this::cube);
         if (in != null) {
@@ -548,15 +592,26 @@ final class LookPackagePayload {
     private Pixels pixels(int width, int height, int format, byte[] data, long geometryFaces) throws IOException {
         width = dimension(width);
         height = dimension(height);
-        // LOOK stores literal RGBA. Bound that storage by the remaining frame before
-        // narrowing or allocating, not by a second pixel cap or the object graph budget.
+        // Check in pixels before multiplying by four: a hostile width * height * 4
+        // can even overflow a long. v17 additionally charged all pixels to its object budget.
         long area = (long) width * height;
         if (area > remaining.getAsInt() / 4) throw rejected(Problem.SIZE, "unpacked size limit exceeded");
+        pixels += area;
+        if (profile.maxTexturePixels > 0 && pixels > profile.maxTexturePixels) {
+            throw rejected(Problem.TEXTURE, "total texture pixel limit exceeded");
+        }
         int bytes = (int) (area * 4);
+        if (profile.maxLocalTextureBytes > 0 && out != null && data != null) {
+            localTextureBytes += data.length;
+            if (localTextureBytes > profile.maxLocalTextureBytes) {
+                throw rejected(Problem.TEXTURE, "total local texture byte limit exceeded");
+            }
+        }
         long prefixCells = ((width + 7L) / 8 + 1) * ((height + 7L) / 8 + 1);
         // The alpha scanner visits each base texture for each face and may walk UV edges.
         long scanWork = geometryFaces * (8 + (width + height) / 64);
-        spendResources(16 * prefixCells + scanWork + 256, "texture indexing");
+        spendResources((profile.maxTexturePixels > 0 ? 13 * area : 0) + 16 * prefixCells + scanWork + 256,
+                profile.maxTexturePixels > 0 ? "texture data" : "texture indexing");
         if (out != null) {
             LookPackageTextures.writeRgba(out, width, height, format, data, bytes);
             return new Pixels(width, height, null);
@@ -614,7 +669,7 @@ final class LookPackagePayload {
 
     private RawAnimation animation(RawAnimation raw) throws IOException {
         if (in != null) raw = new RawAnimation();
-        String name = name(raw.name, false, "animation name");
+        String name = clipName(raw.name, false);
         // Bits 0–1 are the loop mode, bit 2 denotes indefinite duration,
         // and bits 3–4 select the blend weight type (0 absent, 1 float, 2 expression).
         int blendType = 0;
@@ -626,7 +681,8 @@ final class LookPackagePayload {
         }
         int flags = choice(raw.loopMode | bit(raw.length == Float.POSITIVE_INFINITY, 4) | (blendType << 3),
                 0, 23, "animation flags");
-        float length = (flags & 4) != 0 ? Float.POSITIVE_INFINITY : time(raw.length);
+        float length = (flags & 4) != 0 ? Float.POSITIVE_INFINITY
+                : number(raw.length, 0f, profile.maxClipSeconds, "animation time");
         Object blend = switch (flags >>> 3) {
             case 1 -> number(raw.blendWeight instanceof Float value ? value : 0f,
                     -MAX_COORDINATE, MAX_COORDINATE, "animation value");
@@ -711,9 +767,9 @@ final class LookPackagePayload {
         return name;
     }
 
-    private String boneName(String value, String field) throws IOException {
+    private String boneName(String value, String field, boolean allowEmpty) throws IOException {
         // Bone identifiers are literal map keys, not filesystem paths.
-        return structuralName(checkNameCharacters(value, field));
+        return structuralName(allowEmpty ? checkNameCharacters(value, field) : checkName(value, false, field));
     }
 
     // Even tokens carry a literal UTF-8 byte count. Odd tokens carry a backward reference.
@@ -730,7 +786,7 @@ final class LookPackagePayload {
             if (length > MAX_NAME_BYTES) throw invalid("invalid text length");
             requireBytes(length);
             spendText(length, false);
-            name = boneName(textReader.read(in, length, true), "animated bone name");
+            name = boneName(textReader.read(in, length, true), "animated bone name", profile.allowEmptyBoneName);
             if (readBoneNames.size() < MAX_BONE_NAME_REFS) readBoneNames.add(name);
             return name;
         }
@@ -738,31 +794,38 @@ final class LookPackagePayload {
         if (ref != null) {
             writeVarint((ref << 1) | 1);
         } else {
-            boneName(name, "animated bone name");
+            boneName(name, "animated bone name", profile.allowEmptyBoneName);
             writeText(name, MAX_NAME_BYTES, false, true);
             if (writtenBoneNames.size() < MAX_BONE_NAME_REFS) writtenBoneNames.put(name, writtenBoneNames.size());
         }
         return name;
     }
 
+    private void spendKeyResources(long bytes) throws IOException {
+        long extra = Math.min(keyAllowance, bytes);
+        keyAllowance -= extra;
+        spendResources(bytes - extra, "keyframes");
+    }
+
     private List<RawKeyframe> channel(List<RawKeyframe> values) throws IOException {
-        int size = items(in == null ? values.size() : 0, 6, KEYFRAME_BYTES, "keyframes");
+        int size = count(in == null ? values.size() : 0, Integer.MAX_VALUE, 6, "keyframes");
+        spendKeyResources((long) size * KEYFRAME_BYTES);
         if (size == 0) throw invalid("empty marked animation channel");
         List<RawKeyframe> channel = materialize ? new ArrayList<>(Math.min(size, INITIAL_LIST_CAPACITY)) : values;
         var writeFrames = out == null ? null : values.iterator();
         float previous = -1f;
         for (int i = 0; i < size; i++) {
-            RawKeyframe frame = writeFrames != null ? writeFrames.next() : materialize ? new RawKeyframe() : null;
+            RawKeyframe frame = writeFrames != null ? writeFrames.next() : null;
             float timestamp = time(frame == null ? 0 : frame.timestamp);
             if (timestamp < previous) throw invalid("unordered keyframes");
             previous = timestamp;
-            keyframe(frame, timestamp);
-            if (materialize) channel.add(frame);
+            RawKeyframe decoded = keyframe(frame, timestamp);
+            if (materialize) channel.add(decoded);
         }
         return channel;
     }
 
-    private void keyframe(RawKeyframe raw, float timestamp) throws IOException {
+    private RawKeyframe keyframe(RawKeyframe raw, float timestamp) throws IOException {
         int flags;
         if (out != null) {
             if (raw.interpolationMode < 0 || raw.interpolationMode > 2) throw invalid("invalid keyframe interpolation");
@@ -773,16 +836,14 @@ final class LookPackagePayload {
             if (flags > 6 || (flags & 3) == 3) throw invalid("invalid keyframe flags");
         }
         boolean hasPre = (flags & 4) != 0;
-        if (hasPre) spendResources(PRE_VECTOR_BYTES, "keyframe pre-vector");
+        if (hasPre) spendKeyResources(PRE_VECTOR_BYTES);
         Object[] post = values(raw == null ? null : raw.postData);
         Object[] pre = hasPre ? values(raw == null ? null : raw.preData) : null;
-        if (materialize) {
-            raw.timestamp = timestamp;
-            raw.interpolationMode = flags & 3;
-            raw.hasPreData = hasPre;
-            raw.postData = post;
-            if (hasPre) raw.preData = pre;
-        }
+        if (!materialize) return null;
+        var decoded = new RawKeyframe(post, pre);
+        decoded.timestamp = timestamp;
+        decoded.interpolationMode = flags & 3;
+        return decoded;
     }
 
     /** Components are float, expression, exact +0, or exact +1, in vector order. */
@@ -806,6 +867,7 @@ final class LookPackagePayload {
         } else {
             mask = in.readUnsignedByte();
             if (mask > 0x3f) throw invalid("invalid keyframe vector mask");
+            if (materialize) data = new Object[3];
         }
         for (int i = 0; i < 3; i++) {
             int type = (mask >>> (2 * i)) & 3;
@@ -816,9 +878,14 @@ final class LookPackagePayload {
                 float value = switch (type) {
                     case 2 -> 0f;
                     case 3 -> 1f;
-                    default -> finite(out != null ? (Float) data[i] : 0f, "animation value");
+                    default -> number(out != null ? (Float) data[i] : 0f,
+                            -profile.maxChannelValue, profile.maxChannelValue, "animation value");
                 };
-                if (materialize) data[i] = value;
+                if (materialize) data[i] = switch (type) {
+                    case 2 -> ZERO;
+                    case 3 -> ONE;
+                    default -> Float.valueOf(value);
+                };
             }
         }
         return data;
@@ -911,7 +978,8 @@ final class LookPackagePayload {
     }
 
     private Map.Entry<String, String> edge(Map.Entry<String, String> entry, boolean transition) throws IOException {
-        String target = name(entry == null ? null : entry.getKey(), true, "controller target");
+        String key = entry == null ? null : entry.getKey();
+        String target = transition ? name(key, true, "controller target") : clipName(key, true);
         if (transition) structuralName(target);
         String condition = expression(entry == null ? null : entry.getValue());
         return materialize ? Map.entry(target, condition) : entry;
@@ -923,7 +991,9 @@ final class LookPackagePayload {
 
     private int dimension(int value) throws IOException {
         if (in != null) value = readVarint();
-        if (value < 1) throw rejected(Problem.TEXTURE, "texture dimensions must be positive");
+        if (value < 1 || value > profile.maxTextureDimension) {
+            throw rejected(Problem.TEXTURE, "texture dimensions are out of bounds");
+        }
         if (out != null) writeVarint(value);
         return value;
     }
@@ -965,10 +1035,6 @@ final class LookPackagePayload {
         return number(value, -MAX_COORDINATE, MAX_COORDINATE, "numeric value");
     }
 
-    private float finite(float value, String field) throws IOException {
-        return number(value, -Float.MAX_VALUE, Float.MAX_VALUE, field);
-    }
-
     private float time(float value) throws IOException {
         return number(value, 0f, MAX_TIME, "animation time");
     }
@@ -982,6 +1048,14 @@ final class LookPackagePayload {
 
     private static void checkNumber(float value, float min, float max, String field) throws IOException {
         if (!Float.isFinite(value) || value < min || value > max) throw LookPackage.numeric(field);
+    }
+
+    private String clipName(String value, boolean allowEmpty) throws IOException {
+        if (!profile.extendedClipNames) return name(value, allowEmpty, "animation name");
+        // Clip lookups are internal map keys. Validate tabs like spaces, but never rewrite the key.
+        String clip = text(value, MAX_NAME_BYTES);
+        checkName(clip.replace('\t', ' '), allowEmpty, "animation name");
+        return clip;
     }
 
     private String name(String value, boolean allowEmpty, String field) throws IOException {

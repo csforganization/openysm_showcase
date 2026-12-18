@@ -17,12 +17,13 @@ CANCEL_PULL_ID = 1_000_001
 DEFAULT_UPLOAD_MB = 0
 FRAME_BYTES = 256 << 20
 DEFAULT_UPLOAD_BYTES = (DEFAULT_UPLOAD_MB << 20) or FRAME_BYTES
-PUBLIC_GENERATION = "18"
+PUBLIC_GENERATION = "19"
 LOW_UPLOAD_BYTES = 1 << 17
 
 
 def make_model(instance, name="showcase-fixture", with_action=False, storage="openysm_showcase_client", sound=None,
-               size=256, seed=1206, alternate_texture=False, source_dir="custom", opaque_texture=False, cutover_attachments=False):
+               size=256, seed=1206, alternate_texture=False, source_dir="custom", opaque_texture=False, cutover_attachments=False,
+               bitmap_width=None):
     """Generate a legacy folder model with a small multi-window runtime texture."""
     root = instance / "config" / storage
     if storage == "openysm_showcase_client":
@@ -42,10 +43,11 @@ def make_model(instance, name="showcase-fixture", with_action=False, storage="op
     for name in ("main.json", "arm.json"):
         (model / name).write_text(json.dumps(geometry), encoding="utf-8")
     rng = random.Random(seed)
+    width = size if bitmap_width is None else bitmap_width
     def row():
-        rgba = bytearray(rng.randbytes(size * 4))
+        rgba = bytearray(rng.randbytes(width * 4))
         if opaque_texture:
-            rgba[3::4] = b"\xff" * size
+            rgba[3::4] = b"\xff" * width
         return b"\0" + rgba
 
     pixels = b"".join(row() for _ in range(size))
@@ -55,15 +57,15 @@ def make_model(instance, name="showcase-fixture", with_action=False, storage="op
 
     def png(scanlines, color_type=6):
         return (b"\x89PNG\r\n\x1a\n"
-                + png_chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, color_type, 0, 0, 0))
+                + png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, size, 8, color_type, 0, 0, 0))
                 + png_chunk(b"IDAT", zlib.compress(scanlines))
                 + png_chunk(b"IEND", b""))
 
     texture_name = "§aSurface" if sound is not None else "surface"
     (model / f"{texture_name}.png").write_bytes(png(pixels))
     if alternate_texture:
-        accent = (png((b"\0" + b"\x80\xff" * size) * size, color_type=4) if cutover_attachments
-                  else png((b"\0" + b"\x28\xa9\xdc\xff" * size) * size))
+        accent = (png((b"\0" + b"\x80\xff" * width) * size, color_type=4) if cutover_attachments
+                  else png((b"\0" + b"\x28\xa9\xdc\xff" * width) * size))
         (model / "accent.png").write_bytes(accent)
     if cutover_attachments:
         for locator in ("ElytraLocator", "LeftShoulderLocator"):
