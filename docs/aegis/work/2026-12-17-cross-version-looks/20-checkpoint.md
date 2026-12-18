@@ -9,10 +9,10 @@
 
 ## 2026-12-18 续接：全面审查与版本发布请求
 
-- 用户明确把“全面审查、合并分支并版本发布”加入范围。Git reflog 显示任务分支由 `main` 经 `full-resolution-public-looks` 与 `ysm-compat-corpus` 的 `e0ba378` 起点建立；`main`/`origin/main` 当前仍为 `79b18af`。这支持将已验收的任务链 fast-forward 到 `main`；不代表授权推送或覆盖已发布标签。
+- 用户明确把“全面审查、合并分支并版本发布”加入范围。Git reflog 显示任务分支由 `main` 经 `full-resolution-public-looks` 与 `ysm-compat-corpus` 的 `e0ba378` 起点建立；初始 `main`/`origin/main` 为 `79b18af`。经审查后 `cross-version-looks` 提交 `b868f6a`，本地 `main` 已 fast-forward 到该提交；`origin/main` 仍为 `79b18af`，没有推送。
 - 独立代码审查没有发现可证实的权限绕过或当前协议编码缺陷。审查员最初提出的 v17 codec 风险经对正式 `showcase-client-1.2.2` 源码差异复核：v17 请求/回复编解码实现与字段 schema 未改；正式 1.2.2/1.2.1 的双向旧 peer 与当前组合实测也已通过。保留现有有限 golden/smoke 覆盖，不把它扩张成逐种消息的新增发布条件。
 - 已用 `--rerun-tasks` 强制从当前源码编译并运行：`./gradlew --offline -PshowcaseAllowNewCore=true --max-workers=3 --rerun-tasks assembleShowcaseDistributions showcaseLookProjectionSmokeTest showcaseDemandSmokeTest lookPackageSmokeTest encryptedLookCacheSmokeTest modelImportSmokeTest sevenZipModelSmokeTest showcasePressureTest verifyStandaloneJar verifyNativeJar nativeSmokeTest fallbackSmokeTest --continue`；39/39 actionable tasks 执行，`BUILD SUCCESSFUL`。重建后 unsigned candidate matrix/client/server 包结构、哈希、四包核心一致性验证通过，core 为 `1.0.0-dev.18`；这不是签名或正式发行验证。
 - 重建后候选通用客户端 SHA-256 为 `b2616d88af6b3bfdffca85d93b794ba3b4180489201ceac0d3351f08c109f654`；Linux x64 候选专服为 `7998e45c6858584849941ba7f706bf3cc9e737e4b8468a92b8268b7a36e56013`。正式客户端 1.2.2 SHA 为 `5031ec2c7060bb6870599e89a40e405d7ae9382c49c26d50566f3e106b7c49b1`；正式 Linux 服务端 1.2.1 SHA 为 `9748a57b237be2d45ead2db7bb3b03f966910f197e17834e1ca197d2d73c287e`。
 - 同一重建后的候选字节与正式旧包分别通过 `v17-server`、`v17-client`、`current` 三组隔离 `--release-smoke`；普通 Fabric 专服监听回环 TCP 25565，账号进入 PLAY 并完成 Showcase 协商、非 OP/OP4 检查、合成 LOOK 上传/预览和正常退出。该证据不覆盖真实 CFS 模组同步。
 - 当前机器查不到项目规定的 CFS 模组目录 `/home/limao996/.local/share/SJMCL/.minecraft/versions/CFS创造服/mods/`，故不能完成发布手册要求的 CFS 组合验收；Windows/macOS x64 只有包结构验证，未在对应平台真实运行。原 1128 项语料路径当前亦不存在，不能在本轮重跑全语料；引用 12-17 已记录的生产链离线结果且明确范围限制。
-- 本机 `gpg --list-secret-keys` 没有签名私钥；远端目前只有 client 1.2.2/server 1.2.1 正式版，工作树候选仍为 client `1.2.3-dev.2`/server `1.2.2-dev.2`。依发布手册，版号不可从候选自动推成 stable，且无签名身份不得发布。下一步可完成经用户授权的本地分支集成；正式发布保留为阻塞项，不推送、不建 tag、不建 release、不部署。
+- 本机 `gpg --list-secret-keys` 没有签名私钥；远端目前只有 client 1.2.2/server 1.2.1 正式版，候选仍为 client `1.2.3-dev.2`/server `1.2.2-dev.2`。依发布手册，版号不可从候选自动推成 stable，且无签名身份不得发布。合并后 `main` 上 39 项回归再次通过；正式发布仍被 CFS/跨平台实跑、正式版号与签名条件阻塞，不推送、不建 tag、不建 release、不部署。
