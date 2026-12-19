@@ -112,12 +112,11 @@ public final class ShowcaseLookProjectionSmoke {
         var wide = model.vehicles.getFirst().textures.get("skin");
         wide.width = 16_385;
         wide.data = new byte[wide.width * wide.height * 4];
-        int max = LookProtocol.MAX_UNPACKED;
         int packed = LookProtocol.DEFAULT_LIMITS.packedLimit();
         check(packed == LookProtocol.MAX_PACKED && new LookProtocol.Limits(true, 12345, 4, 4, 2, 16).packedLimit() == 12345,
                 "fresh server has no extra cap; explicit server policy still applies");
-        var d = LookPackage.pack(model, frame, packed, max);
-        check(d.unpackedBytes() > (128 << 20) && LookPackage.verifyBody(frame, packed, max).descriptor().equals(d),
+        var d = LookPackage.pack(model, frame, packed);
+        check(d.unpackedBytes() > (128 << 20) && LookPackage.verifyBody(frame, packed, d.unpackedBytes()).descriptor().equals(d),
                 "large mixed texture set validates without a second source or pixel cap");
         try (var input = Files.newInputStream(frame)) {
             var copy = LookPackage.readExact(input, d.packedBytes(), d.unpackedBytes());
@@ -132,7 +131,7 @@ public final class ShowcaseLookProjectionSmoke {
         }
         bones.add(bone(""));
         try {
-            LookPackage.pack(model, frame, LIMIT, max);
+            LookPackage.pack(model, frame, LIMIT);
             throw new AssertionError("accepted duplicate empty bone names");
         } catch (IOException expected) {
             check(expected.getMessage().contains("duplicate bone name"), "duplicate detection still applies");
@@ -214,7 +213,7 @@ public final class ShowcaseLookProjectionSmoke {
         gray.data = java.util.Base64.getDecoder().decode(fixtures.get(1));
         try {
             LookPackage.pack(invalid, frame, LIMIT, 47);
-            throw new AssertionError("unpacked limit ignored");
+            throw new AssertionError("explicit stream bound ignored");
         } catch (LookPackage.Rejected failure) {
             check(failure.problem() == LookPackage.Problem.SIZE && gray.imageFormat == 2, "over-budget PNG mutated");
         }

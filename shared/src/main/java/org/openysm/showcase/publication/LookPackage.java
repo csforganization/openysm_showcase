@@ -44,6 +44,9 @@ public final class LookPackage {
     public enum Profile {
         CURRENT(Integer.MAX_VALUE, 0, 0, 16 * 1024 * 1024, Float.MAX_VALUE, Float.MAX_VALUE,
                 131072f, 14 * 86400f, Float.MAX_VALUE, true, true),
+        // v19 accepted the widened geometry/clip rules but retained the decoded resource estimate.
+        V19(Integer.MAX_VALUE, 0, 0, 16 * 1024 * 1024, Float.MAX_VALUE, Float.MAX_VALUE,
+                131072f, 14 * 86400f, Float.MAX_VALUE, true, true),
         // Frozen physical side limit in the released v17 reader, not today's local image decoder.
         V17(2048, 16L * 1024 * 1024, 96L * 1024 * 1024, 8 * 1024 * 1024,
                 65536f, 65536f, 65536f, 86400f, 1_000_000f, false, false);
@@ -78,7 +81,7 @@ public final class LookPackage {
     }
 
     /** The descriptor and main-entity texture names verified from the same frame. */
-    public record VerifiedBody(Descriptor descriptor, Set<String> textures) {}
+    public record VerifiedBody(Descriptor descriptor, Set<String> textures, Set<Profile> readers) {}
 
     /** Stable diagnostic categories; they do not change the runtime package format. */
     public enum Problem { AUDIO, EXPRESSION, RESOURCE, TEXTURE, SIZE, PACKED_SIZE, NUMERIC }
@@ -121,6 +124,11 @@ public final class LookPackage {
     static Rejected rejected(Problem problem, String reason) { return new Rejected(problem, reason); }
     static Rejected numeric(String field) { return new Rejected(Problem.NUMERIC, "numeric value is out of bounds", field); }
 
+    /** The current upload policy only caps the packed frame. The wire length is a signed int. */
+    public static Descriptor pack(RawYsmModel model, Path target, int maxPacked) throws IOException {
+        return pack(model, target, maxPacked, Integer.MAX_VALUE);
+    }
+
     /** Writes to the caller's target, which can contain a partial package if writing fails. */
     public static Descriptor pack(RawYsmModel model, Path target, int maxPacked, int maxUnpacked) throws IOException {
         return pack(model, target, maxPacked, maxUnpacked, Profile.CURRENT);
@@ -138,15 +146,15 @@ public final class LookPackage {
             header.writeInt(MAGIC);
             header.writeInt(VERSION);
             LimitedOutput raw;
-            long keyExtension;
+            LookPackagePayload writer;
             try (var compressed = LookPackageFrame.output(packed)) {
                 var body = new BufferedOutputStream(compressed, BUFFER_BYTES);
                 raw = new LimitedOutput(body, maxUnpacked, Problem.SIZE);
-                keyExtension = LookPackagePayload.write(new DataOutputStream(raw), raw::remaining, model, profile);
+                writer = LookPackagePayload.write(new DataOutputStream(raw), raw::remaining, model, profile);
                 body.flush();
             }
             int packedBytes = maxPacked - packed.remaining();
-            LookPackagePayload.checkExtension(keyExtension, packedBytes);
+            writer.readers(packedBytes, maxUnpacked - raw.remaining());
             return descriptor(sha256, packedBytes, maxUnpacked - raw.remaining());
         } catch (LinkageError | AssertionError error) {
             throw codecFailure(error);
@@ -159,7 +167,7 @@ public final class LookPackage {
     }
 
     public static RawYsmModel read(InputStream source, int packedBytes, int maxUnpacked, Profile profile) throws IOException {
-        return decode(source, packedBytes, maxUnpacked, true, profile).model();
+        return decode(source, packedBytes, maxUnpacked, true, profile, false).model();
     }
 
     /** Reads a frame whose exact packed and unpacked lengths are already known. */
@@ -169,7 +177,7 @@ public final class LookPackage {
 
     public static RawYsmModel readExact(InputStream source, int packedBytes, int unpackedBytes,
                                         Profile profile) throws IOException {
-        Decoded decoded = decode(source, packedBytes, unpackedBytes, true, profile);
+        Decoded decoded = decode(source, packedBytes, unpackedBytes, true, profile, false);
         if (decoded.unpackedBytes() != unpackedBytes) throw invalid("unpacked size differs from the descriptor");
         return decoded.model();
     }
@@ -223,10 +231,11 @@ public final class LookPackage {
     private static VerifiedBody validate(InputStream source, int packedBytes, int maxUnpacked, boolean textures,
                                          Profile profile) throws IOException {
         MessageDigest sha256 = digest();
-        Decoded decoded = decode(new DigestInputStream(source, sha256), packedBytes, maxUnpacked, false, profile);
+        Decoded decoded = decode(new DigestInputStream(source, sha256), packedBytes, maxUnpacked, false, profile, textures);
         if (source.read() != -1) throw invalid("trailing packed bytes");
         return new VerifiedBody(descriptor(sha256, packedBytes, decoded.unpackedBytes()),
-                textures ? Collections.unmodifiableSet(new HashSet<>(decoded.model().mainEntity.textures.keySet())) : Set.of());
+                textures ? Collections.unmodifiableSet(new HashSet<>(decoded.model().mainEntity.textures.keySet())) : Set.of(),
+                decoded.readers());
     }
 
     static boolean validFormId(String id) {
@@ -244,7 +253,7 @@ public final class LookPackage {
     }
 
     private static Decoded decode(InputStream source, int packedBytes, int maxUnpacked, boolean materialize,
-                                  Profile profile) throws IOException {
+                                  Profile profile, boolean classify) throws IOException {
         checkLimits(packedBytes, maxUnpacked);
         var packed = new LimitedInput(source, packedBytes);
         var header = new DataInputStream(packed);
@@ -253,12 +262,14 @@ public final class LookPackage {
         try (var compressed = new LookPackageFrame.Input(packed)) {
             var body = new BufferedInputStream(new LimitedInput(compressed, maxUnpacked), BUFFER_BYTES);
             var raw = new LimitedInput(body, maxUnpacked);
-            RawYsmModel model = LookPackagePayload.read(new DataInputStream(raw), raw::remaining, materialize, profile, packedBytes);
+            var reader = new LookPackagePayload(new DataInputStream(raw), null, raw::remaining, materialize, profile, classify);
+            RawYsmModel model = reader.model(new RawYsmModel());
             if (body.read() != -1) throw invalid("trailing payload");
             // Probe beyond the byte budget so excess output cannot masquerade as a complete body.
             if (compressed.read() != -1) throw invalid("unpacked size limit exceeded");
             if (packed.remaining() != 0) throw invalid("trailing packed frame");
-            return new Decoded(model, maxUnpacked - raw.remaining());
+            int length = maxUnpacked - raw.remaining();
+            return new Decoded(model, length, reader.readers(packedBytes, length));
         } catch (LinkageError | AssertionError error) {
             throw codecFailure(error);
         }
@@ -276,7 +287,7 @@ public final class LookPackage {
         return new Descriptor(HexFormat.of().formatHex(digest.digest()), packed, unpacked);
     }
 
-    private record Decoded(RawYsmModel model, int unpackedBytes) {}
+    private record Decoded(RawYsmModel model, int unpackedBytes, Set<Profile> readers) {}
 
     private static final class LimitedInput extends FilterInputStream {
         private int remaining;

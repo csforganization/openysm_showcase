@@ -17,17 +17,17 @@ import java.util.UUID;
 
 /** Versioned independently of Showcase’s directory transport and runtime package. */
 public final class LookProtocol {
-    // v19 receivers accept authored clip names, durations, bone pivots and audio collections fixed here.
-    public static final int VERSION = 19;
+    // v20 is the packed-only admission release; v19 and v17 remain wire-compatible peers.
+    public static final int VERSION = 20;
+    public static final int V19_VERSION = 19;
     /** Fixed compatibility floor: client 1.2.2 / server 1.2.1. Keep when adding later release dialects. */
     public static final int V17_VERSION = 17;
     public static final int CHUNK_BYTES = 24 * 1024;
     public static final int PULL_WINDOW = 8;
     public static final int BYTES_PER_MB = 1 << 20;
     public static final int MAX_UPLOAD_MB = 128;
-    // Absolute frame bounds apply even when the server's configurable size limit is disabled.
+    // Absolute packed-frame bound applies even when the server's configurable size limit is disabled.
     public static final int MAX_PACKED = 256 * BYTES_PER_MB;
-    public static final int MAX_UNPACKED = 256 * BYTES_PER_MB;
     public static final int MAX_UPLOADS_GLOBAL = 32;
     public static final int MAX_UPLOAD_WINDOW = 8;
     public static final int MAX_PULLS_PER_CLIENT = 8;
@@ -47,10 +47,12 @@ public final class LookProtocol {
     public enum Mode { VANILLA, LOCAL, PUBLIC }
     public enum Kind { VANILLA, DEFAULT, DIRECTORY, CUSTOM, FORCED_DIRECTORY, FORCED_VANILLA }
     public enum Dialect {
-        CURRENT(VERSION), V17(V17_VERSION);
+        CURRENT(VERSION, LookPackage.Profile.CURRENT), V19(V19_VERSION, LookPackage.Profile.V19),
+        V17(V17_VERSION, LookPackage.Profile.V17);
 
         private final int version;
-        Dialect(int version) { this.version = version; }
+        public final LookPackage.Profile profile;
+        Dialect(int version, LookPackage.Profile profile) { this.version = version; this.profile = profile; }
         public int version() { return version; }
     }
 
@@ -226,6 +228,15 @@ public final class LookProtocol {
         @Override public Type<ToServer> type() { return TYPE; }
     }
 
+    /** Release v19 wire channel retained for older clients and servers. */
+    public record V19ToServer(Request message) implements CustomPacketPayload {
+        public static final Type<V19ToServer> TYPE = new Type<>(Identifier.fromNamespaceAndPath(
+                OpenYsmShowcase.MOD_ID, "appearance_v" + V19_VERSION + "_c2s"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, V19ToServer> CODEC = StreamCodec.of(
+                (buf, payload) -> writeRequest(buf, payload.message), buf -> new V19ToServer(readRequest(buf)));
+        @Override public Type<V19ToServer> type() { return TYPE; }
+    }
+
     /** Release v17 wire channel. Its record schema is intentionally frozen at v17. */
     public record V17ToServer(Request message) implements CustomPacketPayload {
         public static final Type<V17ToServer> TYPE = new Type<>(Identifier.fromNamespaceAndPath(
@@ -240,6 +251,15 @@ public final class LookProtocol {
         public static final StreamCodec<RegistryFriendlyByteBuf, ToClient> CODEC = StreamCodec.of(
                 (buf, payload) -> writeReply(buf, payload.message), buf -> new ToClient(readReply(buf)));
         @Override public Type<ToClient> type() { return TYPE; }
+    }
+
+    /** Release v19 reply channel retained for older clients and servers. */
+    public record V19ToClient(Reply message) implements CustomPacketPayload {
+        public static final Type<V19ToClient> TYPE = new Type<>(Identifier.fromNamespaceAndPath(
+                OpenYsmShowcase.MOD_ID, "appearance_v" + V19_VERSION + "_s2c"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, V19ToClient> CODEC = StreamCodec.of(
+                (buf, payload) -> writeReply(buf, payload.message), buf -> new V19ToClient(readReply(buf)));
+        @Override public Type<V19ToClient> type() { return TYPE; }
     }
 
     /** Release v17 wire channel. Its reply schema is intentionally frozen at v17. */

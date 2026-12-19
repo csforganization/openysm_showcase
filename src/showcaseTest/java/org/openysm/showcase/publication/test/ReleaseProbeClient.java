@@ -16,12 +16,17 @@ public final class ReleaseProbeClient implements ClientModInitializer {
     private int preview;
     private long request;
     private int uploadWidth = 2048;
+    private boolean denseUpload;
+    private boolean finished;
     private boolean selecting;
     private String publishedHash;
 
     private void checkUpload(String pair) {
-        if (uploadWidth > 2049) return;
-        String model = ClientModelCatalog.localKey("width" + uploadWidth);
+        if (finished) return;
+        int[] dialects = compatibilityPair(pair);
+        int clientDialect = dialects[0], serverDialect = dialects[1];
+        String label = denseUpload ? "dense" : "width" + uploadWidth;
+        String model = ClientModelCatalog.localKey(label);
         if (!ClientModelManager.hasLocalShowcaseSource(model)) return;
         if (ShowcaseClient.mode() != LookProtocol.Mode.PUBLIC) {
             ShowcaseClient.setMode(LookProtocol.Mode.PUBLIC);
@@ -35,17 +40,17 @@ public final class ReleaseProbeClient implements ClientModInitializer {
         }
         String status = ShowcaseClient.status();
         if (status.isEmpty() || java.util.Set.of("waiting", "packing", "uploading", "validating").contains(status)) return;
-        boolean reject = uploadWidth == 2049 && pair.equals("v17-server");
+        boolean reject = denseUpload ? serverDialect < 20 : uploadWidth == 2049 && serverDialect == 17;
         if (!status.equals(reject ? "compat_legacy_rejected" : "published")) {
             throw new AssertionError("Unexpected upload result for " + model + ": " + status);
         }
         var own = ShowcaseClient.appearance(net.minecraft.client.Minecraft.getInstance().player.getUUID());
         if (own == null || own.kind() != LookProtocol.Kind.CUSTOM || (reject
-                ? !own.sha256().equals(publishedHash) : !own.model().equals("width" + uploadWidth))) {
+                ? !own.sha256().equals(publishedHash) : !own.model().equals(label))) {
             throw new AssertionError("Wrong publication after " + status + ": " + own);
         }
         selecting = false;
-        if (uploadWidth == 2048 && !pair.equals("v17-client")) {
+        if (uploadWidth == 2048 && clientDialect != 17) {
             publishedHash = own.sha256();
             uploadWidth = 2049;
             return;
@@ -53,26 +58,46 @@ public final class ReleaseProbeClient implements ClientModInitializer {
         if (!reject && uploadWidth == 2049 && own.sha256().equals(publishedHash)) {
             throw new AssertionError("The wide appearance was not published to the current server");
         }
-        uploadWidth = 2050;
-        Signals.write("compat-pass", pair + ": v17 LOOK assembled; 2048 published; " + switch (pair) {
-            case "v17-server" -> "older-server notice confirmed, 2049 rejected locally, previous publication retained";
-            case "v17-client" -> "long clip and 2049 descriptors withheld";
-            default -> "long clip and 2049 assembled and published without a compatibility notice";
-        });
+        if (!denseUpload && uploadWidth == 2049 && clientDialect == 20) {
+            publishedHash = own.sha256();
+            denseUpload = true;
+            return;
+        }
+        finished = true;
+        Signals.write("compat-pass", pair + ": v17 LOOK assembled; 2048 published; "
+                + (clientDialect == 17 ? "legacy client" : serverDialect == 17 ? "2049 rejected before upload" : "2049 published")
+                + (denseUpload ? reject ? "; dense rejected locally" : "; dense published" : "")
+                + (serverDialect == 20 ? clientDialect == 20 ? "; dense assembled" : "; dense withheld" : ""));
     }
 
     private void checkSaved(String pair) {
         if (!ShowcaseClient.policy().operator()) return;
-        if (preview == 4) {
+        int[] dialects = compatibilityPair(pair);
+        if (preview == 5) {
             checkUpload(pair);
             return;
         }
         if (preview == 0) {
-            if (!pair.equals("v17-client")) {
+            if (LookProtocol.VERSION != dialects[0]) throw new AssertionError("Unexpected client protocol " + LookProtocol.VERSION);
+            if (dialects[0] == 17) {
                 try {
+                    ShowcaseClient.class.getMethod("compatibilityStatus");
+                    throw new AssertionError("The v17 client unexpectedly exposes the newer compatibility interface");
+                } catch (NoSuchMethodException expected) { /* The fixed-floor client has no such API. */ }
+            } else {
+                String expected = dialects[0] > dialects[1] ? "compat_previous"
+                        : dialects[0] < dialects[1] ? "compat_newer" : "";
+                try {
+                    var current = ShowcaseClient.class.getDeclaredField("current");
+                    current.setAccessible(true);
+                    Object session = current.get(null);
+                    var selected = session.getClass().getDeclaredField("dialect");
+                    selected.setAccessible(true);
+                    Object dialect = selected.get(session);
+                    int version = (int) dialect.getClass().getMethod("version").invoke(dialect);
+                    if (version != Math.min(dialects[0], dialects[1])) throw new AssertionError("Wrong channel: " + version);
                     var notice = ShowcaseClient.class.getMethod("compatibilityStatus").invoke(null);
-                    if (!notice.equals(pair.equals("v17-server") ? "compat_previous" : ""))
-                        throw new AssertionError("Wrong compatibility notice: " + notice);
+                    if (!notice.equals(expected)) throw new AssertionError("Wrong compatibility notice: " + notice + ", expected " + expected);
                 } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
             }
             if (ShowcaseClient.manage(0) == 0) throw new AssertionError("No roster request");
@@ -81,7 +106,7 @@ public final class ReleaseProbeClient implements ClientModInitializer {
         }
         var page = ShowcaseClient.manager();
         if (page == null) return;
-        int version = preview == 1 ? 17 : preview == 2 ? 19 : 2049;
+        int version = preview == 1 ? 17 : preview == 2 ? 19 : preview == 3 ? 20 : 2049;
         if (request == 0) {
             var row = page.rows().stream().filter(r -> r.model().equals("fixture" + version)).findFirst().orElseThrow();
             request = ShowcaseClient.inspect(row.player(), row.revision());
@@ -90,7 +115,8 @@ public final class ReleaseProbeClient implements ClientModInitializer {
         }
         var result = ShowcaseClient.inspection();
         if (result == null || result.requestId() != request) return;
-        if (version != 17 && pair.equals("v17-client")) {
+        boolean incompatible = version == 2049 ? dialects[0] < 19 : dialects[0] < version;
+        if (incompatible) {
             if (result.look() != null || !result.status().equals("incompatible")) throw new AssertionError(result);
         } else {
             if (result.look() == null || !result.look().sha256().equals(Signals.read("hash-" + version)))
@@ -99,7 +125,22 @@ public final class ReleaseProbeClient implements ClientModInitializer {
         }
         ShowcaseClient.stopInspection(request);
         request = 0;
-        preview = pair.equals("v17-server") ? 4 : preview + 1;
+        if (preview == 1) preview = dialects[1] == 17 ? 5 : 2;
+        else if (preview == 2) preview = dialects[1] == 20 ? 3 : 4;
+        else preview++;
+    }
+
+    private static int[] compatibilityPair(String pair) {
+        if (pair.startsWith("c") && pair.contains("-s")) {
+            String[] parts = pair.substring(1).split("-s", 2);
+            return new int[]{Integer.parseInt(parts[0]), Integer.parseInt(parts[1])};
+        }
+        return switch (pair) {
+            case "v17-server" -> new int[]{19, 17};
+            case "v17-client" -> new int[]{17, 19};
+            case "current" -> new int[]{LookProtocol.VERSION, LookProtocol.VERSION};
+            default -> throw new IllegalArgumentException("Unknown compatibility pair: " + pair);
+        };
     }
 
     @Override public void onInitializeClient() {

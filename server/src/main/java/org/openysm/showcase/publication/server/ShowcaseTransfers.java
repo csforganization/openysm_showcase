@@ -25,7 +25,6 @@ import java.util.regex.Pattern;
 
 import static org.openysm.showcase.publication.LookProtocol.CHUNK_BYTES;
 import static org.openysm.showcase.publication.LookProtocol.MAX_PULLS_GLOBAL;
-import static org.openysm.showcase.publication.LookProtocol.MAX_UNPACKED;
 import static org.openysm.showcase.publication.LookProtocol.MAX_UPLOADS_GLOBAL;
 import static org.openysm.showcase.publication.LookProtocol.PULL_WINDOW;
 
@@ -119,7 +118,6 @@ final class ShowcaseTransfers {
         else if (!limits.uploads()) reason = "uploads_disabled";
         else if (offer.packedBytes() <= 8 || offer.unpackedBytes() <= 0) reason = "invalid_offer";
         else if (offer.packedBytes() > limits.packedLimit()) reason = "size_limit";
-        else if (offer.unpackedBytes() > MAX_UNPACKED) reason = "pack_unpacked";
         else if (!SHA256.matcher(offer.sha256()).matches() || !ShowcaseServer.safeText(offer.label(), false)
                 || !ShowcaseServer.safeText(offer.texture(), true)) reason = "invalid_offer";
         else if (uploads.size() >= limits.uploadsGlobal()) reason = "busy";
@@ -245,27 +243,17 @@ final class ShowcaseTransfers {
                 String digest = HexFormat.of().formatHex(upload.digest.digest());
                 return digest.equals(upload.reuse.descriptor.sha256())
                         ? new ShowcaseFiles.Validation(upload.reuse.descriptor, "published", "", null,
-                        upload.reuse.legacyCompatible)
+                        upload.reuse.readers)
                         : new ShowcaseFiles.Validation(null, "hash_mismatch");
             }
             if (upload.memoryBytes != 0) {
-                var result = ShowcaseFiles.validate(chunks, upload.offer,
-                        upload.owner.dialect == Dialect.V17 ? LookPackage.Profile.V17 : LookPackage.Profile.CURRENT);
-                if (result.descriptor() != null) {
-                    result = new ShowcaseFiles.Validation(result.descriptor(), result.status(), result.detail(),
-                            result.verified(), upload.owner.dialect == Dialect.V17
-                                    || ShowcaseFiles.legacyCompatible(chunks, upload.offer));
-                }
+                var result = ShowcaseFiles.validate(chunks, upload.offer, upload.owner.dialect.profile);
                 if (result.descriptor() != null && !upload.cancelled) ShowcaseFiles.writeWindow(upload.path, 0, chunks);
                 return result;
             }
             ShowcaseFiles.writeWindow(upload.path, start, chunks);
             if (!last || upload.cancelled) return null;
-            var result = ShowcaseFiles.validate(upload.path, upload.offer,
-                    upload.owner.dialect == Dialect.V17 ? LookPackage.Profile.V17 : LookPackage.Profile.CURRENT);
-            return result.descriptor() == null ? result
-                    : new ShowcaseFiles.Validation(result.descriptor(), result.status(), result.detail(), result.verified(),
-                    upload.owner.dialect == Dialect.V17 || ShowcaseFiles.legacyCompatible(upload.path, upload.offer));
+            return ShowcaseFiles.validate(upload.path, upload.offer, upload.owner.dialect.profile);
         } catch (IOException | RuntimeException e) {
             return new ShowcaseFiles.Validation(null, "io_error");
         }
@@ -300,7 +288,7 @@ final class ShowcaseTransfers {
             String route = upload.reuse != null ? "shared" : upload.memoryBytes != 0 ? "memory" : "file";
             logRejection(upload.offer, result.status(), route + ": " + result.detail(), server.now());
             stopUpload(peer, result.status());
-        } else if (peer.dialect == Dialect.V17 && !result.legacyCompatible()) {
+        } else if (!result.readers().contains(peer.dialect.profile)) {
             // Deduplication proves byte ownership, not that the publisher can read those bytes.
             stopUpload(peer, "incompatible");
         } else {
@@ -312,7 +300,7 @@ final class ShowcaseTransfers {
                 content = upload.reuse;
             } else {
                 if (content == null) {
-                    content = new Content(upload.path, result.descriptor(), result.legacyCompatible());
+                    content = new Content(upload.path, result.descriptor(), result.readers());
                     contents.put(result.descriptor().sha256(), content);
                     retireUpload(upload);
                 } else {
@@ -719,7 +707,7 @@ final class ShowcaseTransfers {
         verifySaved(entry, checked -> {
             var body = entry.body();
             Content content = checked.verified() == null ? null
-                    : contents.computeIfAbsent(body.sha256(), ignored -> new Content(path, body, checked.legacyCompatible()));
+                    : contents.computeIfAbsent(body.sha256(), ignored -> new Content(path, body, checked.readers()));
             completeRestore(new SavedRestore(content != null && content.descriptor.equals(body) ? content : null,
                     checked.status().equals("server_codec_unavailable")), completion);
         });
@@ -778,9 +766,7 @@ final class ShowcaseTransfers {
         try {
             var verified = LookPackage.verifyBody(path, body.packedBytes(), body.unpackedBytes());
             if (verified.descriptor().equals(body)) {
-                return new ShowcaseFiles.Validation(body, "verified", "", verified,
-                        ShowcaseFiles.legacyCompatible(path, new Offer(0, "", body.sha256(),
-                                body.packedBytes(), body.unpackedBytes(), "")));
+                return new ShowcaseFiles.Validation(body, "verified", "", verified);
             }
         } catch (LookPackage.CodecUnavailable unavailable) {
             ShowcaseFiles.logCodecUnavailable(unavailable);
@@ -1004,17 +990,17 @@ final class ShowcaseTransfers {
         // A new verified staging file is promoted before the first publication uses it.
         Path path;
         final LookPackage.Descriptor descriptor;
-        final boolean legacyCompatible;
+        final Set<LookPackage.Profile> readers;
         int references;
 
-        Content(Path path, LookPackage.Descriptor descriptor, boolean legacyCompatible) {
+        Content(Path path, LookPackage.Descriptor descriptor, Set<LookPackage.Profile> readers) {
             this.path = path;
             this.descriptor = descriptor;
-            this.legacyCompatible = legacyCompatible;
+            this.readers = readers;
         }
 
         boolean supports(Peer viewer) {
-            return viewer.dialect != Dialect.V17 || legacyCompatible;
+            return viewer.dialect != null && readers.contains(viewer.dialect.profile);
         }
     }
 

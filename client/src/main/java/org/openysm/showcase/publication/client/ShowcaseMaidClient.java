@@ -619,7 +619,7 @@ public final class ShowcaseMaidClient {
         }
         return look.mode() == Mode.PUBLIC && ClientModelCatalog.isDirectoryKey(look.model()) && look.texture().indexOf('\0') < 0
                 && (look.sha256().isEmpty() ? look.packedBytes() == 0 && look.unpackedBytes() == 0
-                : look.packedBytes() > 8 && look.packedBytes() <= MAX_PACKED && look.unpackedBytes() > 0 && look.unpackedBytes() <= MAX_UNPACKED);
+                : look.packedBytes() > 8 && look.packedBytes() <= MAX_PACKED && look.unpackedBytes() > 0);
     }
 
     void gone(UUID maid, long revision) {

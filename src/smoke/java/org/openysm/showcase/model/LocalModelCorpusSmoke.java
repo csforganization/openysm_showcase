@@ -61,9 +61,9 @@ public final class LocalModelCorpusSmoke {
                         if (!hash.equals(own.getModelData().getModelHash())) throw new IllegalStateException();
                         local++;
                         stage = "pack";
-                        var descriptor = LookPackage.pack(raw, frame, limit, LookProtocol.MAX_UNPACKED);
+                        var descriptor = LookPackage.pack(raw, frame, limit);
                         stage = "verify";
-                        var verified = LookPackage.verifyBody(frame, limit, LookProtocol.MAX_UNPACKED);
+                        var verified = LookPackage.verifyBody(frame, limit, descriptor.unpackedBytes());
                         if (!descriptor.equals(verified.descriptor()) || !verified.textures().equals(raw.mainEntity.textures.keySet())) {
                             throw new IllegalStateException();
                         }

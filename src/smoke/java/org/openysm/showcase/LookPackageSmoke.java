@@ -159,8 +159,8 @@ public final class LookPackageSmoke {
         for (boolean materialize : new boolean[]{false, true}) {
             // Integer.MAX_VALUE must fail the minimum-wire-size check without overflowing.
             rejected(Problem.SIZE, () -> readCountOnly(read, raw, actions, materialize, 0xff, 0xff, 0xff, 0xff, 7));
-            // Two million map entries fit the advertised wire budget, but cannot fit the resource budget.
-            rejected(Problem.RESOURCE, () -> readCountOnly(read, raw, actions, materialize, 0x80, 0x89, 0x7a));
+            // Counts are not gated by aggregate decoded-size estimates; truncated records still fail.
+            rejected(() -> readCountOnly(read, raw, actions, materialize, 0x80, 0x89, 0x7a));
         }
         rejectedByBoth(read, replace(raw, actions, 1, 0xff, 0xff, 0xff, 0xff, 8)); // overflow
         rejectedByBoth(read, replace(raw, actions, 1, 0x80, 0x80, 0x80, 0x80, 0x80, 0)); // sixth byte

@@ -53,7 +53,7 @@ final class ShowcaseClientTransfers {
         void detachHash(String hash);
         long tickNow();
         String scope();
-        boolean legacyDialect();
+        Dialect uploadDialect();
         Limits limits();
         void uploadStatus(long intent, String status);
         void uploadSubmitted(long intent, String hash);
@@ -385,12 +385,12 @@ final class ShowcaseClientTransfers {
         Path file = Files.createTempFile("openysm-showcase-", ".pack");
         boolean keep = false;
         try {
-            var descriptor = LookPackage.pack(source, file, transfer.limits.packedLimit(), MAX_UNPACKED);
-            if (transfer.legacy) {
-                // Validate the exact generated frame against the previous parser before any Offer is sent.
+            var descriptor = LookPackage.pack(source, file, transfer.limits.packedLimit());
+            if (transfer.dialect != Dialect.CURRENT) {
+                // Validate the exact generated frame against the negotiated release parser before any Offer is sent.
                 try {
                     var legacy = LookPackage.validate(file, descriptor.packedBytes(), descriptor.unpackedBytes(),
-                            LookPackage.Profile.V17);
+                            transfer.dialect.profile);
                     if (!descriptor.equals(legacy)) throw new LegacyCompatibilityRejected();
                 } catch (LookPackage.CodecUnavailable | LegacyCompatibilityRejected rejected) {
                     throw rejected;
@@ -451,7 +451,7 @@ final class ShowcaseClientTransfers {
         private final String label;
         private final String expectedSourceHash;
         private final Limits limits;
-        private final boolean legacy;
+        private final Dialect dialect;
         private volatile boolean cancelled;
         private boolean acknowledged;
         private boolean offered;
@@ -465,7 +465,7 @@ final class ShowcaseClientTransfers {
 
         UploadTransfer(UploadOrder order, Limits limits) {
             connection = order.connection();
-            legacy = connection.legacyDialect();
+            dialect = connection.uploadDialect();
             intent = order.intent();
             model = order.model();
             label = order.label();

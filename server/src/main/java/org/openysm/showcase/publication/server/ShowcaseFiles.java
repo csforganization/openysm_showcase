@@ -283,24 +283,6 @@ final class ShowcaseFiles {
         }
     }
 
-    static boolean legacyCompatible(Path path, Offer offer) {
-        try {
-            return verifyDescriptor(LookPackage.verifyBody(path, offer.packedBytes(), offer.unpackedBytes(),
-                    LookPackage.Profile.V17), offer).descriptor() != null;
-        } catch (IOException | RuntimeException ignored) {
-            return false;
-        }
-    }
-
-    static boolean legacyCompatible(List<byte[]> chunks, Offer offer) {
-        try (var source = new ChunkInput(chunks)) {
-            return verifyDescriptor(LookPackage.verifyBody(source, offer.packedBytes(), offer.unpackedBytes(),
-                    LookPackage.Profile.V17), offer).descriptor() != null;
-        } catch (IOException | RuntimeException ignored) {
-            return false;
-        }
-    }
-
     private static Validation invalidPackage(Exception failure) {
         if (failure instanceof LookPackage.CodecUnavailable unavailable) {
             logCodecUnavailable(unavailable);
@@ -362,13 +344,13 @@ final class ShowcaseFiles {
     }
 
     record Validation(LookPackage.Descriptor descriptor, String status, String detail, LookPackage.VerifiedBody verified,
-                      boolean legacyCompatible) {
+                      Set<LookPackage.Profile> readers) {
         Validation(LookPackage.Descriptor descriptor, String status, String detail, LookPackage.VerifiedBody verified) {
-            this(descriptor, status, detail, verified, false);
+            this(descriptor, status, detail, verified, verified.readers());
         }
 
         Validation(LookPackage.Descriptor descriptor, String status, String detail) {
-            this(descriptor, status, detail, null, false);
+            this(descriptor, status, detail, null, Set.of());
         }
 
         Validation(LookPackage.Descriptor descriptor, String status) {

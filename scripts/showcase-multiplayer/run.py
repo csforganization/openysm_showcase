@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import secrets
 import shutil
 import signal
@@ -388,7 +389,8 @@ def main():
     mode.add_argument("--lan-split", action="store_true", help="Verify the client-only and co-installed integrated LAN host paths.")
     mode.add_argument("--release-smoke", action="store_true",
                       help="Verify an offline-mode dedicated server's isolated TCP 25565, same-build client and OP4.")
-    parser.add_argument("--compat-pair", choices=("v17-server", "v17-client", "current"),
+    compat_pairs = tuple(f"c{client}-s{server}" for client in (17, 19, 20) for server in (17, 19, 20))
+    parser.add_argument("--compat-pair", choices=("v17-server", "v17-client", "current", *compat_pairs),
                         help="With --release-smoke, verify protocol selection and synthetic saved LOOK previews.")
     parser.add_argument("--free-camera-smoke", action="store_true",
                         help="With --release-smoke and --cfs-mods, replay Tweakeroo free camera and vanilla F5.")
@@ -601,16 +603,66 @@ def export_evidence(work, destination):
     print(f"Showcase evidence: {destination}", flush=True)
 
 
-def seed_compatibility(host, signals, pair):
+def seed_v20_look(javac, java, core_jar, target, work):
+    source = work / "V20LookSeed.java"
+    classes = work / "v20-look-seed-classes"
+    classes.mkdir()
+    source.write_text(r'''import java.nio.file.Path;
+import org.openysm.showcase.publication.LookPackage;
+import org.openysm.showcase.resource.pojo.RawYsmModel;
+import org.openysm.showcase.resource.pojo.RawYsmModel.RawAnimation;
+import org.openysm.showcase.resource.pojo.RawYsmModel.RawAnimationFile;
+import org.openysm.showcase.resource.pojo.RawYsmModel.RawBone;
+import org.openysm.showcase.resource.pojo.RawYsmModel.RawBoneAnimation;
+import org.openysm.showcase.resource.pojo.RawYsmModel.RawGeometry;
+import org.openysm.showcase.resource.pojo.RawYsmModel.RawKeyframe;
+import org.openysm.showcase.resource.pojo.RawYsmModel.RawTexture;
+public final class V20LookSeed {
+  public static void main(String[] args) throws Exception {
+    var model = new RawYsmModel();
+    model.properties.defaultTexture = "skin";
+    model.mainEntity.mainModel = new RawGeometry();
+    var bone = new RawBone(); bone.name = "root"; model.mainEntity.mainModel.bones.add(bone);
+    var texture = new RawTexture(); texture.name = "skin"; texture.width = 1; texture.height = 1;
+    texture.imageFormat = -1; texture.data = new byte[]{(byte)255, (byte)255, (byte)255, (byte)255};
+    model.mainEntity.textures.put(texture.name, texture);
+    var animation = new RawAnimation(); animation.name = "long"; animation.length = 26500f;
+    var track = new RawBoneAnimation(); track.boneName = "root";
+    var frames = new java.util.ArrayList<RawKeyframe>(530000);
+    for (int i = 0; i < 530000; i++) {
+      var key = new RawKeyframe(new Object[]{0f, 0f, 0f}, null);
+      key.timestamp = i / 20f; frames.add(key);
+    }
+    track.rotation = frames; animation.boneAnimations.add(track);
+    var file = new RawAnimationFile(); file.animType = 1; file.animations.put(animation.name, animation);
+    model.mainEntity.animationFiles.put("main", file);
+    var descriptor = LookPackage.pack(model, Path.of(args[0]), 8 * 1024 * 1024);
+    System.out.println(descriptor.sha256() + "\n" + descriptor.packedBytes() + "\n" + descriptor.unpackedBytes() + "\n" + frames.size());
+  }
+}''', encoding="utf-8")
+    subprocess.run([javac, "-proc:none", "--release", "25", "-encoding", "UTF-8",
+                    "-classpath", str(core_jar), "-d", str(classes), str(source)], cwd=work, check=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    packed = subprocess.run([java, "-cp", classpath([classes, core_jar]), "V20LookSeed", str(target)],
+                            cwd=work, check=True, capture_output=True, text=True).stdout.splitlines()
+    # Keep the actual frame below the v19 key-extension threshold, not just below the upload cap.
+    if len(packed) != 4 or int(packed[3]) != 530000 or int(packed[1]) >= 1 << 20:
+        raise RuntimeError("v20 synthetic LOOK generator returned an invalid descriptor")
+    return dict(sha256=packed[0], packedBytes=int(packed[1]), unpackedBytes=int(packed[2]))
+
+
+def seed_compatibility(host, signals, pair, java, javac, seed_core, work):
     # Release 1.2.2 and v19 LOOK v5 vectors: 2x2 with short/long clips, then a
     # 2049x1 white bitmap with no animation. No external models or user state.
     frames = {17: '59534d4c0000000528b52ffd2467050200f4023f3333333f3333330764656661756c7400428003000104736b696e0202ff0001046d61696e010477616c6b013f80000600c1b64077c04140c26ef0002c01eb400952',
               19: '59534d4c0000000528b52ffd24670d020004033f3333333f3333330764656661756c7400428003000104736b696e0202ff0001046d61696e010477616c6b0147afc800060040114027c16940ec6ef0002c017748b083',
               2049: '59534d4c0000000528b52ffd64491fbd010074023f3333333f3333330764656661756c7400428003000104736b696e811001ff000000000000000005000000f0081c0424ec060fc012130d1d42'}
+    matrix = compatibility_pair(pair)
+    server_version = matrix[1] if matrix else None
     saved = host / 'world/openysm_showcase_server/saved-looks'
     saved.mkdir(parents=True)
     for version, encoded in frames.items():
-        if pair == 'v17-server' and version != 17:
+        if server_version == 17 and version != 17:
             continue
         body = bytes.fromhex(encoded)
         digest = hashlib.sha256(body).hexdigest()
@@ -620,11 +672,42 @@ def seed_compatibility(host, signals, pair):
                       body=dict(sha256=digest, packedBytes=len(body), unpackedBytes=8265 if version == 2049 else 103))
         (saved / f'{uuid.uuid4()}.json').write_text(json.dumps(record), encoding='utf8')
         (signals / f'hash-{version}').write_text(digest)
+    if server_version == 20:
+        body_path = saved / f'{uuid.uuid4()}.look'
+        body = seed_v20_look(javac, java, seed_core, body_path, work)
+        blob = body_path.stem
+        record = dict(model="fixture20", name="Probe20", texture="skin", blob=blob, body=body)
+        (saved / f'{uuid.uuid4()}.json').write_text(json.dumps(record), encoding='utf8')
+        (signals / 'hash-20').write_text(body['sha256'])
     (signals / 'compat-pair').write_text(pair)
 
 
+def compatibility_pair(pair):
+    """Return (client dialect, server dialect) for explicit matrix cases."""
+    if pair in ('v17-server', 'v17-client', 'current'):
+        # Preserve the original one-sided smoke aliases.
+        if pair == 'current':
+            source = ROOT / "shared/src/main/java/org/openysm/showcase/publication/LookProtocol.java"
+            match = re.search(r"public static final int VERSION = (\d+);", source.read_text(encoding="utf-8"))
+            if match is None:
+                raise RuntimeError("Could not determine the source LOOK protocol version for --compat-pair current")
+            version = int(match.group(1))
+            return version, version
+        return {'v17-server': (19, 17), 'v17-client': (17, 19)}[pair]
+    if pair.startswith('c') and '-s' in pair:
+        try:
+            client, server = pair[1:].split('-s', 1)
+            pair_versions = (int(client), int(server))
+        except ValueError:
+            return None
+        if pair_versions[0] in (17, 19, 20) and pair_versions[1] in (17, 19, 20):
+            return pair_versions
+    return None
+
+
 def run_release_smoke(args, work, client, server, java_options, env, main_class, natives, assets, asset_index,
-                      client_mod, server_mod, fixture, client_extras, server_extras, server_config):
+                      client_mod, server_mod, fixture, client_extras, server_extras, server_config,
+                      javac, seed_core):
     if (os.readlink("/proc/self/ns/net") == os.environ.get("OPENYSM_SHOWCASE_PARENT_NET_NS")
             or {name for _, name in socket.if_nameindex()} != {"lo"}):
         raise RuntimeError("Release smoke must run in its own loopback-only network namespace")
@@ -636,11 +719,21 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
     setup_instance(host, [server_mod, *server_extras], server_config)
     setup_instance(visitor, [client_mod, fixture, *client_extras])
     if args.compat_pair:
-        seed_compatibility(host, signals, args.compat_pair)
+        seed_compatibility(host, signals, args.compat_pair, java_options[0], javac, seed_core, work)
         from scenario import make_model
-        widths = (2048,) if args.compat_pair == 'v17-client' else (2048, 2049)
+        widths = (2048,) if compatibility_pair(args.compat_pair)[0] == 17 else (2048, 2049)
         for width in widths:
             make_model(visitor, name=f'width{width}', size=32, bitmap_width=width)
+        if compatibility_pair(args.compat_pair)[0] == 20:
+            # Every channel has real timestamps. The repeated wire data stays small enough
+            # to distinguish the released v19 key budget from v20's packed-only policy.
+            make_model(visitor, name='dense', size=32)
+            model = visitor / 'config/openysm_showcase_client/models/custom/dense'
+            rotation = {str(i / 20): [0, 0, 0] for i in range(1000)}
+            clip = {'animation_length': 50, 'bones': {'head': {'rotation': rotation}}}
+            (model / 'main.animation.json').write_text(json.dumps({
+                'format_version': '1.8.0', 'animations': {f'test{i}': clip for i in range(530)}
+            }, separators=(',', ':')), encoding='utf-8')
     (host / "eula.txt").write_text("eula=true\n")
     (host / "server.properties").write_text(
         "server-ip=127.0.0.1\nserver-port=25565\nonline-mode=false\nop-permission-level=4\n"
@@ -854,6 +947,7 @@ def run(args, work):
         return
     compile_sides = ()
     client_fixture_core = ()
+    seed_core = None
     with zipfile.ZipFile(mod) as client_jar:
         client_metadata = json.loads(client_jar.read("fabric.mod.json"))
         if client_metadata["id"] == "openysm_showcase_client":
@@ -866,8 +960,11 @@ def run(args, work):
                 core = client_jar.read(client_core)
                 if server_metadata["id"] == "openysm_showcase_server":
                     server_core, = (item["file"] for item in server_metadata["jars"])
+                    if args.compat_pair and compatibility_pair(args.compat_pair)[1] == 20:
+                        seed_core = work / 'fixture-server-core.jar'
+                        seed_core.write_bytes(server_jar.read(server_core))
                     if (core != server_jar.read(server_core) and not args.appearance_handshake
-                            and args.compat_pair not in ('v17-server', 'v17-client')):
+                            and args.compat_pair is None):
                         raise RuntimeError("This fixture requires matching embedded cores; use --appearance-handshake to test independent TCP releases")
                 embedded_core = work / "fixture-compile-core.jar"
                 embedded_core.write_bytes(core)
@@ -901,7 +998,8 @@ def run(args, work):
         if not compile_sides:
             raise RuntimeError("--release-smoke requires split client and server JARs")
         run_release_smoke(args, work, client, server, java_options, env, main_class, natives, assets, asset_index,
-                          mod, server_mod, fixture, client_extras, server_extras, server_config)
+                          mod, server_mod, fixture, client_extras, server_extras, server_config,
+                          javac, seed_core)
         return
     if args.lan_split:
         if not compile_sides:

@@ -42,6 +42,7 @@ public final class LookPackageStress {
             LookPackage.Descriptor limits = checkLegacyModel(scratch.resolve("legacy.pack"));
             LookPackage.Descriptor expanded = checkLargerModel(scratch.resolve("expanded.pack"));
             checkResourceBudget(scratch.resolve("resource.pack"));
+            checkPackedOnlyExpansion(scratch.resolve("expanded-beyond-256.pack"));
             checkStructuralNames(scratch.resolve("identifiers.pack"));
             LookPackage.Descriptor sources = checkSourceLimits(scratch.resolve("sources.pack"));
             checkFrameLimits();
@@ -291,32 +292,32 @@ public final class LookPackageStress {
         var oneTrack = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
         check(oneTrack.equals(LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT)), "one large channel fits the budget");
         track.position = track.rotation;
-        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT));
+        var twoTracks = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
+        check(twoTracks.equals(LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT)),
+                "current profile does not apply aggregate decoded-object estimates");
+        check(LookPackage.verifyBody(target, PACKED_LIMIT, BODY_LIMIT).readers().equals(java.util.Set.of(LookPackage.Profile.CURRENT)),
+                "repetitive samples are v20 only");
+        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT, LookPackage.Profile.V19));
 
-        // Highly repetitive samples do not get extra allowance from the configured maximum.
-        // Even with a complete body, the actual compressed length must control both readers.
+        // Highly repetitive valid samples are not rejected by an estimated decoded-resource budget.
         var raw = new ByteArrayOutputStream();
-        reject(LookPackage.Problem.RESOURCE,
-                () -> LookPackagePayload.write(new DataOutputStream(raw), () -> BODY_LIMIT - raw.size(), model));
+        LookPackagePayload.write(new DataOutputStream(raw), () -> BODY_LIMIT - raw.size(), model);
         byte[] tiny = frame(raw.toByteArray(), 20, false);
-        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.validate(new ByteArrayInputStream(tiny), tiny.length, BODY_LIMIT));
-        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.read(new ByteArrayInputStream(tiny), tiny.length, BODY_LIMIT));
+        check(LookPackage.validate(new ByteArrayInputStream(tiny), tiny.length, BODY_LIMIT).unpackedBytes() == raw.size(),
+                "current validation accepts repetitive samples");
+        check(!LookPackage.read(new ByteArrayInputStream(tiny), tiny.length, BODY_LIMIT).mainEntity.animationFiles.isEmpty(),
+                "current reader keeps repetitive samples");
 
         // Real samples have distinct times. Require a dense animation to survive the entire
         // new path without moving the v17 limit or depending on the writer's maxPacked.
-        track.rotation = new java.util.AbstractList<>() {
-            @Override public int size() { return 530_000; }
-            @Override public RawKeyframe get(int i) {
-                int bits = 0x3f000000 | ((i * 0x9e3779b9) >>> 9);
-                var key = new RawKeyframe(new Object[]{Float.intBitsToFloat(bits), 1f, -0f}, null);
-                key.timestamp = i / 20f;
-                return key;
-            }
-        };
+        track.rotation = denseSamples(530_000);
         track.position = Collections.emptyList();
         var dense = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
-        check(dense.equals(LookPackage.verifyBody(target, dense.packedBytes(), dense.unpackedBytes()).descriptor()),
-                "dense current body is accepted by streaming validation");
+        var classified = LookPackage.verifyBody(target, dense.packedBytes(), dense.unpackedBytes());
+        check(dense.equals(classified.descriptor()) && classified.readers().equals(
+                java.util.Set.of(LookPackage.Profile.CURRENT, LookPackage.Profile.V19)), "v19 keeps its earned keyframe allowance");
+        check(dense.equals(LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT, LookPackage.Profile.V19)),
+                "v19 direct preflight agrees with the server");
         try (var in = Files.newInputStream(target)) {
             var copy = LookPackage.readExact(in, dense.packedBytes(), dense.unpackedBytes());
             var decoded = copy.mainEntity.animationFiles.get("main").animations.get("resource").boneAnimations.getFirst().rotation;
@@ -325,9 +326,70 @@ public final class LookPackageStress {
         }
         reject(LookPackage.Problem.RESOURCE, () -> LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT, LookPackage.Profile.V17));
         reject(LookPackage.Problem.RESOURCE, () -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT, LookPackage.Profile.V17));
-        // Even an arbitrarily large packed limit cannot admit an unbounded declared channel.
+        // A very dense channel still fits the declared frame and packed cap.
         track.rotation = Collections.nCopies(3_000_000, frame);
-        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.pack(model, target, Integer.MAX_VALUE, BODY_LIMIT));
+        var many = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
+        check(many.packedBytes() <= PACKED_LIMIT && many.unpackedBytes() < BODY_LIMIT,
+                "large current channel follows the configured packed-byte limit");
+    }
+
+    private static void checkPackedOnlyExpansion(Path target) throws Exception {
+        var model = model(1, 1, 31);
+        model.mainEntity.textures.clear();
+        byte[] zeroPixels = new byte[4 << 20];
+        for (int i = 0; i < 65; i++) {
+            var texture = new RawTexture();
+            texture.name = "mass" + i;
+            texture.width = texture.height = 1024;
+            texture.imageFormat = -1;
+            texture.data = zeroPixels;
+            model.mainEntity.textures.put(texture.name, texture);
+        }
+        model.properties.defaultTexture = "mass0";
+        var descriptor = LookPackage.pack(model, target, PACKED_LIMIT);
+        check(descriptor.unpackedBytes() > 256L * 1024 * 1024 && descriptor.packedBytes() < PACKED_LIMIT,
+                "body beyond 256 MiB is accepted below the configured packed limit");
+        check(LookPackage.verifyBody(target, PACKED_LIMIT, descriptor.unpackedBytes()).readers().equals(java.util.Set.of(LookPackage.Profile.CURRENT)),
+                "server-side streaming validation does not enforce decoded-size policy");
+    }
+
+    private static java.util.List<RawKeyframe> denseSamples(int count) {
+        return new java.util.AbstractList<>() {
+            @Override public int size() { return count; }
+            @Override public RawKeyframe get(int i) {
+                int bits = 0x3f000000 | ((i * 0x9e3779b9) >>> 9);
+                var key = new RawKeyframe(new Object[]{Float.intBitsToFloat(bits), 1f, -0f}, null);
+                key.timestamp = i / 20f;
+                return key;
+            }
+        };
+    }
+
+    /** Native frames that previously exceeded the estimated keyframe budget now pass unchanged. */
+    public static void checkNativeDensePacking() throws Exception {
+        var model = model(1, 1, 3);
+        var track = new RawBoneAnimation();
+        track.boneName = "bone";
+        track.rotation = denseSamples(680_000);
+        animation(model, "resource").boneAnimations.add(track);
+        Path target = Files.createTempFile("showcase-dense-", ".look");
+        try {
+            var result = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
+            check(result.equals(LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT)), "native frame and hash");
+            reject(LookPackage.Problem.RESOURCE,
+                    () -> LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT, LookPackage.Profile.V19));
+            try (var in = Files.newInputStream(target)) {
+                var copy = LookPackage.readExact(in, result.packedBytes(), result.unpackedBytes());
+                var frames = copy.mainEntity.animationFiles.get("main").animations.get("resource").boneAnimations.getFirst().rotation;
+                check(frames.size() == track.rotation.size() && Arrays.equals(frames.getLast().postData,
+                        track.rotation.getLast().postData), "JNI packing preserves dense animation");
+            }
+            reject(LookPackage.Problem.PACKED_SIZE, () -> LookPackage.pack(model, target, result.packedBytes() - 1, BODY_LIMIT));
+            reject(LookPackage.Problem.RESOURCE,
+                    () -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT, LookPackage.Profile.V17));
+        } finally {
+            Files.deleteIfExists(target);
+        }
     }
 
     private static LookPackage.Descriptor checkSourceLimits(Path target) throws Exception {

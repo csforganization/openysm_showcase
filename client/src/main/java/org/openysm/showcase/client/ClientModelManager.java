@@ -412,7 +412,11 @@ public class ClientModelManager {
 
     private static RawYsmModel readShowcaseSource(LazyModelSource source) throws java.io.IOException {
         try {
-            if (Files.size(source.cacheFile()) > 64L * 1024 * 1024) throw new java.io.IOException("Model source exceeds limit");
+            // The picker already checked the source against the configured allowance. This
+            // private cache has different compression and is not the uploaded LOOK frame.
+            if (!Files.isRegularFile(source.cacheFile(), LinkOption.NOFOLLOW_LINKS)) {
+                throw new java.io.IOException("Missing local model cache body");
+            }
             CachePayload payload = YsmCrypt.readInPlace(Files.readAllBytes(source.cacheFile()), source.key());
             try (var decoder = new YSMBinaryDeserializer(payload.data(), payload.formatVersion())) {
                 return decoder.deserializeKeepOpen();

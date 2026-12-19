@@ -84,6 +84,13 @@ public final class LookPackageCompatibilitySmoke {
     private static void checkV17WireContract() {
         var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
         try {
+            check(LookProtocol.VERSION == 20 && LookProtocol.V19_VERSION == 19
+                            && LookProtocol.V19ToServer.TYPE.id().toString().equals("openysm_showcase:appearance_v19_c2s")
+                            && LookProtocol.V19ToClient.TYPE.id().toString().equals("openysm_showcase:appearance_v19_s2c"),
+                    "preserve the intermediate release channels");
+            LookProtocol.V19ToServer.CODEC.encode(buffer, new LookProtocol.V19ToServer(new LookProtocol.Hello(false, true)));
+            check(ByteBufUtil.hexDump(buffer).equals("000001"), "v19 Hello golden bytes");
+            buffer.clear();
             check(LookProtocol.V17_VERSION == 17
                             && LookProtocol.V17ToServer.TYPE.id().toString().equals("openysm_showcase:appearance_v17_c2s")
                             && LookProtocol.V17ToClient.TYPE.id().toString().equals("openysm_showcase:appearance_v17_s2c"),
@@ -131,6 +138,15 @@ public final class LookPackageCompatibilitySmoke {
                         LookPackage.Profile.V17).equals(currentDescriptor),
                 "logical atlas units are not charged as physical pixels by v17");
 
+        var range = new ConfigForm();
+        range.type = "range";
+        range.max = LookPackage.MAX_FORM_INPUT;
+        current.properties.extraAnimationButtons.getFirst().forms.add(range);
+        var withRange = LookPackage.pack(current, currentFrame, LIMIT);
+        check(LookPackage.verifyBody(currentFrame, LIMIT, withRange.unpackedBytes()).readers().contains(LookPackage.Profile.V17)
+                        && LookPackage.validate(currentFrame, LIMIT, withRange.unpackedBytes(), LookPackage.Profile.V17).equals(withRange),
+                "shared form limits are independent of v17 coordinate limits");
+
         for (int side : new int[] {2048, 2049, 4096, 16384, 16385}) {
             for (boolean wide : new boolean[] {true, false}) {
                 var model = baseModel();
@@ -139,8 +155,10 @@ public final class LookPackageCompatibilitySmoke {
                 skin.height = wide ? 1 : side;
                 skin.data = new byte[4 * side];
                 var d = LookPackage.pack(model, currentFrame, LIMIT, LIMIT);
-                check(LookPackage.verifyBody(currentFrame, d.packedBytes(), d.unpackedBytes()).descriptor().equals(d),
-                        "current LOOK preserves full resolution");
+                var verified = LookPackage.verifyBody(currentFrame, d.packedBytes(), d.unpackedBytes());
+                check(verified.descriptor().equals(d) && verified.readers().contains(LookPackage.Profile.V19)
+                        && verified.readers().contains(LookPackage.Profile.V17) == (side <= 2048),
+                        "single-pass classification respects both released bitmap limits");
                 try {
                     LookPackage.validate(currentFrame, d.packedBytes(), d.unpackedBytes(), LookPackage.Profile.V17);
                     check(side <= 2048, "v17 accepted an oversized bitmap");
@@ -168,12 +186,17 @@ public final class LookPackageCompatibilitySmoke {
                     LookPackage.Profile.V17);
         } catch (IOException expected) { rejected = true; }
         check(rejected, "v17 rejects a current-only long idle clip");
+        check(LookPackage.verifyBody(currentFrame, LIMIT, LIMIT).readers().equals(
+                        java.util.Set.of(LookPackage.Profile.CURRENT, LookPackage.Profile.V19)),
+                "v19 still sees long clips, unlike v17");
         for (var name : List.of("", " ", ".", "..")) {
             var model = baseModel();
             var bone = new RawBone();
             bone.name = name;
             model.mainEntity.mainModel.bones.add(bone);
             var body = LookPackage.pack(model, currentFrame, LIMIT, LIMIT);
+            check(!LookPackage.verifyBody(currentFrame, LIMIT, LIMIT).readers().contains(LookPackage.Profile.V17),
+                    "single-pass classifier withholds nonstandard bones from v17");
             try {
                 LookPackage.validate(currentFrame, body.packedBytes(), body.unpackedBytes(), LookPackage.Profile.V17);
                 throw new AssertionError("v17 must reject nonstandard bone keys");

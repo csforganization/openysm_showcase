@@ -5,6 +5,7 @@ import org.openysm.showcase.resource.pojo.RawYsmModel.*;
 import org.openysm.showcase.audio.ModelOggTrack;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.publication.LookPackage.Problem;
+import org.openysm.showcase.publication.LookPackage.Profile;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -39,8 +40,7 @@ final class LookPackagePayload {
     private static final int MAX_METADATA_KEY_BYTES = 1024;
     private static final int MAX_METADATA_TEXT_BYTES = 8192;
 
-    // Estimates cover the decoded objects and their runtime copies, including collection storage.
-    // Charge them on all three paths, even when streaming validation discards the corresponding data.
+    // Frozen release costs for v17 and v19 readers only. Current admission is packed-only.
     private static final long RESOURCE_BYTES = 192L * 1024 * 1024;
     private static final int MAP_ENTRY_BYTES = 128;
     private static final int BONE_BYTES = 384;
@@ -52,8 +52,7 @@ final class LookPackagePayload {
     // a vector and its possible constant-pool entry, plus references in three collections.
     private static final int KEYFRAME_BYTES = 384;
     private static final int PRE_VECTOR_BYTES = 128;
-    // Only animation samples may use the extension. Tie it to actual transfer bytes so
-    // tiny, highly compressible inputs cannot claim the full allowance. No wire change.
+    // The released v19 parser only extended its keyframe allowance, based on actual frame bytes.
     private static final long MAX_KEY_EXTENSION = 768L << 20;
     private static final Float ZERO = 0f, ONE = 1f;
     private static final int INITIAL_LIST_CAPACITY = 256;
@@ -66,7 +65,7 @@ final class LookPackagePayload {
     private final IntSupplier remaining;
     private final boolean materialize;
     private final boolean validating;
-    private final LookPackage.Profile profile;
+    private final Profile profile;
     private final byte[] transferBuffer;
     private final TextReader textReader;
     private final TextWriter textWriter;
@@ -76,18 +75,21 @@ final class LookPackagePayload {
     private final Map<String, Integer> writtenBoneNames;
     private final List<String> readBoneNames;
     private long pixels, localTextureBytes, scanFaces;
-    private long resourceBytes = RESOURCE_BYTES;
-    private long keyAllowance;
+    private final boolean trackLegacy;
+    private boolean v17;
+    private long commonCost, keyCost;
     private int soundBytes;
     private final LookPackageExpression sources = new LookPackageExpression();
 
-    private LookPackagePayload(DataInputStream in, DataOutputStream out, IntSupplier remaining, boolean materialize,
-                               LookPackage.Profile profile) {
+    LookPackagePayload(DataInputStream in, DataOutputStream out, IntSupplier remaining, boolean materialize,
+                       Profile profile, boolean classify) {
         this.in = in;
         this.out = out;
         this.remaining = remaining;
         this.materialize = materialize;
         this.profile = profile;
+        trackLegacy = classify || profile != Profile.CURRENT;
+        v17 = classify || profile == Profile.V17;
         this.validating = in != null && !materialize;
         transferBuffer = validating ? new byte[8192] : null;
         textReader = in == null ? null : new TextReader();
@@ -97,48 +99,41 @@ final class LookPackagePayload {
         readBoneNames = in == null ? null : new ArrayList<>();
     }
 
-    private static long keyExtension(LookPackage.Profile profile, int packedBytes) {
-        if (profile != LookPackage.Profile.CURRENT) return 0;
-        return Math.min(MAX_KEY_EXTENSION, 24L * Math.max(0, packedBytes - (1 << 20)));
+    // One schema walk, including for saved bodies. Only v19 granted credit for keyframes;
+    // v17 additionally charged RGBA pixels. Neither estimate gates a v20 publication.
+    Set<Profile> readers(int packed, int length) throws IOException {
+        if (!trackLegacy) return Set.of(Profile.CURRENT);
+        long extension = Math.min(MAX_KEY_EXTENSION, 24L * Math.max(0, packed - (1 << 20)));
+        boolean oldLength = length <= (256 << 20);
+        boolean v19 = oldLength && commonCost + Math.max(0, keyCost - extension) <= RESOURCE_BYTES;
+        boolean v17Fits = v17 && oldLength && commonCost + keyCost + 13 * pixels <= RESOURCE_BYTES;
+        if ((profile == Profile.V17 && !v17Fits) || (profile == Profile.V19 && !v19)) {
+            throw rejected(Problem.RESOURCE, "outside the negotiated reader's resource limits");
+        }
+        if (v17Fits) return Set.of(Profile.CURRENT, Profile.V19, Profile.V17);
+        return v19 ? Set.of(Profile.CURRENT, Profile.V19) : Set.of(Profile.CURRENT);
     }
 
-    // The final compressed length is only known after the frame is closed. Return the
-    // minimum extension actually needed, not the total amount of keyframe data.
-    static long write(DataOutputStream out, IntSupplier remaining, RawYsmModel model,
-                      LookPackage.Profile profile) throws IOException {
+    static LookPackagePayload write(DataOutputStream out, IntSupplier remaining, RawYsmModel model,
+                                    Profile profile) throws IOException {
         try {
-            var writer = new LookPackagePayload(null, out, remaining, false, profile);
-            long maximum = keyExtension(profile, Integer.MAX_VALUE);
-            writer.keyAllowance = maximum;
+            var writer = new LookPackagePayload(null, out, remaining, false, profile, false);
             writer.model(model);
-            return Math.max(0, maximum - writer.keyAllowance - writer.resourceBytes);
+            return writer;
         } catch (NullPointerException | IllegalArgumentException e) {
             throw new IOException("Look package: invalid local model", e);
         }
     }
 
     static void write(DataOutputStream out, IntSupplier remaining, RawYsmModel model) throws IOException {
-        checkExtension(write(out, remaining, model, LookPackage.Profile.CURRENT), 0);
-    }
-
-    static void checkExtension(long required, int packedBytes) throws IOException {
-        if (required > keyExtension(LookPackage.Profile.CURRENT, packedBytes)) {
-            throw rejected(Problem.RESOURCE, "decoded resource budget exceeded at keyframes");
-        }
-    }
-
-    static RawYsmModel read(DataInputStream in, IntSupplier remaining, boolean materialize,
-                            LookPackage.Profile profile, int packedBytes) throws IOException {
-        var reader = new LookPackagePayload(in, null, remaining, materialize, profile);
-        reader.keyAllowance = keyExtension(profile, packedBytes);
-        return reader.model(new RawYsmModel());
+        write(out, remaining, model, Profile.CURRENT);
     }
 
     static RawYsmModel read(DataInputStream in, IntSupplier remaining, boolean materialize) throws IOException {
-        return read(in, remaining, materialize, LookPackage.Profile.CURRENT, 0);
+        return new LookPackagePayload(in, null, remaining, materialize, Profile.CURRENT, false).model(new RawYsmModel());
     }
 
-    private RawYsmModel model(RawYsmModel model) throws IOException {
+    RawYsmModel model(RawYsmModel model) throws IOException {
         properties(model.properties);
         RawMainEntity entity = model.mainEntity;
         RawGeometry main = geometry(entity.mainModel, 1);
@@ -182,7 +177,6 @@ final class LookPackagePayload {
             Map<String, ExtraAnimationButton> byId = new LinkedHashMap<>();
             for (ExtraAnimationButton button : properties.extraAnimationButtons) {
                 String id = orEmpty(button.id);
-                if (!byId.containsKey(id)) requireResources(256L * (byId.size() + 1), "form buttons");
                 byId.put(id, button);
             }
             definitions = new ArrayList<>(byId.values());
@@ -385,8 +379,15 @@ final class LookPackagePayload {
             out.write(data);
             return data;
         }
-        if (validating && profile == LookPackage.Profile.V17) {
-            checkSound(readBytes(size));
+        if (soundBytes > Profile.V17.maxTotalSoundBytes) v17 = false;
+        if (validating && v17) {
+            byte[] track = readBytes(size);
+            try {
+                ModelOggTrack.checkV17(track);
+            } catch (IOException invalid) {
+                if (profile == Profile.V17) throw rejected(Problem.AUDIO, "invalid or out-of-bounds Ogg stream");
+                v17 = false;
+            }
             return null;
         }
         byte[] sound = mediaBytes(size);
@@ -473,6 +474,7 @@ final class LookPackagePayload {
         String name = boneName(text(raw.name, MAX_NAME_BYTES), "bone name", profile.allowEmptyBoneName);
         String parent = profile == LookPackage.Profile.V17 ? name(orEmpty(raw.parentName), true, "parent bone")
                 : checkNameCharacters(text(orEmpty(raw.parentName), MAX_NAME_BYTES), "parent bone");
+        if (v17 && (parent.equals(".") || parent.equals(".."))) v17 = false;
         float[] pivot = vector(raw.pivot, 3, "bone pivot", profile.maxBonePivot);
         float[] rotation = vector(raw.rotation, 3);
         List<RawCube> boneCubes = list(raw.cubes, Integer.MAX_VALUE, 1, CUBE_BYTES, "cubes", !validating, this::cube);
@@ -607,11 +609,13 @@ final class LookPackagePayload {
                 throw rejected(Problem.TEXTURE, "total local texture byte limit exceeded");
             }
         }
-        long prefixCells = ((width + 7L) / 8 + 1) * ((height + 7L) / 8 + 1);
-        // The alpha scanner visits each base texture for each face and may walk UV edges.
-        long scanWork = geometryFaces * (8 + (width + height) / 64);
-        spendResources((profile.maxTexturePixels > 0 ? 13 * area : 0) + 16 * prefixCells + scanWork + 256,
-                profile.maxTexturePixels > 0 ? "texture data" : "texture indexing");
+        if (trackLegacy) {
+            long prefixCells = ((width + 7L) / 8 + 1) * ((height + 7L) / 8 + 1);
+            long scanWork = geometryFaces * (8 + (width + height) / 64);
+            spendResources(16 * prefixCells + scanWork + 256, "texture indexing");
+            if (width > Profile.V17.maxTextureDimension || height > Profile.V17.maxTextureDimension
+                    || pixels > Profile.V17.maxTexturePixels) v17 = false;
+        }
         if (out != null) {
             LookPackageTextures.writeRgba(out, width, height, format, data, bytes);
             return new Pixels(width, height, null);
@@ -769,6 +773,7 @@ final class LookPackagePayload {
 
     private String boneName(String value, String field, boolean allowEmpty) throws IOException {
         // Bone identifiers are literal map keys, not filesystem paths.
+        if (v17 && (value.isBlank() || value.equals(".") || value.equals(".."))) v17 = false;
         return structuralName(allowEmpty ? checkNameCharacters(value, field) : checkName(value, false, field));
     }
 
@@ -801,15 +806,9 @@ final class LookPackagePayload {
         return name;
     }
 
-    private void spendKeyResources(long bytes) throws IOException {
-        long extra = Math.min(keyAllowance, bytes);
-        keyAllowance -= extra;
-        spendResources(bytes - extra, "keyframes");
-    }
-
     private List<RawKeyframe> channel(List<RawKeyframe> values) throws IOException {
         int size = count(in == null ? values.size() : 0, Integer.MAX_VALUE, 6, "keyframes");
-        spendKeyResources((long) size * KEYFRAME_BYTES);
+        if (trackLegacy) keyCost += (long) size * KEYFRAME_BYTES;
         if (size == 0) throw invalid("empty marked animation channel");
         List<RawKeyframe> channel = materialize ? new ArrayList<>(Math.min(size, INITIAL_LIST_CAPACITY)) : values;
         var writeFrames = out == null ? null : values.iterator();
@@ -836,7 +835,7 @@ final class LookPackagePayload {
             if (flags > 6 || (flags & 3) == 3) throw invalid("invalid keyframe flags");
         }
         boolean hasPre = (flags & 4) != 0;
-        if (hasPre) spendKeyResources(PRE_VECTOR_BYTES);
+        if (trackLegacy && hasPre) keyCost += PRE_VECTOR_BYTES;
         Object[] post = values(raw == null ? null : raw.postData);
         Object[] pre = hasPre ? values(raw == null ? null : raw.preData) : null;
         if (!materialize) return null;
@@ -1042,6 +1041,17 @@ final class LookPackagePayload {
     private float number(float value, float min, float max, String field) throws IOException {
         if (in != null) value = in.readFloat();
         checkNumber(value, min, max, field);
+        if (v17 && Math.abs(value) > MAX_COORDINATE) {
+            float legacyMax = switch (field) {
+                case "animation value" -> Profile.V17.maxChannelValue;
+                case "animation time" -> Profile.V17.maxClipSeconds;
+                case "geometry texture width", "geometry texture height" -> Profile.V17.maxAtlasDimension;
+                case "visible bounds width", "visible bounds height", "visible bounds offset" -> Profile.V17.maxBounds;
+                case "bone pivot" -> Profile.V17.maxBonePivot;
+                default -> max; // Form ranges have the same limits on all readers.
+            };
+            if (Math.abs(value) > legacyMax) v17 = false;
+        }
         if (out != null) out.writeFloat(value);
         return value;
     }
@@ -1054,6 +1064,7 @@ final class LookPackagePayload {
         if (!profile.extendedClipNames) return name(value, allowEmpty, "animation name");
         // Clip lookups are internal map keys. Validate tabs like spaces, but never rewrite the key.
         String clip = text(value, MAX_NAME_BYTES);
+        if (clip.indexOf('\t') >= 0) v17 = false;
         checkName(clip.replace('\t', ' '), allowEmpty, "animation name");
         return clip;
     }
@@ -1216,13 +1227,13 @@ final class LookPackagePayload {
         return size;
     }
 
-    private void requireResources(long bytes, String field) throws IOException {
-        if (bytes > resourceBytes) throw rejected(Problem.RESOURCE, "decoded resource budget exceeded at " + field);
-    }
-
     private void spendResources(long bytes, String field) throws IOException {
-        requireResources(bytes, field);
-        resourceBytes -= bytes;
+        if (!trackLegacy) return;
+        commonCost += bytes;
+        if (commonCost + keyCost + 13 * pixels > RESOURCE_BYTES) v17 = false;
+        if (commonCost > RESOURCE_BYTES && profile != Profile.CURRENT) {
+            throw rejected(Problem.RESOURCE, "decoded resource budget exceeded at " + field);
+        }
     }
 
     private <T> List<T> list(List<T> values, int minBytes, int resourceBytes, String label, Element<T> element) throws IOException {

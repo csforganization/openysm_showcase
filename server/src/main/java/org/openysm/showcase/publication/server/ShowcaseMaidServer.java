@@ -802,7 +802,7 @@ final class ShowcaseMaidServer {
     }
 
     private @Nullable Reply visible(Peer viewer, TamableAnimal maid, Reply reply, boolean editor) {
-        if (viewer.dialect != LookProtocol.Dialect.V17 || reply instanceof MaidGone) return reply;
+        if (viewer.dialect == LookProtocol.Dialect.CURRENT || reply instanceof MaidGone) return reply;
         if (reply instanceof MaidAppearance look && look.sha256().isEmpty()) return reply;
         UUID id = maid.getUUID();
         Snapshot snapshot = files.saved.maidSnapshot(id);
@@ -812,7 +812,7 @@ final class ShowcaseMaidServer {
         if (!(reply instanceof MaidAppearance look)) return null;
         // Gone means loss of tracking: the released editor deliberately retains its last preview.
         // Only replace it with an empty receipt once incompatibility is known, never while pending:
-        // a v17 client rejects a different body at the same revision.
+        // released clients reject a different body at the same revision.
         if (known != null) return look.withoutBody();
         transfers.restoreSaved(snapshot.entry(), result -> {
             if (result.content() == null || !connected(viewer) || !viewer.maidModels

@@ -17,6 +17,18 @@ python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --minimum-fabric 
   --server-mod "${OLD_SERVER_JAR:?Set OLD_SERVER_JAR to a historical server with an older appearance protocol}"
 ```
 
+### Cumulative release compatibility (Linux x64)
+
+Place archived client 1.2.2/1.2.3 and server 1.2.1/1.2.2 JARs under their `dist/releases/showcase-<side>-<version>/` directories. Verify their release checksums first. Run the full matrix with the exact two candidate files:
+
+```sh
+python3 -B scripts/showcase-multiplayer/compat_matrix.py \
+  --client-v20 build/showcase-distributions/openysm-showcase-client-fabric-1.2.4-dev.1+mc26.2.jar \
+  --server-v20 build/showcase-distributions/openysm-showcase-server-fabric-1.2.3-dev.1+mc26.2-linux-x64.jar
+```
+
+Each pair uses a private loopback namespace, a new world and synthetic models. Tests cover publication, saved-body inspection, old-reader filtering, negotiated channel and notices where available, and OP4 save/stop. `--legacy-only` and `--candidate-only` are partial runs. Add every subsequent supported release without removing the intermediate pairs. Do not mix different embedded cores in a single JVM.
+
 ### CFS pack verification
 
 Use the CFS instance `mods` directory as a read-only input. Each run copies the selected JAR bytes to a fresh directory, filters client/server-only and client-GUI dependency chains, and writes a SHA-256 manifest. The original launcher instance and its personal configuration are not copied or modified. CFS tests keep the zstdnet JAR but disable its port takeover and its extra listeners in the staged dedicated config. Use a fresh evidence destination per run.

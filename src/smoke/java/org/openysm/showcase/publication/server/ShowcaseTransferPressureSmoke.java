@@ -137,6 +137,7 @@ public final class ShowcaseTransferPressureSmoke {
 
         Peer addPeer() {
             Peer peer = new Peer(new UUID(0, ++id), null, id);
+            peer.dialect = Dialect.CURRENT;
             peers.put(peer.id, peer);
             replies.put(peer, new ArrayDeque<>());
             return peer;
@@ -557,8 +558,9 @@ public final class ShowcaseTransferPressureSmoke {
                 setUploadPolicy(true, 0);
                 offer(owner, sha256, absoluteBytes + 1, absoluteBytes);
                 checkRejectedOffer(owner, "size_limit");
-                offer(owner, sha256, POLICY_MAX_BYTES + 1, absoluteBytes + 1);
-                checkRejectedOffer(owner, "pack_unpacked");
+                checkDeclaredAdmission(owner, sha256, POLICY_MAX_BYTES + 1, absoluteBytes + 1);
+                transfers.stopUpload(owner, null);
+                await(() -> files.reservedBytes() == 0);
                 checkDeclaredAdmission(owner, sha256, absoluteBytes, absoluteBytes);
 
                 setUploadPolicy(true, POLICY_MAX_BYTES);
@@ -733,8 +735,9 @@ public final class ShowcaseTransferPressureSmoke {
         }
 
         void crossVersion() throws Exception {
-            Peer owner = addPeer(), old = addPeer(), modern = addPeer();
+            Peer owner = addPeer(), old = addPeer(), middle = addPeer(), modern = addPeer();
             owner.dialect = modern.dialect = Dialect.CURRENT;
+            middle.dialect = Dialect.V19;
             old.dialect = Dialect.V17;
             owner.kind = Kind.CUSTOM;
             for (int width : new int[] { 2048, 2049 }) {
@@ -743,7 +746,8 @@ public final class ShowcaseTransferPressureSmoke {
                 var body = model.descriptor();
                 var look = new Appearance(owner.id, owner.revision, 1, Mode.PUBLIC, Kind.CUSTOM,
                         "fixture", "skin0", body.sha256(), body.packedBytes(), body.unpackedBytes(), "", 0, 0, Map.of());
-                check(ShowcaseServer.visibleTo(modern, owner, look) == look, "v19 keeps the full appearance");
+                check(ShowcaseServer.visibleTo(modern, owner, look) == look
+                        && ShowcaseServer.visibleTo(middle, owner, look) == look, "v19 and v20 both see the full appearance");
                 Reply visible = ShowcaseServer.visibleTo(old, owner, look);
                 if (width == 2048) {
                     check(visible == look, "v17 sees compatible content published by v19");
@@ -780,7 +784,40 @@ public final class ShowcaseTransferPressureSmoke {
                 if (owner.content != null) withdraw(owner);
                 await(() -> files.reservedBytes() == 0);
             }
-            System.out.println("v17/v19 visibility, stale removal, zero-read pull and reuse checks passed.");
+            var dense = new RawYsmModel();
+            dense.mainEntity.mainModel = new RawGeometry();
+            var skin = new RawTexture();
+            skin.name = dense.properties.defaultTexture = "skin0";
+            skin.width = skin.height = 1;
+            skin.imageFormat = -1;
+            skin.data = new byte[4];
+            dense.mainEntity.textures.put(skin.name, skin);
+            var file = new RawYsmModel.RawAnimationFile();
+            var animation = new RawYsmModel.RawAnimation();
+            animation.name = "dense";
+            var track = new RawYsmModel.RawBoneAnimation();
+            track.boneName = "head";
+            track.rotation = java.util.Collections.nCopies(530_000, new RawYsmModel.RawKeyframe(new Object[]{0f,0f,0f}, null));
+            animation.boneAnimations.add(track);
+            file.animations.put(animation.name, animation);
+            dense.mainEntity.animationFiles.put("main", file);
+            var current = packModel(dense);
+            upload(owner, current);
+            var d = current.descriptor();
+            var look = new Appearance(owner.id, owner.revision, 1, Mode.PUBLIC, Kind.CUSTOM,
+                    "fixture", "skin0", d.sha256(), d.packedBytes(), d.unpackedBytes(), "", 0, 0, Map.of());
+            check(ShowcaseServer.visibleTo(modern, owner, look) == look, "v20 sees dense content");
+            for (Peer viewer : List.of(old, middle)) {
+                check(ShowcaseServer.visibleTo(viewer, owner, look) instanceof Gone, "old reader drops dense content");
+                long reads = transfers.ioStats().physicalWindows();
+                transfers.pull(viewer, new Pull(9, owner.id, owner.revision), now);
+                check(replies.get(viewer).remove().equals(new PullFailed(9, "incompatible"))
+                        && viewer.activeDownloads == 0 && transfers.ioStats().physicalWindows() == reads,
+                        "no dense body read or download for " + viewer.dialect);
+            }
+            withdraw(owner);
+            await(() -> files.reservedBytes() == 0);
+            System.out.println("v17/v19/v20 visibility, stale removal, zero-read pull and reuse checks passed.");
         }
 
         void sharedAfterRestart() throws Exception {
@@ -1074,9 +1111,13 @@ public final class ShowcaseTransferPressureSmoke {
                 random.nextBytes(texture.data);
                 model.mainEntity.textures.put(texture.name, texture);
             }
+            return packModel(model);
+        }
+
+        Model packModel(RawYsmModel model) throws Exception {
             Path path = world.resolve("fixture.pack");
             try {
-                LookPackage.Descriptor descriptor = LookPackage.pack(model, path, POLICY_MAX_BYTES, MAX_UNPACKED);
+                LookPackage.Descriptor descriptor = LookPackage.pack(model, path, POLICY_MAX_BYTES);
                 return new Model(descriptor, Files.readAllBytes(path));
             } finally {
                 Files.deleteIfExists(path);

@@ -94,7 +94,7 @@ final class ShowcaseSavedLooks {
                     && ShowcaseServer.safeText(texture, body != null)
                     && (body == null ? blob == null : blob != null && body.sha256() != null && KEY.matcher(body.sha256()).matches()
                     && body.packedBytes() > 8 && body.packedBytes() <= LookProtocol.MAX_PACKED
-                    && body.unpackedBytes() > 0 && body.unpackedBytes() <= LookProtocol.MAX_UNPACKED);
+                    && body.unpackedBytes() > 0);
         }
     }
 

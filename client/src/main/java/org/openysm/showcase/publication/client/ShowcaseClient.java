@@ -64,6 +64,13 @@ public final class ShowcaseClient {
                 session.receive(packet.message());
             }
         });
+        ClientPlayNetworking.registerGlobalReceiver(V19ToClient.TYPE, (packet, context) -> {
+            Session session = current;
+            if (session != null && session.sender == context.responseSender() && session.live()
+                    && session.transportEligible() && session.accepts(Dialect.V19)) {
+                session.receive(packet.message());
+            }
+        });
         ClientPlayNetworking.registerGlobalReceiver(V17ToClient.TYPE, (packet, context) -> {
             Session session = current;
             if (session != null && session.sender == context.responseSender() && session.live()
@@ -205,7 +212,7 @@ public final class ShowcaseClient {
     public static String compatibilityStatus() {
         Session session = current;
         if (session == null || !session.live() || session.usablePolicy() == null) return "";
-        if (session.dialect == Dialect.V17) return "compat_previous";
+        if (session.dialect != Dialect.CURRENT) return "compat_previous";
         return session.newerServerVersion > VERSION ? "compat_newer" : "";
     }
 
@@ -559,14 +566,23 @@ public final class ShowcaseClient {
 
         private boolean canSendOnTransport() {
             return live() && transportEligible() && (dialect == null ? dialect() != null
-                    : ClientPlayNetworking.canSend(dialect == Dialect.V17 ? V17ToServer.TYPE : ToServer.TYPE));
+                    : ClientPlayNetworking.canSend(typeFor(dialect)));
         }
 
         private @Nullable Dialect dialect() {
             if (dialect != null) return dialect;
             if (ClientPlayNetworking.canSend(ToServer.TYPE)) return Dialect.CURRENT;
+            if (ClientPlayNetworking.canSend(V19ToServer.TYPE)) return Dialect.V19;
             if (ClientPlayNetworking.canSend(V17ToServer.TYPE)) return Dialect.V17;
             return null;
+        }
+
+        private static net.minecraft.network.protocol.common.custom.CustomPacketPayload.Type<?> typeFor(Dialect dialect) {
+            return switch (dialect) {
+                case CURRENT -> ToServer.TYPE;
+                case V19 -> V19ToServer.TYPE;
+                case V17 -> V17ToServer.TYPE;
+            };
         }
 
         private boolean accepts(Dialect incoming) {
@@ -603,6 +619,7 @@ public final class ShowcaseClient {
             Dialect selected = dialect();
             dialect = selected;
             if (selected == Dialect.V17) sender.sendPacket(new V17ToServer(request));
+            else if (selected == Dialect.V19) sender.sendPacket(new V19ToServer(request));
             else sender.sendPacket(new ToServer(request));
             return true;
         }
@@ -611,7 +628,7 @@ public final class ShowcaseClient {
             String endpoint = remoteConnection ? address : "integrated";
             return policy == null || endpoint == null ? null : policy.serverScope() + "|" + endpoint;
         }
-        @Override public boolean legacyDialect() { return dialect() == Dialect.V17; }
+        @Override public Dialect uploadDialect() { return dialect; }
         @Override public Limits limits() { return policy.limits(); }
         @Override public boolean valid(ShowcaseClientTransfers.Wanted wanted) {
             if (!live() || level == null || level != client.level) return false;
@@ -1317,7 +1334,7 @@ public final class ShowcaseClient {
             }
             return look.sha256().matches("[0-9a-f]{64}")
                     && look.packedBytes() > 0 && look.packedBytes() <= MAX_PACKED
-                    && look.unpackedBytes() > 0 && look.unpackedBytes() <= MAX_UNPACKED;
+                    && look.unpackedBytes() > 0;
         }
 
         private void syncLevel() {

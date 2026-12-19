@@ -95,6 +95,10 @@ public final class ShowcaseServer {
             ShowcaseServer state = SERVERS.get(context.server());
             if (state != null) state.receive(context.player(), packet.message(), Dialect.CURRENT);
         });
+        ServerPlayNetworking.registerGlobalReceiver(V19ToServer.TYPE, (packet, context) -> {
+            ShowcaseServer state = SERVERS.get(context.server());
+            if (state != null) state.receive(context.player(), packet.message(), Dialect.V19);
+        });
         ServerPlayNetworking.registerGlobalReceiver(V17ToServer.TYPE, (packet, context) -> {
             ShowcaseServer state = SERVERS.get(context.server());
             if (state != null) state.receive(context.player(), packet.message(), Dialect.V17);
@@ -715,8 +719,11 @@ public final class ShowcaseServer {
             appearance = state.maids.pairing(entity, watcher);
         } else return null;
         if (appearance == null) return null;
-        return ServerPlayNetworking.createClientboundPacket(watcher.dialect == Dialect.V17
-                ? new V17ToClient(appearance) : new ToClient(appearance));
+        return switch (watcher.dialect) {
+            case V17 -> ServerPlayNetworking.createClientboundPacket(new V17ToClient(appearance));
+            case V19 -> ServerPlayNetworking.createClientboundPacket(new V19ToClient(appearance));
+            case CURRENT -> ServerPlayNetworking.createClientboundPacket(new ToClient(appearance));
+        };
     }
 
     private Peer pairingPeer(ServerPlayer player) {
@@ -1020,7 +1027,7 @@ public final class ShowcaseServer {
                 body == null ? 0 : body.unpackedBytes(), "", 0, 0, Map.of());
         var pending = new ActiveInspection(requestId, owner, snapshot);
         inspections.put(actor, pending);
-        if (body != null && actor.dialect == Dialect.V17) {
+        if (body != null && actor.dialect != Dialect.CURRENT) {
             transfers.restoreSaved(saved, restored -> {
                 if (inspections.get(actor) != pending || !connected(actor)) return;
                 String reason = inspectionBlockReason(actor, pending);
@@ -1115,7 +1122,7 @@ public final class ShowcaseServer {
     }
 
     static @Nullable Reply visibleTo(Peer viewer, Peer owner, Reply message) {
-        if (viewer.dialect != Dialect.V17 || message instanceof Gone) return message;
+        if (viewer.dialect == Dialect.CURRENT || message instanceof Gone) return message;
         if (owner.kind != Kind.CUSTOM || owner.content != null && owner.content.supports(viewer)) return message;
         // Clear an earlier compatible reference and suppress its replacement's incremental events.
         return message instanceof Appearance look ? new Gone(look.player(), look.revision()) : null;
@@ -1189,15 +1196,21 @@ public final class ShowcaseServer {
     }
 
     private static boolean canSend(ServerPlayer player, Dialect dialect) {
-        return player.connection != null && player.connection.isAcceptingMessages()
-                && ServerPlayNetworking.canSend(player, dialect == Dialect.V17
-                ? V17ToClient.TYPE : ToClient.TYPE);
+        if (player.connection == null || !player.connection.isAcceptingMessages()) return false;
+        return switch (dialect) {
+            case V17 -> ServerPlayNetworking.canSend(player, V17ToClient.TYPE);
+            case V19 -> ServerPlayNetworking.canSend(player, V19ToClient.TYPE);
+            case CURRENT -> ServerPlayNetworking.canSend(player, ToClient.TYPE);
+        };
     }
 
     static boolean send(Peer peer, Reply message) {
         if (peer == null || peer.dialect == null || !canSend(peer.player(), peer.dialect)) return false;
-        if (peer.dialect == Dialect.V17) ServerPlayNetworking.send(peer.player(), new V17ToClient(message));
-        else ServerPlayNetworking.send(peer.player(), new ToClient(message));
+        switch (peer.dialect) {
+            case V17 -> ServerPlayNetworking.send(peer.player(), new V17ToClient(message));
+            case V19 -> ServerPlayNetworking.send(peer.player(), new V19ToClient(message));
+            case CURRENT -> ServerPlayNetworking.send(peer.player(), new ToClient(message));
+        }
         return true;
     }
 

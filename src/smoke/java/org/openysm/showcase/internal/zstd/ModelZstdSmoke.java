@@ -1,6 +1,7 @@
 package org.openysm.showcase.internal.zstd;
 
 import org.openysm.showcase.LookPackageSmoke;
+import org.openysm.showcase.publication.LookPackageStress;
 import org.openysm.showcase.resource.mxc.MxcImportSmoke;
 
 import java.io.ByteArrayInputStream;
@@ -30,6 +31,7 @@ public final class ModelZstdSmoke {
             if (!Arrays.equals(sample, in.readAllBytes())) throw new AssertionError("Stream mismatch");
         }
         if (nativeExpected) {
+            LookPackageStress.checkNativeDensePacking();
             try (var in = new ZstdInputStream(new ByteArrayInputStream(frame))) {
                 if (!Arrays.equals(sample, in.readAllBytes())) throw new AssertionError("JNI to Java mismatch");
             }
