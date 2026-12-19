@@ -24,7 +24,9 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 - **[客户端 1.2.3](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-client-1.2.3)**：从 1.2.2 升级可保留原尺寸贴图，改善密集动画及音轨兼容性。旧客户端仍可连接新服，要显示新版专属外观请换通用客户端包。
 - **[服务端 1.2.2](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.2)**：从 1.2.1 升级请按平台替换专服包。新配置不另设上传大小上限，已有配置不变。服务端按接收方能力筛选公开外观。
 - **正式版 1.2.3 客户端与 1.2.2 服务端**使用 `appearance_v19`，内嵌核心 `1.0.0-dev.18`。跨版本互联指不同进程；单机 LAN 房主共装的两包仍须使用同一内嵌核心。
-- **新版开发组合**使用 `appearance_v20`，同时保留 `appearance_v19` 与 `appearance_v17` 频道。v20 客户端/服务端按最高共同频道协商；v17、v19 客户端连接 v20 服务端时仍走各自旧频道，v20 客户端连接旧服务端时降级到旧频道。v17 是最低兼容边界，不是唯一兼容目标；后续每个版本都必须保留从 v17 到当前版本的双向版本矩阵。不为 v17 之前的历史版本默认追加适配。
+- **[客户端 1.2.4](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-client-1.2.4)**（1.2.3 → 1.2.4）：修复 Hold My Items 6.0.0/6.0.1 的作者持物和禁用外部动画开关。玩家只换通用客户端包。支持专服 [1.2.3](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.3)、[1.2.2](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.2)、[1.2.1](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.1)。
+- **[服务端 1.2.3](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.3)**（1.2.2 → 1.2.3）：一次流式校验同时判定各代客户端能否读取；按 Java 进程的平台选择一个 x64 专服包。支持客户端 1.2.2、1.2.3、1.2.4。要公开和显示仅新规则支持的密集模型，两端都要升级。单机 LAN 房主共装需同时换为 1.2.4 客户端和 1.2.3 服务端（核心 `1.0.0-dev.19`）。
+- **新版组合**优先协商 `appearance_v20`，同时保留 `appearance_v19` 与 `appearance_v17` 频道。v17 是最低兼容边界，不是唯一兼容目标；后续每个版本都必须保留从 v17 到当前版本的双向版本矩阵。不为 v17 之前的历史版本默认追加适配。
 - **新客户端连接旧服**：在 **Y → 外观模式** 查看兼容提示。旧公开包照常使用；旧版读不了的模型在上传前拦截，仍可用于本地模式。没有共同频道时只禁用公开功能；频道匹配但没收到回复时会低频重试。
 - **旧客户端连接新服**：兼容的公开外观照常显示。不兼容时服务端清除旧引用，不发送新包，旧客户端显示原版外观；同服新版玩家不受影响。v17 客户端没有新版提示界面。
 - **升级前**：停服备份世界中的 `openysm_showcase_server/`，保留 `server-scope` 和 `saved-looks/` 下成对的 JSON 与 LOOK 文件。正文仍为 LOOK v5，目录仍为 `directory_v2`；首次使用时重新校验摘要、大小和正文，无需批量重打包。损坏或缺失的包不能靠升级修复。

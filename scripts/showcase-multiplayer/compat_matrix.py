@@ -23,8 +23,8 @@ DEFAULT_SERVERS = {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--client-v20", type=Path, help="Candidate 1.2.4-dev.1 v20 client JAR")
-    parser.add_argument("--server-v20", type=Path, help="Candidate 1.2.3-dev.1 v20 Linux x64 server JAR")
+    parser.add_argument("--client-v20", type=Path, help="Showcase v20 client JAR")
+    parser.add_argument("--server-v20", type=Path, help="Showcase v20 Linux x64 server JAR")
     subset = parser.add_mutually_exclusive_group()
     subset.add_argument("--legacy-only", action="store_true", help="Run only the four archived v17/v19 combinations")
     subset.add_argument("--candidate-only", action="store_true", help="Run the five pairs involving a new artifact")

@@ -23,8 +23,8 @@ Place archived client 1.2.2/1.2.3 and server 1.2.1/1.2.2 JARs under their `dist/
 
 ```sh
 python3 -B scripts/showcase-multiplayer/compat_matrix.py \
-  --client-v20 build/showcase-distributions/openysm-showcase-client-fabric-1.2.4-dev.1+mc26.2.jar \
-  --server-v20 build/showcase-distributions/openysm-showcase-server-fabric-1.2.3-dev.1+mc26.2-linux-x64.jar
+  --client-v20 build/showcase-distributions/openysm-showcase-client-fabric-1.2.4+mc26.2.jar \
+  --server-v20 build/showcase-distributions/openysm-showcase-server-fabric-1.2.3+mc26.2-linux-x64.jar
 ```
 
 Each pair uses a private loopback namespace, a new world and synthetic models. Tests cover publication, saved-body inspection, old-reader filtering, negotiated channel and notices where available, and OP4 save/stop. `--legacy-only` and `--candidate-only` are partial runs. Add every subsequent supported release without removing the intermediate pairs. Do not mix different embedded cores in a single JVM.
