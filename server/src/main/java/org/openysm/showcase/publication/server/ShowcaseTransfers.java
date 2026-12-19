@@ -549,22 +549,16 @@ final class ShowcaseTransfers {
         } else if (window.users == 0) {
             skippedWindows++;
         }
-        boolean usable = !chunks.isEmpty() && window.users != 0;
-        if (usable) {
+        if (!chunks.isEmpty() && window.users != 0) {
             window.chunks = chunks;
             window.state = WindowState.READY;
+            ready.addAll(window.waiters);
+            window.waiters.clear();
         } else {
             removeBufferedWindow(window);
+            // finish detaches each waiter; sending its failure can also cancel other waiters.
+            for (Download download : List.copyOf(window.waiters)) finish(download, error);
         }
-        for (Download download : window.waiters) {
-            if (usable) {
-                ready.add(download);
-            } else {
-                download.window = null;
-                finish(download, error);
-            }
-        }
-        window.waiters.clear();
         release(window.key.content());
     }
 
@@ -645,9 +639,11 @@ final class ShowcaseTransfers {
     }
 
     private void finish(Download download, String reason) {
+        // A send can synchronously disconnect a viewer while a caller still holds a snapshot.
+        // Only the first removal owns the slot, references and terminal reply.
+        if (!downloads.remove(download)) return;
         download.viewer.downloads.remove(download.request.id(), download);
         ready.remove(download);
-        if (!downloads.remove(download)) throw new IllegalStateException("Download already released");
         download.viewer.activeDownloads--;
         ReadWindow window = download.window;
         if (window != null) {
@@ -894,6 +890,7 @@ final class ShowcaseTransfers {
         }
         if (downloads.isEmpty()) return;
         for (Download download : List.copyOf(downloads)) {
+            if (!downloads.contains(download)) continue;
             if (!server.connected(download.viewer)) {
                 finish(download, null);
                 continue;
@@ -926,6 +923,8 @@ final class ShowcaseTransfers {
                 continue;
             }
             bandwidth -= bytes.length;
+            // Charge bytes accepted by the transport, but never resume a cancelled send.
+            if (!downloads.contains(download)) continue;
             download.sent += bytes.length;
             download.lastProgress = now;
             if (++download.chunkIndex == chunks.size()) {

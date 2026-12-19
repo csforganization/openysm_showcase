@@ -42,6 +42,10 @@ public final class ShowcaseTransferPressureSmoke {
         try (var logging = Configurator.initialize(new DefaultConfiguration())) {
             checkCrowdedMemoryPolicy();
             checkDeathSweep();
+            try (var fixture = new Fixture()) {
+                fixture.disconnectDuringDelivery();
+                fixture.disconnectDuringReadFailure();
+            }
             runPressure();
         }
     }
@@ -123,6 +127,7 @@ public final class ShowcaseTransferPressureSmoke {
         final Map<Peer, ArrayDeque<Reply>> replies = new HashMap<>();
         final Map<Peer, Long> inspectionIds = new HashMap<>();
         final Map<Peer, Peer> inspectionTargets = new HashMap<>();
+        Peer disconnectOnSend;
         boolean maidTracking = true;
         Limits limits = PRESSURE_LIMITS;
         long now = SECOND;
@@ -171,10 +176,83 @@ public final class ShowcaseTransferPressureSmoke {
         @Override public ShowcaseSavedLooks.Entry maidEntry(Peer actor, Pull pull) {
             return files.saved.maidSnapshot(pull.target()).entry();
         }
-        @Override public boolean send(Peer peer, Reply reply) { return replies.get(peer).offer(reply); }
+        @Override public boolean send(Peer peer, Reply reply) {
+            replies.get(peer).add(reply);
+            if (disconnectOnSend != null) {
+                Peer gone = disconnectOnSend;
+                disconnectOnSend = null;
+                peers.remove(gone.id);
+                transfers.cancelViewer(gone, null);
+            }
+            return true;
+        }
         @Override public void publish(Peer peer, Offer offer, ShowcaseTransfers.Content content) {
             peer.content = content;
             send(peer, new UploadResult(offer.intent(), true, "published"));
+        }
+
+        void disconnectDuringDelivery() throws Exception {
+            Peer owner = addPeer(), first = addPeer(), gone = addPeer(), survivor = addPeer();
+            Model model = pack(890, 32, 32);
+            upload(owner, model);
+            Pull pull = new Pull(1, owner.id, owner.revision);
+            for (Peer viewer : List.of(first, gone, survivor)) transfers.pull(viewer, pull, now);
+            await(() -> transfers.ioStats().readingWindows() == 0);
+            check(owner.content.references == 4, "three pulls share the published body");
+
+            // The first terminal reply disconnects a later entry in the same tick snapshot.
+            inspectionTargets.put(first, owner);
+            disconnectOnSend = gone;
+            transfers.tick(now += SECOND);
+            check(replies.get(first).remove().equals(new PullFailed(1, "not_tracking")) && replies.get(first).isEmpty(),
+                    "tracking loss sends one terminal reply");
+            check(gone.activeDownloads == 0 && gone.downloads.isEmpty() && replies.get(gone).isEmpty(),
+                    "disconnected viewer releases its slot once and receives nothing");
+            check(replies.get(survivor).remove() instanceof PullPart part && Arrays.equals(part.bytes(), model.bytes()),
+                    "other subscriber still receives the shared body");
+            transfers.ack(survivor, new PullAck(1, model.bytes().length), now);
+            check(!transfers.hasActiveTransfers() && owner.content.references == 1, "only publication remains after ACK");
+
+            // A successful send can itself end the current pull before send() returns.
+            transfers.pull(survivor, new Pull(2, owner.id, owner.revision), now);
+            await(() -> transfers.ioStats().readingWindows() == 0);
+            disconnectOnSend = survivor;
+            transfers.tick(now += SECOND);
+            check(replies.get(survivor).remove() instanceof PullPart part && part.id() == 2 && replies.get(survivor).isEmpty(),
+                    "no follow-up reply after disconnect during send");
+            check(survivor.activeDownloads == 0 && survivor.downloads.isEmpty() && owner.content.references == 1
+                    && !transfers.hasActiveTransfers(), "send continuation cannot revive a finished pull");
+            withdraw(owner);
+            await(() -> files.reservedBytes() == 0);
+            check(transfers.ioStats().bufferedChunks() == 0, "shared buffer retired");
+            System.out.println("Showcase disconnect during tick snapshot and part send passed.");
+        }
+
+        void disconnectDuringReadFailure() throws Exception {
+            Peer owner = addPeer(), first = addPeer(), gone = addPeer(), last = addPeer();
+            upload(owner, pack(891, 32, 32));
+            Path original = owner.content.path;
+            owner.content.path = world.resolve("missing.pack");
+            try {
+                Pull pull = new Pull(1, owner.id, owner.revision);
+                for (Peer viewer : List.of(first, gone, last)) transfers.pull(viewer, pull, now);
+                disconnectOnSend = gone;
+                await(() -> transfers.ioStats().readingWindows() == 0);
+            } finally {
+                owner.content.path = original;
+            }
+            for (Peer viewer : List.of(first, last)) {
+                check(viewer.activeDownloads == 0 && viewer.downloads.isEmpty(), "failed waiter releases its slot");
+                check(replies.get(viewer).remove().equals(new PullFailed(1, "io_error")) && replies.get(viewer).isEmpty(),
+                        "each remaining waiter receives exactly one failure");
+            }
+            check(gone.activeDownloads == 0 && gone.downloads.isEmpty() && replies.get(gone).isEmpty(),
+                    "a waiter cancelled by another failure receives no stale failure");
+            check(!transfers.hasActiveTransfers() && owner.content.references == 1 && transfers.ioStats().bufferedChunks() == 0,
+                    "shared read failure releases all slots, worker reference and buffer");
+            withdraw(owner);
+            await(() -> files.reservedBytes() == 0);
+            System.out.println("Showcase disconnect during shared read failure passed.");
         }
 
         void pressure(boolean shared, int cycle) throws Exception {
