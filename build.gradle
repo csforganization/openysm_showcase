@@ -340,7 +340,7 @@ tasks.register('verifyStandaloneJar') {
 def sideVersions = [
     core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.19'),
     client: providers.gradleProperty('showcaseClientVersion').orElse('1.2.4+mc26.2'),
-    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.3+mc26.2')
+    server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.4+mc26.2')
 ]
 def distributionTasks = ['client', 'server'].collect { side ->
     tasks.register("assembleShowcase${side.capitalize()}", Exec) {

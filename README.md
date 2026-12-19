@@ -26,6 +26,7 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 - **正式版 1.2.3 客户端与 1.2.2 服务端**使用 `appearance_v19`，内嵌核心 `1.0.0-dev.18`。跨版本互联指不同进程；单机 LAN 房主共装的两包仍须使用同一内嵌核心。
 - **[客户端 1.2.4](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-client-1.2.4)**（1.2.3 → 1.2.4）：修复 Hold My Items 6.0.0/6.0.1 的作者持物和禁用外部动画开关。玩家只换通用客户端包。支持专服 [1.2.3](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.3)、[1.2.2](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.2)、[1.2.1](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.1)。
 - **[服务端 1.2.3](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.3)**（1.2.2 → 1.2.3）：一次流式校验同时判定各代客户端能否读取；按 Java 进程的平台选择一个 x64 专服包。支持客户端 1.2.2、1.2.3、1.2.4。要公开和显示仅新规则支持的密集模型，两端都要升级。单机 LAN 房主共装需同时换为 1.2.4 客户端和 1.2.3 服务端（核心 `1.0.0-dev.19`）。
+- **[服务端 1.2.4](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.4)**（1.2.3 → 1.2.4）：修复外观下载过程中断线导致重复释放、专服崩溃的问题。备份后仅替换对应平台的专服包，玩家无需换包。客户端仍为 1.2.4，内嵌核心仍为 `1.0.0-dev.19`，兼容客户端 1.2.2、1.2.3 和 1.2.4。
 - **新版组合**优先协商 `appearance_v20`，同时保留 `appearance_v19` 与 `appearance_v17` 频道。v17 是最低兼容边界，不是唯一兼容目标；后续每个版本都必须保留从 v17 到当前版本的双向版本矩阵。不为 v17 之前的历史版本默认追加适配。
 - **新客户端连接旧服**：在 **Y → 外观模式** 查看兼容提示。旧公开包照常使用；旧版读不了的模型在上传前拦截，仍可用于本地模式。没有共同频道时只禁用公开功能；频道匹配但没收到回复时会低频重试。
 - **旧客户端连接新服**：兼容的公开外观照常显示。不兼容时服务端清除旧引用，不发送新包，旧客户端显示原版外观；同服新版玩家不受影响。v17 客户端没有新版提示界面。
