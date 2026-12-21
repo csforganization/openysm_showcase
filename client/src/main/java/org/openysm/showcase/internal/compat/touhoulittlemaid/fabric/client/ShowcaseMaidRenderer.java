@@ -114,7 +114,7 @@ public final class ShowcaseMaidRenderer {
         var bundle = look.assembly().getAnimationBundle();
         var geometry = bundle.getMainModel();
         var animated = animatable.getCurrentModel();
-        int detail = CrowdRenderDetail.effects(entity, state);
+        int detail = CrowdRenderDetail.level(entity, state);
         animatable.animate(state, access, partialTick);
         animatable.resetAnimationState();
         var texture = animatable.getTextureLocation();
@@ -150,7 +150,7 @@ public final class ShowcaseMaidRenderer {
             boolean layersFirst = animatable.isRenderLayersFirst();
             if (layersFirst) submitGear(entity, state, poses, collector, animated, partialTick, access, nativeRenderer);
             CrowdRenderDetail.submittedBody();
-            var bodyMesh = (detail & CrowdRenderDetail.GEOMETRY) != 0 ? bundle.requestCrowdMesh() : geometry;
+            var bodyMesh = bundle.requestCrowdMesh(detail);
             NativeModelRenderer.submitMesh(collector, poses, layer, texture, bodyMesh,
                     animated.getMatrixData(), animated.getAbsPivotData(), 0,
                     state.lightCoords, overlay, 1, 1, 1, 1);

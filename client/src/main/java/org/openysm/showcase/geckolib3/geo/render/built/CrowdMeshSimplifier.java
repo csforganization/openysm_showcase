@@ -1,10 +1,12 @@
 package org.openysm.showcase.geckolib3.geo.render.built;
 
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import org.openysm.showcase.config.LodStrength;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoModel.BakedCube;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.List;
 
 /** Drops small decorative cubes without changing the skeleton, UVs or surfaces of retained cubes. */
@@ -16,8 +18,8 @@ public final class CrowdMeshSimplifier {
 
     private CrowdMeshSimplifier() {}
 
-    /** Run once off the render thread. Returns the original when there is little safe work to save. */
-    public static GeoModel simplify(GeoModel full) {
+    /** Only on the geometry worker. Higher levels select nested subsets of the quality mesh. */
+    public static GeoModel simplify(GeoModel full, LodStrength strength) {
         var bones = full.bakedBones();
         var replacements = new Int2ObjectOpenHashMap<List<BakedCube>>();
         var largest = new float[8];
@@ -69,7 +71,77 @@ public final class CrowdMeshSimplifier {
             }
             if (kept != null) replacements.put(boneIndex, List.copyOf(kept));
         }
-        return removed >= MIN_SAVED_QUADS && removed * MIN_SAVED_FRACTION_DENOMINATOR >= total
-                ? full.geometrySubset(replacements::get) : full;
+        if (removed < MIN_SAVED_QUADS || removed * MIN_SAVED_FRACTION_DENOMINATOR < total) {
+            replacements.clear();
+            removed = 0;
+        }
+        if (strength != LodStrength.QUALITY) {
+            reduceToBudget(full, replacements, (int) (total - removed), strength.meshPercent);
+        }
+        if (replacements.isEmpty()) return full;
+        var reduced = full.geometrySubset(replacements::get);
+        reduced.indexEmptyBranches();
+        return reduced;
+    }
+
+    /** Rank whole cubes across bones, including models with just one cube per bone. Never slice faces. */
+    private static void reduceToBudget(GeoModel full, Int2ObjectOpenHashMap<List<BakedCube>> replacements,
+                                       int quads, int percent) {
+        int budget = Math.max(24, Math.ceilDiv(quads * percent, 100));
+        if (quads <= budget) return;
+        var bones = full.bakedBones();
+        int count = 0;
+        for (int i = 0; i < bones.size(); i++) count += replacements.getOrDefault(i, bones.get(i).cubes).size();
+        // Sort packed scores instead of allocating a sortable object for every cube. Keep the same
+        // priority order at every level so a stronger setting never brings back discarded detail.
+        var ranks = new long[count];
+        var costs = new int[count];
+        int cursor = 0;
+        for (int i = 0; i < bones.size(); i++) {
+            var cubes = replacements.getOrDefault(i, bones.get(i).cubes);
+            int anchor = cursor;
+            float largest = 0;
+            for (BakedCube cube : cubes) {
+                float area = projectedArea(cube);
+                if (area > largest) {
+                    largest = area;
+                    anchor = cursor;
+                }
+                ranks[cursor] = ((long) Float.floatToIntBits(area) << 32) | cursor;
+                costs[cursor++] = cube.quads.size();
+            }
+            // Prefer the main shape of each moving part over similarly sized ornamentation.
+            if (largest > 0) ranks[anchor] = ((long) Float.floatToIntBits(largest * 2) << 32) | anchor;
+        }
+        Arrays.sort(ranks);
+        var keep = new BitSet(count);
+        for (int i = count - 1; i >= 0 && budget > 0; i--) {
+            int id = (int) ranks[i];
+            keep.set(id);
+            budget -= costs[id];
+        }
+        cursor = 0;
+        for (int i = 0; i < bones.size(); i++) {
+            var cubes = replacements.getOrDefault(i, bones.get(i).cubes);
+            int end = cursor + cubes.size();
+            if (keep.nextClearBit(cursor) < end) {
+                var selected = new ArrayList<BakedCube>();
+                for (int j = cursor; j < end; j++) if (keep.get(j)) selected.add(cubes.get(j - cursor));
+                replacements.put(i, List.copyOf(selected));
+            }
+            cursor = end;
+        }
+    }
+
+    private static float projectedArea(BakedCube cube) {
+        float max = 0;
+        for (var quad : cube.quads) {
+            float[] v = quad.positions;
+            float ax = v[3] - v[0], ay = v[4] - v[1], az = v[5] - v[2];
+            float bx = v[9] - v[0], by = v[10] - v[1], bz = v[11] - v[2];
+            float x = ay * bz - az * by, y = az * bx - ax * bz, z = ax * by - ay * bx;
+            max = Math.max(max, x * x + y * y + z * z);
+        }
+        return max;
     }
 }

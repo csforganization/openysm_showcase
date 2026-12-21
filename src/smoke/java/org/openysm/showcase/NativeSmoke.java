@@ -1,6 +1,7 @@
 package org.openysm.showcase;
 
 import org.openysm.showcase.client.model.CrowdGeometrySmoke;
+import org.openysm.showcase.config.LodStrength;
 import org.openysm.showcase.geckolib3.core.util.EulerNlerpScratch;
 import org.openysm.showcase.geckolib3.core.util.MathUtil;
 import org.openysm.showcase.geckolib3.geo.NativeModelRenderer;
@@ -94,6 +95,7 @@ public final class NativeSmoke {
         System.out.println(requireNative ? "OpenYSM JNI smoke: native geometry matches Java" : "OpenYSM JNI smoke: disabled, Java geometry verified");
         rotationBlendGeometry(requireNative);
         reducedGeometry(requireNative);
+        adaptiveGeometry(requireNative);
         CrowdGeometrySmoke.run(requireNative);
         if (args.length > 1 && args[1].equals("pressure")) {
             forwardParents(requireNative);
@@ -166,14 +168,16 @@ public final class NativeSmoke {
         root.cubes.add(translucent);
         // Most detail belongs to one bone; just dropping whole bones cannot optimize this model safely.
         GeoModel full = makeMesh(List.of(root, child));
-        GeoModel reduced = CrowdMeshSimplifier.simplify(full);
+        GeoModel reduced = CrowdMeshSimplifier.simplify(full, LodStrength.QUALITY);
         check(reduced != full && full.bakedBones().getFirst().cubes.size() == 34,
                 "far mesh does not mutate the original");
         check(reduced.bakedBones().getFirst().cubes.equals(List.of(root.cubes.getFirst(), translucent))
                         && reduced.bakedBones().get(1).parentIdx == 0 && reduced.bakedBones().get(1).glow,
                 "far mesh preserves authored material, order, hierarchy and glow");
         var small = makeMesh();
-        check(CrowdMeshSimplifier.simplify(small) == small, "small meshes reuse their original geometry");
+        for (var strength : LodStrength.values()) {
+            check(CrowdMeshSimplifier.simplify(small, strength) == small, "small meshes reuse their original geometry");
+        }
         float[] animation = new float[24];
         Arrays.fill(animation, 6, 9, 1f);
         Arrays.fill(animation, 18, 21, 1f);
@@ -210,6 +214,46 @@ public final class NativeSmoke {
         }
         System.out.printf("Crowd geometry smoke (%s): %d -> %d vertices, retained surfaces unchanged.%n",
                 requireNative ? "JNI and Java" : "Java", near.out.size(), far.out.size());
+    }
+
+    private static void adaptiveGeometry(boolean requireNative) throws ReflectiveOperationException {
+        var bones = new java.util.ArrayList<GeoModel.BakedBone>();
+        // Every bone has just one cube: the old same-bone detail test cannot reduce this rig.
+        for (int i = 0; i < 220; i++) {
+            var bone = square(i == 0 ? -1 : 0, i % 2 + 1, i % 5 == 0);
+            float scale = (i + 1) * .01f;
+            float[] points = bone.cubes.getFirst().quads.getFirst().positions;
+            for (int j = 0; j < points.length; j++) points[j] *= scale;
+            bones.add(bone);
+        }
+        var full = makeMesh(bones);
+        var pose = new PoseStack();
+        float[] matrices = new float[48], live = new float[12 * bones.size()];
+        pose.last().pose().get(matrices, 0);
+        pose.last().normal().get(matrices, 16);
+        new Matrix4f().get(matrices, 32);
+        for (int i = 0; i < bones.size(); i++) Arrays.fill(live, 12 * i + 6, 12 * i + 9, 1);
+        live[3] = -16;
+        int count = Integer.MAX_VALUE;
+        for (var tier : LodStrength.values()) {
+            var mesh = CrowdMeshSimplifier.simplify(full, tier);
+            float[] frozen = live.clone();
+            mesh.maskEmptyBranches(frozen);
+            check(frozen[6] == 1 && live[18] == 1, "an empty ancestor or the live pose was hidden");
+            check((frozen[18] == 0) == (tier != LodStrength.QUALITY), "empty child branches skipped");
+            var expected = javaDraw(mesh, pose, live, 0);
+            compare(expected, javaDraw(mesh, pose, frozen, 0));
+            check(!expected.out.isEmpty() && expected.out.size() < count, "strictly decreasing visible geometry: " + tier);
+            count = expected.out.size();
+            if (requireNative) {
+                var actual = new Recorder();
+                check(draw(mesh, actual, matrices, frozen, 0), "adaptive native draw");
+                compare(expected, actual);
+            }
+            mesh.freeNativeCache();
+        }
+        check(javaDraw(full, pose, live, 0).out.size() == 880, "full geometry after returning from Extreme");
+        System.out.println("Five adaptive meshes: empty branch masks, retained ancestors and full-detail return passed.");
     }
 
     private static void forwardParents(boolean requireNative) throws ReflectiveOperationException {

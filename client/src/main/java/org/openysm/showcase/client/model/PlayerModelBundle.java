@@ -79,8 +79,8 @@ public class PlayerModelBundle {
     }
 
     /** For the world body only; gameplay and animation always use the original model. */
-    public GeoModel requestCrowdMesh() {
-        return crowdGeometry.request();
+    public GeoModel requestCrowdMesh(int level) {
+        return level == 0 ? mainModel : crowdGeometry.request(level);
     }
 
     public synchronized FirstPersonParts firstPersonParts() {

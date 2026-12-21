@@ -29,6 +29,7 @@ public final class NativeModelRenderer {
     private static final int ANIM_STRIDE = 12;
     private static final Matrix4f NO_SOFTWARE_PROJECTION = new Matrix4f();
     private static final ThreadLocal<float[]> MATRIX_TRANSFER = ThreadLocal.withInitial(() -> new float[48]);
+    private static final ThreadLocal<BoneScratch> BONE_SCRATCH = ThreadLocal.withInitial(BoneScratch::new);
     private static final AtomicBoolean REPORTED_NATIVE_DRAW = new AtomicBoolean();
 
     private NativeModelRenderer() {}
@@ -41,6 +42,7 @@ public final class NativeModelRenderer {
         // submissions, and item layers need the requested locator state immediately.
         fillRequestedLocators(mesh, animation, locatorState);
         float[] frozenAnimation = animation.clone();
+        mesh.maskEmptyBranches(frozenAnimation);
         if (mask == LayerTypeConstants.TYPE_LEFT || mask == LayerTypeConstants.TYPE_RIGHT) {
             // Background has its own camera-space submission and can also be nested under an arm.
             suppressBranch(frozenAnimation, mesh.firstPersonBackground());
@@ -89,22 +91,49 @@ public final class NativeModelRenderer {
     }
 
     private static void drawJava(VertexConsumer consumer, PoseStack.Pose pose, GeoModel mesh,
-                                 float[] animation, int mask, int light, int overlay,
-                                 float red, float green, float blue, float alpha) {
+                                  float[] animation, int mask, int light, int overlay,
+                                  float red, float green, float blue, float alpha) {
+        BoneScratch scratch = scratch(mesh.bakedBones().size());
+        scratch.busy = true;
+        try {
+            drawPosed(consumer, pose, mesh, animation, mask, light, overlay, ARGB.colorFromFloat(alpha, red, green, blue), scratch);
+        } finally {
+            scratch.busy = false;
+        }
+    }
+
+    /** Matrix objects never escape the synchronous draw. A re-entrant vertex consumer gets private storage. */
+    private static final class BoneScratch {
+        Matrix4f[] transforms = new Matrix4f[0];
+        boolean[] visible = new boolean[0];
+        final Matrix4f identity = new Matrix4f();
+        boolean busy;
+    }
+
+    private static BoneScratch scratch(int size) {
+        var scratch = BONE_SCRATCH.get();
+        if (scratch.busy || size > 16_384) scratch = new BoneScratch();
+        if (size > scratch.transforms.length) {
+            scratch.transforms = java.util.Arrays.copyOf(scratch.transforms, size);
+            scratch.visible = new boolean[size];
+        }
+        return scratch;
+    }
+
+    private static void drawPosed(VertexConsumer consumer, PoseStack.Pose pose, GeoModel mesh, float[] animation,
+                                  int mask, int light, int overlay, int color, BoneScratch scratch) {
         List<GeoModel.BakedBone> bones = mesh.bakedBones();
-        Matrix4f[] transforms = new Matrix4f[bones.size()];
-        boolean[] visible = new boolean[bones.size()];
-        Matrix4f root = new Matrix4f(), global = new Matrix4f();
+        Matrix4f[] transforms = scratch.transforms;
+        Matrix4f global = new Matrix4f();
         Matrix3f normal = new Matrix3f();
         Vector3f vertex = new Vector3f(), direction = new Vector3f();
         for (int step = 0; step < bones.size(); step++) {
-            boneTransform(mesh.boneAtEvaluationStep(step), bones, animation, transforms, visible, root, null);
+            boneTransform(mesh.boneAtEvaluationStep(step), bones, animation, scratch, null);
         }
         int part = mask & 0xf, surfaceKind = mask & 0x30;
-        int color = ARGB.colorFromFloat(alpha, red, green, blue);
         for (int i = 0; i < bones.size(); i++) {
             GeoModel.BakedBone bone = bones.get(i);
-            if (!visible[i] || (part != 0 && bone.partMask != part && bone.partMask != 3)) continue;
+            if (!scratch.visible[i] || bone.cubes.isEmpty() || (part != 0 && bone.partMask != part && bone.partMask != 3)) continue;
             global.set(pose.pose()).mul(transforms[i]);
             transforms[i].normal(normal);
             normal.mulLocal(pose.normal());
@@ -137,34 +166,35 @@ public final class NativeModelRenderer {
             if (animation[i * ANIM_STRIDE + 11] == 1.0f) { requested = true; break; }
         }
         if (!requested) return;
-        Matrix4f[] transforms = new Matrix4f[bones.size()];
-        boolean[] visible = new boolean[bones.size()];
-        Matrix4f root = new Matrix4f();
+        var scratch = scratch(bones.size());
         for (int step = 0; step < bones.size(); step++) {
-            boneTransform(mesh.boneAtEvaluationStep(step), bones, animation, transforms, visible, root, state);
+            boneTransform(mesh.boneAtEvaluationStep(step), bones, animation, scratch, state);
         }
     }
 
-    private static Matrix4f boneTransform(int i, List<GeoModel.BakedBone> bones, float[] animation,
-                                          Matrix4f[] transforms, boolean[] visible, Matrix4f root, float[] locators) {
+    private static void boneTransform(int i, List<GeoModel.BakedBone> bones, float[] animation,
+                                      BoneScratch scratch, float[] locators) {
         GeoModel.BakedBone bone = bones.get(i);
         int parent = bone.parentIdx, p = i * ANIM_STRIDE;
-        Matrix4f parentMatrix = parent == -1 ? root : transforms[parent];
-        boolean draw = (parent == -1 || visible[parent] && animation[parent * ANIM_STRIDE + 10] == 0.0f)
+        boolean draw = (parent == -1 || scratch.visible[parent] && animation[parent * ANIM_STRIDE + 10] == 0.0f)
                 && animation[p + 6] != 0f && animation[p + 7] != 0f && animation[p + 8] != 0f;
-        Matrix4f local = new Matrix4f(parentMatrix)
+        scratch.visible[i] = draw;
+        if (!draw) return;
+        Matrix4f parentMatrix = parent == -1 ? scratch.identity : scratch.transforms[parent];
+        Matrix4f local = scratch.transforms[i];
+        if (local == null) scratch.transforms[i] = local = new Matrix4f();
+        local.set(parentMatrix)
                 .translate((bone.pivotX - animation[p + 3]) / 16f, (bone.pivotY + animation[p + 4]) / 16f,
                         (bone.pivotZ + animation[p + 5]) / 16f)
                 .rotateZYX(animation[p + 2], animation[p + 1], animation[p])
                 .scale(animation[p + 6], animation[p + 7], animation[p + 8]);
         int offset = i * 4;
-        if (draw && locators != null && animation[p + 11] == 1.0f && offset + 2 < locators.length) {
+        if (locators != null && animation[p + 11] == 1.0f && offset + 2 < locators.length) {
             locators[offset] = -local.m30() * 16;
             locators[offset + 1] = local.m31() * 16;
             locators[offset + 2] = local.m32() * 16;
         }
-        visible[i] = draw;
-        return transforms[i] = local.translate(-bone.pivotX / 16f, -bone.pivotY / 16f, -bone.pivotZ / 16f);
+        local.translate(-bone.pivotX / 16f, -bone.pivotY / 16f, -bone.pivotZ / 16f);
     }
 
     /** JNI ABI: native output buffers are borrowed only for the duration of this call. */

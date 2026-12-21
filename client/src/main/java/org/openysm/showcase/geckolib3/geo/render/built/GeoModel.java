@@ -92,6 +92,7 @@ public class GeoModel {
 
     private List<BakedBone> bakedBones = List.of();
     private int[] evaluationOrder = new int[0];
+    private int[] emptyBranches;
     private int surfaceKinds;
     private int firstPersonBackground = -1;
     public static final int CULLABLE = 0x10;
@@ -101,6 +102,28 @@ public class GeoModel {
     public List<BakedBone> bakedBones() { return bakedBones; }
     public int boneAtEvaluationStep(int step) { return evaluationOrder[step]; }
     public int firstPersonBackground() { return firstPersonBackground; }
+
+    /** Only for a frozen render pose, after any attachment locators have been evaluated. */
+    public void maskEmptyBranches(float[] pose) {
+        if (emptyBranches != null) for (int i : emptyBranches) pose[i * 12 + 6] = 0;
+    }
+
+    // Keep every transform on a path to a surviving surface. Both renderers already skip zero-scale subtrees.
+    void indexEmptyBranches() {
+        var needed = new BitSet(bakedBones.size());
+        for (int step = evaluationOrder.length - 1; step >= 0; step--) {
+            int i = evaluationOrder[step];
+            var bone = bakedBones.get(i);
+            if (!bone.cubes.isEmpty()) needed.set(i);
+            if (needed.get(i) && bone.parentIdx >= 0) needed.set(bone.parentIdx);
+        }
+        var roots = new IntArrayList();
+        for (int i = needed.nextClearBit(0); i < bakedBones.size(); i = needed.nextClearBit(i + 1)) {
+            int parent = bakedBones.get(i).parentIdx;
+            if (parent < 0 || needed.get(parent)) roots.add(i);
+        }
+        if (!roots.isEmpty()) emptyBranches = roots.toIntArray();
+    }
 
     public void setBakedBones(List<BakedBone> bones) {
         if (!bakedBones.isEmpty()) throw new IllegalStateException("Geometry is already baked");

@@ -68,17 +68,17 @@ def stage_crowd(server, client, mode, verify_motion=False, texture_size=256, mes
             "model": f"crowd-{index % MODELS}", "texture": "surface", "maidMode": "PUBLIC",
         }), encoding="utf-8")
 
-    configure_client(client, mode)
+    configure_client(client, mode, verify_motion)
     return subjects
 
 
-def configure_client(client, mode):
+def configure_client(client, mode, verify_motion=False):
     config = client / "config/openysm_showcase_client-client.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text("[general]\n" + "\n".join(f"{key} = {value}" for key, value in {
         "LodOptimization": str(mode == "geometry").lower(),
-        "LodGeometry": str(mode == "geometry").lower(),
-        "LodCrowdTrigger": "true", "LodCrowdCount": "8",
+        "LodStrength": '"EXTREME"' if verify_motion else '"QUALITY"',
+        "LodCrowdTrigger": "true", "LodCrowdCount": "2" if verify_motion else "8",
         "LodDistanceTrigger": "false", "LodFpsTrigger": "false",
         "UseCompatibilityRenderer": "false", "ShowcaseModelMemoryMB": "64",
     }.items()) + "\n", encoding="utf-8")
@@ -146,8 +146,9 @@ def run_crowd(args, work, signals, watch, marker, wait_for, subjects):
     steady = frames[-STEADY_FRAMES:]
     require(complete[-STEADY_FRAMES:] == list(range(len(frames) - STEADY_FRAMES, len(frames))),
             f"All {BODIES} bodies were not present throughout the steady window")
-    require(all(row["near_reduced_bodies"] == 0 for row in frames), "Protected near maid was geometrically reduced")
-    expected_reduced = BODIES - 1 if args.crowd_bench == "geometry" else 0
+    expected_reduced = BODIES if args.crowd_bench == "geometry" else 0
+    require(all(row["near_reduced_bodies"] == int(expected_reduced > 0) for row in steady),
+            "Crowd strength did not apply independently of distance")
     require(all(row["reduced_bodies"] == expected_reduced for row in steady),
             f"Steady window did not draw {expected_reduced} reduced maids per frame: "
             f"{sorted({row['reduced_bodies'] for row in steady})}")
@@ -205,6 +206,9 @@ def run_crowd(args, work, signals, watch, marker, wait_for, subjects):
         require(failure.is_file(), "Did not exercise a background texture decode failure")
         output["worker_retry"] = failure.read_text(encoding="utf-8")
     if args.crowd_verify_motion:
+        if args.crowd_bench == "geometry":
+            require(all(row["mesh_vertices"] < BODIES * 17 * 6 * 4 for row in steady),
+                    "Motion verification did not reach a stronger tier than Quality")
         observations = {key: sum(row[key] for row in steady) for key in (
             "timeline_steps", "moving_pose", "bone_checks", "bone_misses",
             "read_checks", "read_misses", "seat_checks", "seat_misses", "seat_offset_changes",
@@ -243,9 +247,11 @@ def run_live_policy(args, work, signals, watch, marker, wait_for):
         require(len(rows) >= 46, f"Short live capture: {phase}")
         require(all(row["near_bodies"] == 1 and row["far_bodies"] == BODIES - 1 for row in rows),
                 f"Subjects changed during {phase}")
-        require(all(row["near_reduced_bodies"] == 0 for row in rows), f"Near geometry protection failed during {phase}")
-        expected_mesh = BODIES - 1 if geometry else 0
+        distance_only = phase in ("distance-geometry", "or-distance")
+        expected_mesh = BODIES - int(distance_only) if geometry else 0
         tail = rows[-20:]
+        require(all(row["near_reduced_bodies"] == int(geometry and not distance_only) for row in tail),
+                f"Near model did not follow the strongest enabled trigger in {phase}")
         require(all(row["reduced_bodies"] == expected_mesh for row in tail),
                 f"{phase} selected unexpected meshes: {sorted({row['reduced_bodies'] for row in tail})}")
         result = {"frames": len(rows), "steady_reduced_bodies": expected_mesh,

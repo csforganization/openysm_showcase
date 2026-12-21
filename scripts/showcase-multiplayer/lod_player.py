@@ -38,7 +38,7 @@ def stage_player_lod(server, viewer):
         }), encoding="utf-8")
     config = viewer / "config/openysm_showcase_client-client.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text("[general]\nLodOptimization = false\nLodGeometry = true\n"
+    config.write_text('[general]\nLodOptimization = false\nLodStrength = "EXTREME"\n'
                       "LodCrowdTrigger = false\nLodFpsTrigger = false\nLodDistanceTrigger = true\nLodDistanceBlocks = 8\n"
                       "UseCompatibilityRenderer = false\n", encoding="utf-8")
 

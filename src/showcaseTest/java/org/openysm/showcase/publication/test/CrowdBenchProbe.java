@@ -3,6 +3,7 @@ package org.openysm.showcase.publication.test;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import it.unimi.dsi.fastutil.objects.Reference2LongOpenHashMap;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
 import org.openysm.showcase.geckolib3.core.molang.context.AnimationContext;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidAnimatable;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoModel;
@@ -22,7 +23,7 @@ public final class CrowdBenchProbe {
     private static final boolean EXTENDED = REAL_MODELS || TEXTURE_SIZE > 256
             || Integer.getInteger("showcase.test.crowdMeshDetails", 8) > 8;
     private static final int EXPECTED_REDUCED_BODIES = Boolean.getBoolean("showcase.test.crowdReducedGeometry")
-            ? TRACKED_MAIDS - 2 : 0;
+            ? TRACKED_MAIDS - 1 : 0;
     private static final double NEAR_DISTANCE_SQUARED = 64.0;
     private static final boolean VIEWER = "ViewerA".equals(System.getProperty("showcase.test.role"));
     private static final boolean TEST_WORKER_RETRY = Boolean.getBoolean("showcase.test.crowdWorkerRetry");
@@ -103,13 +104,22 @@ public final class CrowdBenchProbe {
         current.previousEnd = now;
         if (current.length == EXTENDED_MAX_FRAMES) {
             boolean ready = current.nearBodies[index] == 1 && current.farBodies[index] == TRACKED_MAIDS - 2
-                    && current.reducedBodies[index] == EXPECTED_REDUCED_BODIES && current.nearReducedBodies[index] == 0;
+                    && current.reducedBodies[index] == EXPECTED_REDUCED_BODIES;
             current.readyFrames = ready ? current.readyFrames + 1 : 0;
         }
         if (current.frame == current.length || current.readyFrames == EXTENDED_COMPLETE_FRAMES) {
             finished = true;
             capture = null;
             Signals.write(current.filename, current.csv());
+            if (REAL_MODELS && current.filename.endsWith(".csv")) {
+                Screenshot.takeScreenshot(Minecraft.getInstance().gameRenderer.mainRenderTarget(), image -> {
+                    try (image) {
+                        image.writeToFile(Signals.path(current.filename.replace(".csv", ".png")));
+                    } catch (java.io.IOException error) {
+                        throw new java.io.UncheckedIOException(error);
+                    }
+                });
+            }
         }
     }
 

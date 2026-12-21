@@ -1469,8 +1469,9 @@ public class ClientModelManager {
             for (VehicleModelBundle bundle : assembly.getVehicleModels().values()) {
                 bundle.getModel().freeNativeCache();
             }
-            assembly.getAnimationBundle().freeNativeCaches();
         }
+        // Reduced meshes reserve space in both backends, even when the native renderer is unavailable.
+        assembly.getAnimationBundle().freeNativeCaches();
     }
 
     private record LazyModelSource(Path cacheFile, byte[] key, ServerModelInfo modelInfo, boolean alwaysLazy) {

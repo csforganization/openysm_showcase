@@ -171,8 +171,8 @@ The harness runs on Linux loopback clients. Sound observations verify that the m
 
 Launch one fresh dedicated server and one fresh viewer per mode. The viewer sees
 24 real Tsumugi maids sharing six opaque, deterministic public directory models.
-Only the crowd trigger is enabled when geometry LOD is on. The near body keeps
-its original mesh; the fixture requires all 24 body submissions and detects draws
+Only the crowd trigger is enabled in `geometry` mode, with a Quality ceiling. It applies
+to the nearby body too; the fixture requires all 24 body submissions and detects draws
 for their selected meshes on the requested backend in the steady window. Pose
 samples are counted only when the animation processor actually evaluates. The
 normal refresh limiter can skip an evaluation without skipping a draw. The source
@@ -213,17 +213,19 @@ all 24 bodies must still become drawable without reconnecting. The 1024×1024
 player and maid LOOK replacement scenarios separately exercise cutover after a
 delayed pull.
 
-For a fixed-view replay of real looks, use `--crowd-bench off --native` and repeat
+For a fixed-view replay of real looks, use `--crowd-bench off` (add `--native` for SIMD) and repeat
 `--crowd-real-look /path/to/maid-record.json` exactly six times. Each input must
 be an authorized Public LOOK record with its sibling `.look` body. The fixture
 checks lengths and SHA-256, stages only the bodies and detached test selections,
-and never writes the source records. It runs off / geometry / off in one scene
-and reports steady frame intervals, maid animation and Native draw wall time,
-actual pose samples and selected mesh size. Whole-frame timing includes the
+and never writes the source records. After all 24 selected bodies replace any loading defaults,
+it runs off / Quality / Low / Medium / High / Extreme / off in one scene. A two-model
+crowd threshold saturates every ceiling. It checks identical full-detail baselines and
+non-increasing mesh sizes, and reports steady frame intervals, maid animation and backend
+draw wall time, actual pose samples and selected mesh size. Whole-frame timing includes the
 software OpenGL renderer; the draw timer does not include drawing unrelated
 render layers or the GPU. The first and last off windows show drift.
 
-Add `--crowd-verify-motion` to check that ordinary timeline events advance, bone
+Add `--crowd-verify-motion` to saturate the Extreme tier in geometry mode and check that ordinary timeline events advance, bone
 reads produce finite results, bone-channel writes advance on evaluation, and
 submitted poses move. The variant also checks that sitting and riding maids keep
 changing whole-body offsets. Repeated submitted poses on ordinary skipped
@@ -231,8 +233,8 @@ frames are valid.
 
 Add `--crowd-verify-policy` to `--crowd-bench geometry` to change the live config
 in that same world after the steady capture. It checks individual triggers,
-higher thresholds, OR behavior, master disable, and restoration of original
-geometry. For the FPS-only phases the test slows actual render cadence briefly
+higher thresholds, independent near-body crowd/FPS triggers, master disable and restoration
+of original geometry. For the FPS-only phases the test slows actual render cadence briefly
 and then stops, without overriding the FPS clock or changing its threshold during
 recovery. Per-phase CSV and the policy report are separate from the unthrottled
 timing comparison. This does not exercise GUI saves; it changes the running
@@ -241,7 +243,7 @@ config directly.
 For the player boundary, use `--lod-player-smoke --mod "$CLIENT" --server-mod "$SERVER"`
 with a new `--evidence-dir`. Two clients join a fresh isolated dedicated server.
 From the same third-person view the run captures a remote player, the observer's
-own body beyond the near guard, and both the current-player and detached model
+own body beyond the distance threshold, and both the current-player and detached model
 card previews in the real picker. The test compares mesh and texture before and
 after turning on distance-only geometry LOD and checks that poses continue to
 move. Submissions without a matching evaluation hook are reported separately.

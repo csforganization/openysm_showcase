@@ -11,6 +11,7 @@ import org.openysm.showcase.client.entity.PlayerPreviewEntity;
 import org.openysm.showcase.client.gui.PlayerModelScreen;
 import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
 import org.openysm.showcase.config.GeneralConfig;
+import org.openysm.showcase.config.LodStrength;
 import org.openysm.showcase.geckolib3.core.AnimatableEntity;
 import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
 import org.openysm.showcase.geckolib3.geo.animated.AnimatedGeoModel;
@@ -72,9 +73,9 @@ public final class LodPlayerProbe {
             capture = new Capture(next, enabled);
             capture.report("Waiting for four actual body outputs and the expected mesh detail");
         }
-        if (!GeneralConfig.LOD_GEOMETRY.get() || !GeneralConfig.LOD_DISTANCE_TRIGGER.get()
+        if (GeneralConfig.LOD_STRENGTH.get() != LodStrength.EXTREME || !GeneralConfig.LOD_DISTANCE_TRIGGER.get()
                 || GeneralConfig.LOD_DISTANCE_BLOCKS.get() != 8 || GeneralConfig.LOD_CROWD_TRIGGER.get() || GeneralConfig.LOD_FPS_TRIGGER.get()) {
-            capture.report("Expected staged LOD config: geometry on; only distance trigger on at 8 blocks");
+            capture.report("Expected staged LOD config: extreme ceiling; only distance trigger on at 8 blocks");
             return;
         }
         ++worldFrame;

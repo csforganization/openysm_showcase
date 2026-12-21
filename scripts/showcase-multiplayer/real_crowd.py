@@ -7,7 +7,7 @@ import uuid
 from crowd_bench import BODIES, MODELS, capture_reveal, configure_client, frame_summary, read_frames
 from scenario import require
 
-PHASES = ("real-off-a", "real-geometry", "real-off-b")
+PHASES = ("real-off-a", "real-quality", "real-low", "real-medium", "real-high", "real-extreme", "real-off-b")
 STEADY = 120
 
 
@@ -52,10 +52,9 @@ def run_real(args, work, signals, watch, marker, wait_for, subjects):
         wait_for(phase, data.is_file, watch, args.timeout)
         frames = read_frames(data)[-STEADY:]
         require(len(frames) == STEADY and complete(frames), f"The fixed crowd was not drawn in {phase}")
-        require(all(not f["near_reduced_bodies"] for f in frames),
-                f"Near protection failed in {phase}")
-        require(all(f["native_draws"] >= BODIES and f["java_draws"] == 0 for f in frames), f"Different draw backend in {phase}")
-        if phase != "real-geometry":
+        active, inactive = ("native_draws", "java_draws") if args.native else ("java_draws", "native_draws")
+        require(all(f[active] >= BODIES and f[inactive] == 0 for f in frames), f"Different draw backend in {phase}")
+        if phase.startswith("real-off"):
             require(all(f["reduced_bodies"] == 0 for f in frames), f"Geometry leaked out of its control phase: {phase}")
         require(all(f["maid_animation_ns"] > 0 and f["maid_draw_ns"] > 0 for f in frames), "Missing timing probes")
         median = lambda field: statistics.median(f[field] for f in frames)
@@ -65,7 +64,12 @@ def run_real(args, work, signals, watch, marker, wait_for, subjects):
             "maid_draw_ms": round(median("maid_draw_ns") / 1e6, 3),
             **{name: median(name) for name in ("mesh_vertices", "pose_samples", "reduced_bodies")},
         }
-    output = {"subjects": BODIES, "distinct_models": MODELS, "window_frames": STEADY,
+    require(phases["real-off-a"]["mesh_vertices"] == phases["real-off-b"]["mesh_vertices"],
+            "Full-detail baseline changed; the two windows are not comparable")
+    vertices = [phases[stage]["mesh_vertices"] for stage in PHASES[:-1]]
+    require(vertices == sorted(vertices, reverse=True) and vertices[-1] > 0,
+            f"Non-monotonic mesh counts: {vertices}")
+    output = {"subjects": BODIES, "distinct_models": MODELS, "window_frames": STEADY, "backend": active,
               "phase_order": list(phases), "phases": phases}
     (work / "crowd-report.json").write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(output), flush=True)

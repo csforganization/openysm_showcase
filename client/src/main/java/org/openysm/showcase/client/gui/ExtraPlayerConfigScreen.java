@@ -8,6 +8,7 @@ import org.jetbrains.annotations.Nullable;
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.config.ExtraPlayerRenderConfig;
 import org.openysm.showcase.config.GeneralConfig;
+import org.openysm.showcase.config.LodStrength;
 import org.openysm.showcase.config.LoadingStateConfig;
 import org.openysm.showcase.internal.gui.Option;
 import org.openysm.showcase.internal.gui.OptionGroup;
@@ -131,7 +132,9 @@ public class ExtraPlayerConfigScreen extends OptionScreen {
                 .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("lazy_model_loading", GeneralConfig.LAZY_MODEL_LOADING)))
                 .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("use_compatibility_renderer", GeneralConfig.USE_COMPATIBILITY_RENDERER)))
                 .add(new BooleanOptionRow(0, 0, 0, 22, lod))
-                .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("lod_geometry", GeneralConfig.LOD_GEOMETRY)).visibleWhen(showLod))
+                .add(new EnumOptionRow<>(0, 0, 0, 22, Option.ofEnum("lod_strength", GeneralConfig.LOD_STRENGTH),
+                        LodStrength.values(), value -> Component.translatable("gui.openysm_showcase.config.lod_strength."
+                                + value.name().toLowerCase(java.util.Locale.ROOT))).visibleWhen(showLod))
                 .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("lod_crowd_trigger", GeneralConfig.LOD_CROWD_TRIGGER)).visibleWhen(showLod))
                 .add(new IntegerOptionRow(0, 0, 0, 22, "lod_crowd_count", GeneralConfig.LOD_CROWD_COUNT, models, models).visibleWhen(showLod))
                 .add(new BooleanOptionRow(0, 0, 0, 22, Option.ofBoolean("lod_distance_trigger", GeneralConfig.LOD_DISTANCE_TRIGGER)).visibleWhen(showLod))

@@ -9,8 +9,6 @@ import java.lang.ref.WeakReference;
 
 /** Render-thread policy shared by player and maid body submissions. No entity scan or allocation per body. */
 public final class CrowdRenderDetail {
-    public static final int GEOMETRY = 2;
-    static final int NEAR_PROTECTION_BLOCKS = 8;
     private static final long REFRESH_RATE_CHECK_NANOS = 2_000_000_000L;
     private static final Frame FRAMES = new Frame();
     private static boolean refreshKnown;
@@ -26,14 +24,14 @@ public final class CrowdRenderDetail {
             refreshKnown = false;
             return;
         }
-        int effects = GeneralConfig.LOD_GEOMETRY.get() ? GEOMETRY : 0;
+        int ceiling = GeneralConfig.LOD_STRENGTH.get().level();
         int crowd = GeneralConfig.LOD_CROWD_TRIGGER.get() ? GeneralConfig.LOD_CROWD_COUNT.get() : 0;
         int distance = GeneralConfig.LOD_DISTANCE_TRIGGER.get() ? GeneralConfig.LOD_DISTANCE_BLOCKS.get() : 0;
-        boolean sampleFps = effects != 0 && GeneralConfig.LOD_FPS_TRIGGER.get()
+        boolean sampleFps = GeneralConfig.LOD_FPS_TRIGGER.get()
                 && client.isWindowActive() && !client.isPaused() && client.gui.screen() == null;
         long now = sampleFps ? System.nanoTime() : 0;
         int targetFps = sampleFps ? GeneralConfig.LOD_MIN_FPS.get() : 0;
-        FRAMES.begin(client.level, effects, crowd, distance, targetFps, sampleFps ? frameRateCap(client, now) : 0, now);
+        FRAMES.begin(client.level, ceiling, crowd, distance, targetFps, sampleFps ? frameRateCap(client, now) : 0, now);
     }
 
     private static int frameRateCap(Minecraft client, long now) {
@@ -54,13 +52,10 @@ public final class CrowdRenderDetail {
         FRAMES.end();
     }
 
-    public static int effects(Entity entity, EntityRenderState state) {
-        return !FRAMES.active || ModelPreviewRenderer.isPreview() ? 0 : effects(entity, state.distanceToCameraSq);
-    }
-
-    private static int effects(Entity entity, double distanceSquared) {
+    public static int level(Entity entity, EntityRenderState state) {
+        if (!FRAMES.active || ModelPreviewRenderer.isPreview()) return 0;
         var client = Minecraft.getInstance();
-        return FRAMES.detail(entity == client.player || entity == client.getCameraEntity(), distanceSquared);
+        return FRAMES.detail(entity == client.player || entity == client.getCameraEntity(), state.distanceToCameraSq);
     }
 
     /** Count the actual world body once, never the preview, outline or an animation prepass. */
@@ -73,47 +68,63 @@ public final class CrowdRenderDetail {
         private final LodFrameRateTrigger fps = new LodFrameRateTrigger();
         private int bodies;
         private int crowdThreshold;
-        private int effects;
-        private double farSquared;
+        private int ceiling;
+        private int distanceBlocks;
+        private final int[] distanceSquared = new int[5];
         private boolean active;
-        private boolean crowded;
-        private boolean slow;
+        private int crowdLevel;
+        private int sceneLevel;
 
-        void begin(Object world, int effects, int crowdThreshold, int distanceBlocks, int targetFps, int capFps, long now) {
-            active = effects != 0 && world != null && (crowdThreshold > 0 || distanceBlocks > 0 || targetFps > 0);
+        void begin(Object world, int ceiling, int crowdThreshold, int distanceBlocks, int targetFps, int capFps, long now) {
+            active = ceiling > 0 && world != null && (crowdThreshold > 0 || distanceBlocks > 0 || targetFps > 0);
             if (!active) {
                 this.world = null;
-                crowded = false;
+                crowdLevel = 0;
                 fps.reset();
                 return;
             }
             if (this.world == null || this.world.get() != world) {
                 this.world = new WeakReference<>(world);
-                crowded = false;
+                crowdLevel = 0;
                 fps.reset();
             }
-            if (this.crowdThreshold != crowdThreshold) crowded = false;
+            if (this.crowdThreshold != crowdThreshold) crowdLevel = 0;
             this.crowdThreshold = crowdThreshold;
-            this.effects = effects;
-            farSquared = distanceBlocks > 0 ? (double) distanceBlocks * distanceBlocks : Double.POSITIVE_INFINITY;
-            slow = fps.sample(now, targetFps, capFps);
+            this.ceiling = ceiling;
+            if (this.distanceBlocks != distanceBlocks) {
+                this.distanceBlocks = distanceBlocks;
+                int step = Math.max(8, distanceBlocks / 2);
+                for (int i = 0; i < distanceSquared.length; i++) {
+                    int blocks = distanceBlocks + step * (i <= 2 ? i : 2 * i - 2);
+                    distanceSquared[i] = blocks * blocks;
+                }
+            }
+            sceneLevel = Math.max(Math.min(ceiling, crowdLevel), fps.sample(now, targetFps, capFps, ceiling));
             bodies = 0;
         }
 
         void countBody() {
-            if (active && bodies < crowdThreshold) bodies++;
+            if (active && crowdThreshold > 0) bodies++;
         }
 
         int detail(boolean protectedBody, double distanceSquared) {
-            if (!active || protectedBody || distanceSquared < NEAR_PROTECTION_BLOCKS * NEAR_PROTECTION_BLOCKS
-                    || !Double.isFinite(distanceSquared)) return 0;
-            return crowded || slow || distanceSquared >= farSquared ? effects : 0;
+            if (!active || protectedBody || !Double.isFinite(distanceSquared) || distanceSquared < 0) return 0;
+            // The distance threshold gates only distance. Never veto another trigger or add their levels.
+            int level = sceneLevel;
+            if (distanceBlocks > 0) {
+                while (level < ceiling && distanceSquared >= this.distanceSquared[level]) level++;
+            }
+            return level;
         }
 
         void end() {
-            // Crowd retention is 75% of the selected entry count (rounded up).
-            int keep = (crowdThreshold * 3 + 3) / 4;
-            crowded = active && crowdThreshold > 0 && bodies >= (crowded ? keep : crowdThreshold);
+            if (active && crowdThreshold > 0) {
+                int count = bodies / crowdThreshold;
+                int next = count >= 8 ? 5 : count >= 5 ? 4 : Math.min(count, 3);
+                // Keep the lower edge of each band stable as bodies briefly leave the frustum.
+                int multiple = crowdLevel == 5 ? 8 : crowdLevel == 4 ? 5 : crowdLevel;
+                if (next >= crowdLevel || bodies * 4 < 3 * multiple * crowdThreshold) crowdLevel = next;
+            } else crowdLevel = 0;
             active = false;
         }
     }

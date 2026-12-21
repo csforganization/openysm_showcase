@@ -118,7 +118,7 @@ public abstract class GeoReplacedEntityRenderer<TEntity extends Player, T extend
             entity.setXRot(state.xRot);
             entity.xRotO = state.xRot;
         }
-        int detail = entity != null && t.isModelReady() ? CrowdRenderDetail.effects(entity, state) : 0;
+        int detail = entity != null && t.isModelReady() ? CrowdRenderDetail.level(entity, state) : 0;
         AnimationEvent<?> event;
         try {
             event = t.processAnimation(partialTick);
@@ -157,7 +157,7 @@ public abstract class GeoReplacedEntityRenderer<TEntity extends Player, T extend
                 var geometry = animatedGeoModel.getGeoModel();
                 if (t.isModelReady() && geometry == bundle.getMainModel()) {
                     CrowdRenderDetail.submittedBody();
-                    if ((detail & CrowdRenderDetail.GEOMETRY) != 0) geometry = bundle.requestCrowdMesh();
+                    geometry = bundle.requestCrowdMesh(detail);
                 }
                 renderBodyMesh(animatedGeoModel, geometry, t, renderType, identifier == null ? t.getTextureLocation() : identifier,
                         poseStack, multiBufferSource, packedLight, packOverlayCoords(entity, getHurtOverlayProgress(entity, partialTick)),

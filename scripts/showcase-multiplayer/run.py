@@ -500,10 +500,10 @@ def main():
         parser.error("--crowd-bench requires split JARs, --evidence-dir and a maid source; do not combine scenarios")
     if args.lod_player_smoke and (not args.server_mod or not args.evidence_dir or args.evidence_dir.exists()):
         parser.error("--lod-player-smoke requires split JARs and a new --evidence-dir")
-    if args.crowd_real_look and (len(args.crowd_real_look) != 6 or args.crowd_bench != "off" or not args.native
+    if args.crowd_real_look and (len(args.crowd_real_look) != 6 or args.crowd_bench != "off"
                                  or args.crowd_verify_policy or args.crowd_verify_motion or args.crowd_expect_worker_textures
                                  or args.crowd_texture_size != 256 or args.crowd_mesh_details != 8):
-        parser.error("--crowd-real-look requires six records, --crowd-bench off and --native without synthetic fixture options")
+        parser.error("--crowd-real-look requires six records and --crowd-bench off without synthetic fixture options")
     if args.crowd_texture_size != 256 and not args.crowd_bench:
         parser.error("--crowd-texture-size requires --crowd-bench")
     if args.crowd_mesh_details != 8 and not args.crowd_bench:
@@ -610,7 +610,8 @@ def export_evidence(work, destination):
     for source in (work / "scenario.txt", work / "signals/free-camera-report", work / "cfs-modpack/cfs-modpack.json",
                    *sorted(work.glob("gametest*.xml")),
                    work / "signals/crowd-bench-frames", work / "crowd-report.json", work / "crowd-policy-report.json",
-                   *sorted((work / "signals").glob("crowd-policy-*.csv")),
+                    *sorted((work / "signals").glob("crowd-policy-*.csv")),
+                    *sorted((work / "signals").glob("crowd-policy-real-*.png")),
                    *sorted((work / "signals").glob("lod-player-*.csv")), work / "lod-player-report.json",
                    work / "signals/lod-player-probe-status",
                    work / "signals/server-io-stats", work / "signals/maid-resurrection", work / "signals/inspection-custom.png",

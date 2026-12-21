@@ -14,44 +14,57 @@ final class LodFrameRateTrigger {
     private long windowNanos;
     private int frames;
     private int consecutive;
-    private boolean slow;
+    private int level;
+    private int lastRequest;
 
-    boolean sample(long now, int targetFps, int capFps) {
+    int sample(long now, int targetFps, int capFps, int ceiling) {
         if (targetFps <= 0) {
             reset();
-            return false;
+            return 0;
         }
         if (targetFps != configuredFps || capFps != fpsCap) {
             reset();
             configuredFps = targetFps;
             fpsCap = capFps;
         }
+        level = Math.min(ceiling, level);
         long interval = now - previous;
         if (!hasPrevious || interval <= 0 || interval >= DISCONTINUITY_NANOS) {
             clearHistory();
             previous = now;
             hasPrevious = true;
-            return false;
+            return 0;
         }
         previous = now;
         frames++;
         windowNanos += interval;
-        if (windowNanos < WINDOW_NANOS) return slow;
+        if (windowNanos < WINDOW_NANOS) return level;
 
         double fps = frames * 1_000_000_000.0 / windowNanos;
         double enter = capFps > 0 ? Math.min(targetFps, capFps * .90) : targetFps;
         double exit = capFps > 0 ? Math.min(enter * 1.15, capFps * .96) : enter * 1.15;
-        if (slow ? fps >= exit : fps < enter) {
-            if (++consecutive == (slow ? EXIT_WINDOWS : ENTER_WINDOWS)) {
-                slow = !slow;
+        double ratio = fps / enter;
+        int requested = ratio >= 1 ? 0 : ratio >= .85 ? 1 : ratio >= .7 ? 2 : ratio >= .55 ? 3 : ratio >= .4 ? 4 : 5;
+        if (level > 0 && requested == 0 && fps < exit) requested = 1;
+        requested = Math.min(ceiling, requested);
+        if (requested > level) {
+            // A sustained severe drop should not build four intermediate meshes on a slow device.
+            consecutive = lastRequest > level ? consecutive + 1 : 1;
+            if (consecutive >= ENTER_WINDOWS) {
+                level = Math.min(lastRequest, requested);
                 consecutive = 0;
             }
-        } else {
-            consecutive = 0;
-        }
+        } else if (requested < level) {
+            consecutive = lastRequest < level ? consecutive + 1 : 1;
+            if (consecutive >= EXIT_WINDOWS) {
+                level--;
+                consecutive = EXIT_WINDOWS - 1;
+            }
+        } else consecutive = 0;
+        lastRequest = requested;
         windowNanos = 0;
         frames = 0;
-        return slow;
+        return level;
     }
 
     void reset() {
@@ -65,6 +78,6 @@ final class LodFrameRateTrigger {
         windowNanos = 0;
         frames = 0;
         consecutive = 0;
-        slow = false;
+        lastRequest = level = 0;
     }
 }

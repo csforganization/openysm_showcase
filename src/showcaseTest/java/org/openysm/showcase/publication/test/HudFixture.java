@@ -18,6 +18,7 @@ import org.openysm.showcase.client.gui.PlayerModelScreen;
 import org.openysm.showcase.config.ExtraPlayerRenderConfig;
 import org.openysm.showcase.config.ExtraPlayerRenderConfig.Settings;
 import org.openysm.showcase.config.LoadingStateConfig;
+import org.openysm.showcase.config.LodStrength;
 import org.openysm.showcase.internal.gui.Option;
 import org.openysm.showcase.internal.gui.OptionRow;
 import org.openysm.showcase.publication.test.mixin.ModelMenuTooltipAccessor;
@@ -33,7 +34,7 @@ final class HudFixture {
     private static final String MODEL_MEMORY = "showcase_model_memory";
     private static final String CACHE_EXPIRY = "showcase_cache_expiry";
     private static final String LOD = "lod_optimization";
-    private static final String[] LOD_SETTINGS = {"lod_geometry", "lod_crowd_trigger",
+    private static final String[] LOD_SETTINGS = {"lod_strength", "lod_crowd_trigger",
             "lod_crowd_count", "lod_distance_trigger", "lod_distance_blocks", "lod_fps_trigger", "lod_min_fps"};
 
     private HudFixture() {}
@@ -247,12 +248,12 @@ final class HudFixture {
 
         void checkLod(boolean expanded) {
             checkLodRows(expanded);
-            checkLodValues(false, true, false, true, 11, 27, 48);
+            checkLodValues(LodStrength.EXTREME, true, false, true, 11, 27, 48);
         }
 
-        private void checkLodValues(boolean geometry, boolean crowd, boolean distance, boolean fps,
+        private void checkLodValues(LodStrength strength, boolean crowd, boolean distance, boolean fps,
                                     int count, int blocks, int minimumFps) {
-            Object[] expected = {geometry, crowd, count, distance, blocks, fps, minimumFps};
+            Object[] expected = {strength, crowd, count, distance, blocks, fps, minimumFps};
             for (int i = 0; i < expected.length; i++) {
                 String key = LOD_SETTINGS[i];
                 check(expected[i].equals(option("performance", key).get()), "Unexpected LOD value: " + key);
@@ -263,8 +264,16 @@ final class HudFixture {
             checkLodRows(false);
             togglePerformance(LOD);
             checkLodRows(true);
-            checkLodValues(true, true, true, true, 8, 20, 30);
-            togglePerformance("lod_geometry");
+            checkLodValues(LodStrength.QUALITY, true, true, true, 8, 20, 30);
+            for (var strength : LodStrength.values()) {
+                var row = showPerformanceRow("lod_strength");
+                togglePerformance("lod_strength");
+                check(row.isOverlayOpen(), "LOD menu did not open");
+                int top = row.getY() + (row.getHeight() - 16) / 2 - (int) rowScrollDisplay;
+                int y = top + 16 + 72 <= height ? top + 16 : Math.max(0, top - 72);
+                click(this, row.getRight() - 22, y + 8 + strength.ordinal() * 14);
+                check(row.getOption().get() == strength && !row.isOverlayOpen(), "Failed to select " + strength);
+            }
             togglePerformance("lod_distance_trigger");
             togglePerformance("lod_crowd_trigger");
             check(Boolean.FALSE.equals(option("performance", "lod_crowd_trigger").get()), "Crowd toggle did not change");
@@ -273,6 +282,9 @@ final class HudFixture {
             check(Boolean.FALSE.equals(option("performance", "lod_fps_trigger").get()), "FPS toggle did not change");
             togglePerformance("lod_fps_trigger");
             typePerformance("lod_crowd_count", "11");
+            rejectPerformance(client, "lod_distance_blocks", "1");
+            typePerformance("lod_distance_blocks", "2");
+            check(Integer.valueOf(2).equals(option("performance", "lod_distance_blocks").get()), "2 blocks must be valid");
             typePerformance("lod_distance_blocks", "27");
             rejectPerformance(client, "lod_min_fps", "241");
             togglePerformance(LOD);

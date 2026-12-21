@@ -49,7 +49,8 @@ abstract class CrowdBenchMaidMixin {
                                                @Coerce Object access, Object renderer) {
         NativeModelRenderer.submitMesh(collector, poses, layer, texture, mesh, animation, locators,
                 mask, light, overlay, red, green, blue, alpha);
-        if (CrowdBenchProbe.isMeasuring() && state instanceof EntityMaidRenderState maidState) {
+        // A cold download can submit a revision-zero default body. It isn't the benchmark model.
+        if (CrowdBenchProbe.isMeasuring() && look.revision() > 0 && state instanceof EntityMaidRenderState maidState) {
             var animated = subject.getCurrentModel();
             CrowdBenchProbe.submittedBody(maidState.maid.getId(), state.distanceToCameraSq, animated.getGeoModel(), mesh,
                     animation, poses.last().pose().m31() - showcase$unadjustedY);
