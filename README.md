@@ -18,6 +18,11 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 
 ## 正式版与 CFS 升级
 
+- **[客户端 1.2.5](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-client-1.2.5)**（1.2.4 → 1.2.5）：五档自适应 LOD、Carpet 假人外观和动作、女仆内置模型。修复部分公开模型不可见和加载期间闪回原版。连接专服只需替换客户端包，原有有效设置保留。支持 [1.2.5](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.5)、[1.2.4](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.4)、[1.2.3](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.3)、[1.2.2](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.2)、[1.2.1](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.1)、[1.2.0](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.0) 专服。
+- **[服务端 1.2.5](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.5)**（1.2.4 → 1.2.5）：增加普通 Carpet 假人控制和独立默认外观设置，统一未选模型时的公开外观。假人功能需要双方 1.2.5，普通玩家跨版本互通不受影响。单机 LAN 房主共装时须同时换成 1.2.5 双包，使用相同的内嵌核心 `1.0.0-dev.21`。
+
+### 历史版本
+
 - **[客户端 1.2.2](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-client-1.2.2)**（`1.2.1` → `1.2.2+mc26.2`）：不再内置 zstd-jni。优先复用 ZstdNet 提供的绑定，否则使用 Java。玩家移除旧客户端包并换用新版通用包。连接专服无需另装服务端包或核心。
 - **[服务端 1.2.1](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.1)**（`1.2.0` → `1.2.1+mc26.2`）：优先使用 ZstdNet，其次是专服私有的对应平台 JNI，最后回退到 Java。服主按平台更换专服 JAR。两端共享核心为 `1.0.0-dev.16`；单机 LAN 房主共装时必须同时更换两包，不可与旧核心混装。
 - **上述正式版**使用公开外观 `appearance_v17`，正文 LOOK v5，服务端模型目录 `directory_v2`。Showcase 的 Zstandard 加载警告会触发[备用编解码器](#公开外观与-mxc-的-zstandard)，不表示 ZstdNet 的网络协商成功或失败。
@@ -27,7 +32,10 @@ OpenYSM Showcase 是基于 OpenYSM 2.6.6.6 的独立 Fabric 模组。目标环�
 - **[客户端 1.2.4](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-client-1.2.4)**（1.2.3 → 1.2.4）：修复 Hold My Items 6.0.0/6.0.1 的作者持物和禁用外部动画开关。玩家只换通用客户端包。支持专服 [1.2.3](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.3)、[1.2.2](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.2)、[1.2.1](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.1)。
 - **[服务端 1.2.3](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.3)**（1.2.2 → 1.2.3）：一次流式校验同时判定各代客户端能否读取；按 Java 进程的平台选择一个 x64 专服包。支持客户端 1.2.2、1.2.3、1.2.4。要公开和显示仅新规则支持的密集模型，两端都要升级。单机 LAN 房主共装需同时换为 1.2.4 客户端和 1.2.3 服务端（核心 `1.0.0-dev.19`）。
 - **[服务端 1.2.4](https://github.com/csforganization/openysm_showcase/releases/tag/showcase-server-1.2.4)**（1.2.3 → 1.2.4）：修复外观下载过程中断线导致重复释放、专服崩溃的问题。备份后仅替换对应平台的专服包，玩家无需换包。客户端仍为 1.2.4，内嵌核心仍为 `1.0.0-dev.19`，兼容客户端 1.2.2、1.2.3 和 1.2.4。
-- **新版组合**优先协商 `appearance_v20`，同时保留 `appearance_v19` 与 `appearance_v17` 频道。v17 是最低兼容边界，不是唯一兼容目标；后续每个版本都必须保留从 v17 到当前版本的双向版本矩阵。不为 v17 之前的历史版本默认追加适配。
+
+### 跨版本互通
+
+- **新版组合**优先协商 `appearance_v20`，同时保留 `appearance_v19` 与 `appearance_v17` 频道。v17 是最低兼容边界，不是唯一兼容目标；双向兼容范围为自 v17 起的正式发行版，不包含未发布的开发、候选和试玩包。
 - **新客户端连接旧服**：在 **Y → 外观模式** 查看兼容提示。旧公开包照常使用；旧版读不了的模型在上传前拦截，仍可用于本地模式。没有共同频道时只禁用公开功能；频道匹配但没收到回复时会低频重试。
 - **旧客户端连接新服**：兼容的公开外观照常显示。不兼容时服务端清除旧引用，不发送新包，旧客户端显示原版外观；同服新版玩家不受影响。v17 客户端没有新版提示界面。
 - **升级前**：停服备份世界中的 `openysm_showcase_server/`，保留 `server-scope` 和 `saved-looks/` 下成对的 JSON 与 LOOK 文件。正文仍为 LOOK v5，目录仍为 `directory_v2`；首次使用时重新校验摘要、大小和正文，无需批量重打包。损坏或缺失的包不能靠升级修复。
@@ -70,7 +78,7 @@ OP 可在同一页面设置「女仆死亡后外观保留天数」：默认 1 �
 
 在地面坐下时，按当前姿势的人物支撑几何贴合地面。可以识别人物主体时，独立的召唤物等骨骼树不参与座面计算。刷新本机模型后，女仆已选材质缺失时，显示模型的默认材质，可以重新选择材质。乘坐时，臀部对齐载具提供的座位锚点；Tsumugi 坐垫沿用模型声明的座面高度。作者可用 `SeatLocator` 骨骼标记精确支撑点。没有该骨骼时，兼容常见的骨盆和左右大腿骨命名。无法辨认这些骨骼的模型继续使用作者的原坐姿位置。
 
-## Carpet 普通假人（开发版）
+## Carpet 普通假人（1.2.5 起）
 
 客户端和服务端都需要支持假人外观的 Showcase。服务端安装 Fabric Carpet，**不需要车万女仆或 GCA**。在专服或已开放的局域网世界中，靠近同一维度、已被客户端追踪的普通假人。所有编辑入口都跟随 Carpet 的 `/player` 权限，不对真人或 `shadow` 影子生效。
 
