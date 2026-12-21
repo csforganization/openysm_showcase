@@ -69,7 +69,7 @@
   "gui.openysm_showcase.config.lod_crowd_trigger": "擁擠時觸發",
   "gui.openysm_showcase.config.lod_crowd_trigger.desc": "同畫面的自訂玩家與女僕模型達到設定數量時觸發。",
   "gui.openysm_showcase.config.lod_crowd_count": "擁擠門檻",
-  "gui.openysm_showcase.config.lod_crowd_count.desc": "同畫面的自訂模型數量：%s–%s。",
+  "gui.openysm_showcase.config.lod_crowd_count.desc": "同畫面的自訂模型達到設定數量（%s–%s）時進入品質檔，之後每多 3 個升一檔。",
   "gui.openysm_showcase.config.lod_distance_trigger": "距離觸發",
   "gui.openysm_showcase.config.lod_distance_trigger.desc": "模型到相機的距離達到設定值時觸發。",
   "gui.openysm_showcase.config.lod_distance_blocks": "距離門檻",

@@ -4,11 +4,13 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.world.entity.Entity;
 import org.openysm.showcase.config.GeneralConfig;
+import org.openysm.showcase.config.LodStrength;
 
 import java.lang.ref.WeakReference;
 
 /** Render-thread policy shared by player and maid body submissions. No entity scan or allocation per body. */
 public final class CrowdRenderDetail {
+    private static final int BODIES_PER_LEVEL = 3;
     private static final long REFRESH_RATE_CHECK_NANOS = 2_000_000_000L;
     private static final Frame FRAMES = new Frame();
     private static boolean refreshKnown;
@@ -70,7 +72,7 @@ public final class CrowdRenderDetail {
         private int crowdThreshold;
         private int ceiling;
         private int distanceBlocks;
-        private final int[] distanceSquared = new int[5];
+        private final int[] distanceSquared = new int[LodStrength.EXTREME.level()];
         private boolean active;
         private int crowdLevel;
         private int sceneLevel;
@@ -118,13 +120,15 @@ public final class CrowdRenderDetail {
         }
 
         void end() {
-            if (active && crowdThreshold > 0) {
-                int count = bodies / crowdThreshold;
-                int next = count >= 8 ? 5 : count >= 5 ? 4 : Math.min(count, 3);
-                // Keep the lower edge of each band stable as bodies briefly leave the frustum.
-                int multiple = crowdLevel == 5 ? 8 : crowdLevel == 4 ? 5 : crowdLevel;
-                if (next >= crowdLevel || bodies * 4 < 3 * multiple * crowdThreshold) crowdLevel = next;
-            } else crowdLevel = 0;
+            if (!active || crowdThreshold == 0) {
+                crowdLevel = 0;
+            } else if (bodies < crowdThreshold) {
+                // Only the initial trigger uses the original 75% release threshold.
+                crowdLevel = crowdLevel > 0 && bodies * 4 >= crowdThreshold * 3 ? 1 : 0;
+            } else {
+                int next = 1 + (bodies - crowdThreshold) / BODIES_PER_LEVEL;
+                crowdLevel = Math.min(next, LodStrength.EXTREME.level());
+            }
             active = false;
         }
     }

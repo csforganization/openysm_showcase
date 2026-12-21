@@ -21,7 +21,7 @@ public final class CrowdConfigSmoke {
                 "Budget fallback before config registration must use the runtime platform");
         verify(true, 16);
         verify(false, 64);
-        System.out.println("LOD config passed: Android on/Extreme/2, desktop off/Quality/20; five levels, retired keys and user thresholds.");
+        System.out.println("LOD config passed: Android on/Extreme/3/6/48, desktop off/Extreme/8/8/48; explicit choices preserved.");
     }
 
     private static void verify(boolean android, int budget) {
@@ -31,11 +31,11 @@ public final class CrowdConfigSmoke {
         var fresh = CommentedConfig.inMemory();
         spec.correct(fresh);
         check(!fresh.contains(RETIRED_ANIMATION) && !fresh.contains(RETIRED_GEOMETRY), "Fresh config includes a retired key");
-        check(fresh.get(STRENGTH).toString().equals(android ? "EXTREME" : "QUALITY"), "Wrong default strength");
+        check(fresh.get(STRENGTH).toString().equals("EXTREME"), "Wrong default strength");
         check(fresh.<Integer>get(BUDGET) == budget && fresh.<Boolean>get(ENABLED) == android,
                 "Fresh defaults did not match the platform");
         for (String key : TRIGGERS) check(fresh.<Boolean>get(key), key + " must default on");
-        int[] defaults = {8, android ? 2 : 20, 30};
+        int[] defaults = {android ? 3 : 8, android ? 6 : 8, 48};
         for (int i = 0; i < THRESHOLDS.length; i++) {
             check(fresh.<Integer>get(THRESHOLDS[i]) == defaults[i], "Missing default for " + THRESHOLDS[i]);
         }

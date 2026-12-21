@@ -248,7 +248,7 @@ final class HudFixture {
 
         void checkLod(boolean expanded) {
             checkLodRows(expanded);
-            checkLodValues(LodStrength.EXTREME, true, false, true, 11, 27, 48);
+            checkLodValues(LodStrength.HIGH, true, false, true, 11, 27, 45);
         }
 
         private void checkLodValues(LodStrength strength, boolean crowd, boolean distance, boolean fps,
@@ -264,8 +264,9 @@ final class HudFixture {
             checkLodRows(false);
             togglePerformance(LOD);
             checkLodRows(true);
-            checkLodValues(LodStrength.QUALITY, true, true, true, 8, 20, 30);
-            for (var strength : LodStrength.values()) {
+            checkLodValues(LodStrength.EXTREME, true, true, true, 8, 8, 48);
+            for (var strength : new LodStrength[]{LodStrength.QUALITY, LodStrength.LOW, LodStrength.MEDIUM,
+                    LodStrength.EXTREME, LodStrength.HIGH}) {
                 var row = showPerformanceRow("lod_strength");
                 togglePerformance("lod_strength");
                 check(row.isOverlayOpen(), "LOD menu did not open");
@@ -293,7 +294,7 @@ final class HudFixture {
             togglePerformance(LOD);
             checkLodRows(true);
             check(option("performance", "lod_min_fps").get() == null && !canApply(), "Collapsed invalid LOD draft was lost");
-            typePerformance("lod_min_fps", "48");
+            typePerformance("lod_min_fps", "45");
             togglePerformance(LOD);
             checkLod(false);
             togglePerformance(LOD);

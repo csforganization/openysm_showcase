@@ -99,7 +99,7 @@
   "gui.openysm_showcase.config.lod_crowd_trigger": "Trigger in crowds",
   "gui.openysm_showcase.config.lod_crowd_trigger.desc": "Triggers when the number of custom player and maid models on screen reaches the limit below.",
   "gui.openysm_showcase.config.lod_crowd_count": "Crowd threshold",
-  "gui.openysm_showcase.config.lod_crowd_count.desc": "%s–%s custom models on screen.",
+  "gui.openysm_showcase.config.lod_crowd_count.desc": "Quality starts at the chosen count (%s–%s visible custom models). Every 3 more models raise LOD by one level.",
   "gui.openysm_showcase.config.lod_distance_trigger": "Trigger at distance",
   "gui.openysm_showcase.config.lod_distance_trigger.desc": "Triggers when the distance from the model to the camera reaches the limit below.",
   "gui.openysm_showcase.config.lod_distance_blocks": "Distance threshold",

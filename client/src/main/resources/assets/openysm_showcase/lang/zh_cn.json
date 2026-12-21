@@ -99,7 +99,7 @@
   "gui.openysm_showcase.config.lod_crowd_trigger": "拥挤时触发",
   "gui.openysm_showcase.config.lod_crowd_trigger.desc": "同屏自定义玩家与女仆模型达到设定数量时触发。",
   "gui.openysm_showcase.config.lod_crowd_count": "拥挤阈值",
-  "gui.openysm_showcase.config.lod_crowd_count.desc": "同屏自定义模型数量：%s–%s。",
+  "gui.openysm_showcase.config.lod_crowd_count.desc": "同屏自定义模型达到设定数量（%s–%s）时进入质量档，之后每多 3 个升一档。",
   "gui.openysm_showcase.config.lod_distance_trigger": "距离触发",
   "gui.openysm_showcase.config.lod_distance_trigger.desc": "模型到相机的距离达到设定值时触发。",
   "gui.openysm_showcase.config.lod_distance_blocks": "距离阈值",

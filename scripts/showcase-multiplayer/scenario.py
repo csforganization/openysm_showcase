@@ -1414,9 +1414,9 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
         return tomllib.loads(config_path.read_text(encoding="utf-8"))
 
     def verify_lod_config(config, master):
-        expected = {"LodOptimization": master, "LodStrength": "EXTREME",
+        expected = {"LodOptimization": master, "LodStrength": "HIGH",
                     "LodCrowdTrigger": True, "LodCrowdCount": 11, "LodDistanceTrigger": False,
-                    "LodDistanceBlocks": 27, "LodFpsTrigger": True, "LodMinFps": 48}
+                    "LodDistanceBlocks": 27, "LodFpsTrigger": True, "LodMinFps": 45}
         require("LodGeometry" not in config["general"] and all(config["general"].get(key) == value for key, value in expected.items()),
                 f"LOD master, strength or thresholds did not persist: {config['general']}")
 
@@ -1448,7 +1448,7 @@ def run_actions_scenario(args, work, signals, watch, restart, marker, wait_for, 
         send(viewer, "settings-read saved")
         note("First-person appearance defaulted off. Its checkbox and Apply wrote the client TOML. Undo and Cancel discarded drafts.")
         note("The performance fields accepted keyboard input at 320x200, rejected invalid drafts, applied 64 MB and no time expiry, and reopened with the saved 64 MB and 7 days.")
-        note("All five strength choices accepted clicks. Collapsing LOD preserved drafts; the TOML reloaded Extreme, 11 models, 27 blocks, and 48 FPS.")
+        note("Desktop defaulted to off, Extreme, 8 models, 8 blocks, 48 FPS. All five choices accepted clicks. The TOML reloaded High, 11 models, 27 blocks, 45 FPS.")
 
     await_state("three upgraded clients ready", lambda: all(state(role).get("ready") == "1" for role in (PUBLISHER, *VIEWERS)))
     if args.settings_only:

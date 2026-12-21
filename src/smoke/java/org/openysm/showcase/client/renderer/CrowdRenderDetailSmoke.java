@@ -10,6 +10,7 @@ public final class CrowdRenderDetailSmoke {
     public static void main(String[] args) {
         distance();
         crowd();
+        crowdSteps();
         frameRate();
         levels();
         System.out.println("Adaptive LOD passed: independent max, all five ceilings, 2-block range, hysteresis, cap, pause and reset.");
@@ -29,7 +30,7 @@ public final class CrowdRenderDetailSmoke {
         gate.begin(world, 5, 0, 2, 0, 0, 0);
         check(gate.detail(false, 3.99) == 0 && gate.detail(false, 4) == 1, "two-block distance-only boundary");
         gate.end();
-        int[] bodies = {8, 16, 24, 40, 64};
+        int[] bodies = {8, 11, 14, 17, 20};
         for (int i = 0; i < bodies.length; i++) {
             gate.begin(world, 5, 8, 8, 0, 0, 0);
             for (int j = 0; j < bodies[i]; j++) gate.countBody();
@@ -41,7 +42,7 @@ public final class CrowdRenderDetailSmoke {
         long now = 0;
         for (int i = 0; i < 36; i++) {
             gate.begin(world, 5, 8, 8, 60, 0, now += 100_000_000L);
-            for (int j = 0; j < 16; j++) gate.countBody();
+            for (int j = 0; j < 11; j++) gate.countBody();
             check(gate.detail(true, 1) == 0, "protected camera");
             if (i == 5) check(gate.detail(false, 25) == 2 && gate.detail(false, 24 * 24) == 3, "maximum, not sum");
             if (i >= 10) check(gate.detail(false, 25) == 5, "sustained low FPS overrides nearby distance and crowd");
@@ -63,6 +64,27 @@ public final class CrowdRenderDetailSmoke {
             for (int j = 0; j < 100; j++) level = sensor.sample(now += millis[i] * 1_000_000L, 60, 0, 5);
             check(level == i + 1, "FPS severity " + millis[i] + "ms");
         }
+    }
+
+    private static void crowdSteps() {
+        for (int threshold : new int[]{2, 3, 8, 13, 128}) {
+            var world = new Object();
+            for (var ceiling : LodStrength.values()) {
+                var gate = new CrowdRenderDetail.Frame();
+                int[] expected = {0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 5};
+                for (int i = 0; i < expected.length; i++) {
+                    int bodies = threshold - 1 + i;
+                    gate.begin(world, ceiling.level(), threshold, 0, 0, 0, 0);
+                    for (int j = 0; j < bodies; j++) gate.countBody();
+                    gate.end();
+                    gate.begin(world, ceiling.level(), threshold, 0, 0, 0, 0);
+                    check(gate.detail(false, 1) == Math.min(expected[i], ceiling.level()),
+                            "crowd threshold=" + threshold + " bodies=" + bodies + " ceiling=" + ceiling);
+                    gate.end();
+                }
+            }
+        }
+        System.out.println("Crowd levels passed: +3 per tier at thresholds 2/3/8/13/128, all ceilings.");
     }
 
     private static void distance() {
