@@ -691,7 +691,6 @@
   "gui.openysm_showcase.showcase.bot.share_unavailable": "Bot sharing is unavailable on this server.",
   "gui.openysm_showcase.showcase.bot.maid_local_applied": "Bot appearance applied on this client.",
   "gui.openysm_showcase.showcase.bot.maid_texture_changed": "Bot texture changed.",
-  "gui.openysm_showcase.showcase.bot.maid_local_cleared": "Local bot appearance cleared.",
   "gui.openysm_showcase.showcase.bot.maid_restored": "Original bot appearance restored.",
   "gui.openysm_showcase.showcase.bot.maid_mode_changed": "Bot appearance mode changed.",
   "gui.openysm_showcase.showcase.maid.title": "OpenYSM Maid Appearance",
@@ -703,7 +702,6 @@
   "gui.openysm_showcase.showcase.maid.mode.public_hint": "Show the saved public model or the server default if none was chosen. Switching modes does not upload files.",
   "gui.openysm_showcase.showcase.maid.published": "This maid’s appearance is public.",
   "gui.openysm_showcase.showcase.maid.server_untracked": "Maid not loaded on server. Retry later.",
-  "gui.openysm_showcase.showcase.maid.clear_local": "Clear Local",
   "gui.openysm_showcase.showcase.maid.original": "Original",
   "gui.openysm_showcase.showcase.maid.look_unavailable": "Unknown",
   "gui.openysm_showcase.showcase.maid.loading_applied": "Loading applied model…",
@@ -724,7 +722,6 @@
   "gui.openysm_showcase.showcase.maid.choose_texture": "Pick a texture to use.",
   "gui.openysm_showcase.showcase.maid.selection_cancelled": "The appearance mode changed. Pick a model again.",
   "gui.openysm_showcase.showcase.maid.current_look_changed": "The current appearance changed. Reopen Textures.",
-  "gui.openysm_showcase.showcase.maid.clear_local_hint": "Delete this client’s saved local appearance. The selected mode and public appearance are kept.",
   "gui.openysm_showcase.showcase.maid.share_owner": "Only the maid’s owner or an operator can share.",
   "gui.openysm_showcase.showcase.maid.share_unavailable": "Maid sharing is unavailable on this server.",
   "gui.openysm_showcase.showcase.maid.action_unavailable": "Action unavailable. Check permissions and try again.",
@@ -732,6 +729,5 @@
   "gui.openysm_showcase.showcase.status.maid_local_applied": "Maid appearance applied on this client.",
   "gui.openysm_showcase.showcase.status.invalid_texture": "Texture unavailable. Pick another texture.",
   "gui.openysm_showcase.showcase.status.maid_texture_changed": "Maid texture changed.",
-  "gui.openysm_showcase.showcase.status.maid_local_cleared": "Local maid appearance cleared.",
   "gui.openysm_showcase.showcase.status.maid_restored": "Original maid appearance restored."
 }

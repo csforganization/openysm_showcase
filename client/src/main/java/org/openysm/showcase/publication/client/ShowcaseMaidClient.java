@@ -189,7 +189,7 @@ public final class ShowcaseMaidClient {
         public @Nullable RenderLook currentLook() {
             var maid = living();
             Mode mode = mode();
-            RenderLook resolved = canEdit(maid) ? session.resolvePreview(uuid, confirmed, maid != null) : null;
+            RenderLook resolved = canEdit(maid) ? session.resolve(uuid, confirmed, maid != null || mode == Mode.LOCAL) : null;
             // Keep a stable token for texture edits against the current revision.
             if (mode != previewMode || !Objects.equals(preview, resolved)) preview = resolved;
             previewMode = mode;
@@ -214,8 +214,6 @@ public final class ShowcaseMaidClient {
         public long changeTexture(RenderLook expected, String texture) {
             return session.changeTexture(this, expected, texture);
         }
-
-        public long clearLocal() { return session.clearLocal(this); }
 
         public @Nullable ShowcaseMaidAnimatable animatable() {
             var maid = living();
@@ -297,6 +295,7 @@ public final class ShowcaseMaidClient {
     public static Playback renderedPlayback(LivingEntity maid, RenderLook rendered) {
         var session = ShowcaseClient.maids();
         var ref = session == null ? null : session.ref(maid);
+        if (ref != null && hasBody(ref.look) && rendered.revision() == 0) return Playback.EMPTY;
         return ref != null && ref.shown != null && ref.shown.revision() == rendered.revision()
                 && ref.look.revision() != rendered.revision() ? ref.shownPlayback : playback(maid);
     }
@@ -481,16 +480,6 @@ public final class ShowcaseMaidClient {
         return startPending(target, -1, null, null);
     }
 
-    private long clearLocal(Target target) {
-        var maid = target.living();
-        if (pending != null || !target.canEdit(maid)) return 0;
-        ++requestId;
-        if (!local.setChoice(target.uuid, null, false)) return report("appearance_save_failed");
-        localPlayback.remove(target.uuid);
-        if (target.mode() == Mode.LOCAL) detach(maid);
-        return report("maid_local_cleared");
-    }
-
     private long request(Target target, @Nullable LivingEntity maid, MaidAction action, String model, String texture) {
         return request(target, maid, action, model, texture, null);
     }
@@ -592,6 +581,7 @@ public final class ShowcaseMaidClient {
             return;
         }
         if (old == null && looks.size() >= MAX_REFERENCES) return;
+        if (hasBody(look) && look.sha256().isEmpty()) transfers.releaseCacheOwner(connection, look.maid(), true);
         var next = new Ref(look, maid, connection.tickNow());
         if (old != null && maid != null && old.entity == maid && hasBody(old.look) && hasBody(look)) {
             next.shown = old.shown;
@@ -718,28 +708,30 @@ public final class ShowcaseMaidClient {
     private @Nullable RenderLook visibleLook(LivingEntity maid, @Nullable Ref ref, boolean requestDirectory, boolean body) {
         if (client.player == null || maid.isInvisibleTo(client.player)) return null;
         var ready = resolveWorld(maid, ref == null ? null : ref.look, requestDirectory);
-        if (body && ref == null && ready != null && mode(maid.getUUID(), null) == Mode.PUBLIC
-                && !ShowcaseModels.worldTextureReady(ready.assembly(), ready.texture(), requestDirectory)) return null;
-        if (body && ref != null && hasBody(ref.look) && mode(maid.getUUID(), ref.look) == Mode.PUBLIC) {
-            boolean waitingForTexture = ready != null
-                    && !ShowcaseModels.worldTextureReady(ready.assembly(), ready.texture(), requestDirectory);
-            boolean waitingForDirectory = ready == null && ref.look.sha256().isEmpty()
-                    && ClientModelManager.isDirectoryModelDeferred(ref.look.model());
-            if (waitingForTexture || waitingForDirectory) {
-                // A directory refresh or a skin edit can be pending without a new publication revision.
-                String pendingModel = ready == null ? ref.look.model() : ready.model();
-                if (ref.shown != null && samePublication(ref.shown, ref.look) && maid instanceof MaidRenderAttachment attachment) {
-                    var current = attachment.openysm_showcase$getAnimatable();
-                    if (current != null && current.isModelReady() && pendingModel.equals(current.getModelId())) {
-                        return new RenderLook(pendingModel, current.getCurrentTextureName(), current.getModelAssembly(), ref.shown.revision());
-                    }
+        if (mode(maid.getUUID(), ref == null ? null : ref.look) != Mode.PUBLIC) return ready;
+        if (ready != null && (!body || ShowcaseModels.worldTextureReady(ready.assembly(), ready.texture(), requestDirectory))) return ready;
+        if (ref == null || !hasBody(ref.look)) return null;
+        if (ref.shown != null) {
+            // A new approval can replace our source association before its texture is ready.
+            if (maid instanceof MaidRenderAttachment attachment) {
+                var current = attachment.openysm_showcase$getAnimatable();
+                String shownId = ref.shown.sha256().isEmpty() ? ref.shown.model() : "showcase:" + ref.shown.sha256();
+                if (current != null && current.isModelReady() && shownId.equals(current.getModelId())) {
+                    return new RenderLook(shownId, current.getCurrentTextureName(), current.getModelAssembly(), ref.shown.revision());
                 }
-                ready = null;
+            }
+            if (ref.shown.revision() != ref.look.revision() || !ref.shown.texture().equals(ref.look.texture())) {
+                var previous = resolve(maid.getUUID(), ref.shown, false);
+                if (previous != null && (!body || ShowcaseModels.worldTextureReady(previous.assembly(), previous.texture(), false))) return previous;
             }
         }
-        if (ready != null || ref == null || ref.shown == null || !hasBody(ref.look)
-                || (ref.shown.revision() == ref.look.revision() && ref.shown.texture().equals(ref.look.texture()))) return ready;
-        return resolve(maid.getUUID(), ref.shown, false);
+        // Like players, a cold first publication keeps the default body, never a synthetic editor receipt.
+        Policy defaults = policy.get();
+        if (!body || defaults == null) return null;
+        var fallback = requestDirectory ? ClientModelManager.getAppearanceModelContext(defaults.defaultModel()).orElse(null)
+                : ClientModelManager.peekLoadedModel(defaults.defaultModel());
+        return fallback != null && ShowcaseModels.worldTextureReady(fallback, defaults.defaultTexture(), requestDirectory)
+                ? renderLook(defaults.defaultModel(), defaults.defaultTexture(), fallback, 0) : null;
     }
 
     private @Nullable RenderLook resolveWorld(LivingEntity maid, @Nullable MaidAppearance look, boolean requestDirectory) {
@@ -747,17 +739,12 @@ public final class ShowcaseMaidClient {
         return resolve(maid.getUUID(), look, requestDirectory);
     }
 
-    private @Nullable RenderLook resolvePreview(UUID id, @Nullable MaidAppearance look, boolean tracked) {
-        RenderLook resolved = resolve(id, look, tracked || mode(id, look) == Mode.LOCAL);
-        if (resolved != null || tracked || mode(id, look) != Mode.PUBLIC || !hasBody(look) || look.sha256().isEmpty()) {
-            return resolved;
-        }
+    private @Nullable ModelAssembly publishedAssembly(UUID id, MaidAppearance look) {
         PublishedSource source = matchingSource(id, look);
         if (source == null) return null;
-        // The confirmed body was packed from this exact source. Reuse only its already loaded preview.
+        // Only the exact locally approved card, never a matching filename supplied by a peer.
         ModelAssembly assembly = ClientModelManager.peekLoadedModel(source.model());
-        if (assembly == null || !source.sourceHash().equals(assembly.getModelData().getModelHash())) return null;
-        return renderLook("showcase:" + look.sha256(), look.texture(), assembly, look.revision());
+        return assembly != null && source.sourceHash().equals(assembly.getModelData().getModelHash()) ? assembly : null;
     }
 
     private @Nullable RenderLook resolveLoaded(UUID id, @Nullable MaidAppearance look) {
@@ -767,7 +754,8 @@ public final class ShowcaseMaidClient {
     private @Nullable RenderLook resolve(UUID id, @Nullable MaidAppearance look, boolean requestDirectory) {
         long revision = look == null || !receiving(id) ? 0 : look.revision();
         if (hasBody(look) && mode(id, look) == Mode.PUBLIC && !look.sha256().isEmpty()) {
-            ModelAssembly assembly = transfers.assembly(look.sha256(), look.packedBytes(), look.unpackedBytes());
+            ModelAssembly assembly = publishedAssembly(id, look);
+            if (assembly == null) assembly = transfers.assembly(look.sha256(), look.packedBytes(), look.unpackedBytes());
             return assembly == null ? null : renderLook("showcase:" + look.sha256(), look.texture(), assembly, revision);
         }
         var choice = current(id, look);
@@ -1088,7 +1076,7 @@ public final class ShowcaseMaidClient {
                 wanted.add(new ShowcaseClientTransfers.Wanted(shown.maid(), shown.revision(),
                         shown.sha256(), shown.packedBytes(), shown.unpackedBytes(), distance, false, 0, true));
             }
-            if (look.sha256().isEmpty()) continue;
+            if (look.sha256().isEmpty() || publishedAssembly(look.maid(), look) != null) continue;
             // Like players, already observed maids retain decoded bodies until depairing or cache pressure.
             if (!visibleDemand && (ref.seen < 0
                     || transfers.assembly(look.sha256(), look.packedBytes(), look.unpackedBytes()) == null)) continue;

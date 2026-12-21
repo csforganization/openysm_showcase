@@ -46,6 +46,10 @@ public final class CarpetProbe implements ClientModInitializer {
         CarpetAudience.drawn(bot);
     }
 
+    public static void nativeFrame(RemotePlayer bot) {
+        if (CarpetAudience.replacing && bot.getGameProfile().name().equals("ProbeBot")) CarpetAudience.nativeFrames++;
+    }
+
     @Override public void onInitializeClient() {
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
     }

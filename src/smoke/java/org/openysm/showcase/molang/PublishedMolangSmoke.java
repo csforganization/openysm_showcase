@@ -163,7 +163,8 @@ public final class PublishedMolangSmoke {
         int outfit = StringPool.computeIfAbsent("outfit");
         var roaming = new RoamingStruct(1, new Int2FloatOpenHashMap());
         var received = new Int2FloatOpenHashMapStruct(new Int2FloatOpenHashMap());
-        for (var holder : java.util.List.of(roaming, received)) {
+        var controlled = new ShowcaseStateValues.InstanceRoaming();
+        for (var holder : java.util.List.of(roaming, received, controlled)) {
             ObjectBinding bindings = key -> key.equals("v")
                     ? (ObjectBinding) name -> name.equals("roaming") ? (Variable) context -> holder : null
                     : null;
@@ -171,8 +172,13 @@ public final class PublishedMolangSmoke {
             require(read.evalAsFloat(evaluator) == 1, "missing roaming field uses the author's default");
             require(published("return v.roaming.outfit + 2;", bindings).evalAsFloat(evaluator) == 2,
                     "missing roaming field remains zero in arithmetic");
+            published("v.roaming.outfit = v.roaming.outfit ?? 1;", bindings).evalAsFloat(evaluator);
+            require(holder == roaming ? holder.getProperty(outfit) == null : Float.valueOf(1).equals(holder.getProperty(outfit)),
+                    "published initialization must update only the per-instance holder, not the shared owner");
             holder.putProperty(outfit, 0);
             require(read.evalAsFloat(evaluator) == 0, "an explicit zero bypasses the default");
+            published("v.roaming.outfit = v.roaming.outfit ?? 1;", bindings).evalAsFloat(evaluator);
+            require(read.evalAsFloat(evaluator) == 0, "published initialization must preserve a deliberate zero scale");
             holder.putProperty(outfit, 1);
             require(read.evalAsFloat(evaluator) == 1, "an explicit one bypasses the default");
         }

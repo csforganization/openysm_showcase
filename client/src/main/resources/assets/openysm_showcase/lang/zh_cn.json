@@ -691,7 +691,6 @@
   "gui.openysm_showcase.showcase.bot.share_unavailable": "当前服务器不支持假人外观分享。",
   "gui.openysm_showcase.showcase.bot.maid_local_applied": "已在本客户端应用假人外观。",
   "gui.openysm_showcase.showcase.bot.maid_texture_changed": "已更换假人材质。",
-  "gui.openysm_showcase.showcase.bot.maid_local_cleared": "已清除假人的本机外观。",
   "gui.openysm_showcase.showcase.bot.maid_restored": "已恢复假人的原版外观。",
   "gui.openysm_showcase.showcase.bot.maid_mode_changed": "已切换假人外观模式。",
   "gui.openysm_showcase.showcase.maid.title": "OpenYSM 女仆外观",
@@ -703,7 +702,6 @@
   "gui.openysm_showcase.showcase.maid.mode.public_hint": "显示已保存的公开外观。未选择模型时使用服务器默认模型。切换模式不会上传文件。",
   "gui.openysm_showcase.showcase.maid.published": "这位女仆的外观已公开。",
   "gui.openysm_showcase.showcase.maid.server_untracked": "服务器尚未加载这位女仆，加载后可重试。",
-  "gui.openysm_showcase.showcase.maid.clear_local": "清除本机",
   "gui.openysm_showcase.showcase.maid.original": "原版",
   "gui.openysm_showcase.showcase.maid.look_unavailable": "未观测",
   "gui.openysm_showcase.showcase.maid.loading_applied": "正在加载已应用的模型……",
@@ -724,7 +722,6 @@
   "gui.openysm_showcase.showcase.maid.choose_texture": "选择要使用的材质。",
   "gui.openysm_showcase.showcase.maid.selection_cancelled": "外观模式已变更，请重新选择模型。",
   "gui.openysm_showcase.showcase.maid.current_look_changed": "当前外观已变更，请重新打开材质界面。",
-  "gui.openysm_showcase.showcase.maid.clear_local_hint": "删除本机保存的外观，保留当前模式和公开外观。",
   "gui.openysm_showcase.showcase.maid.share_owner": "只有女仆的主人或管理员可以分享。",
   "gui.openysm_showcase.showcase.maid.share_unavailable": "当前服务器不支持女仆外观分享。",
   "gui.openysm_showcase.showcase.maid.action_unavailable": "目前无法操作。请检查权限后重试。",
@@ -732,6 +729,5 @@
   "gui.openysm_showcase.showcase.status.maid_local_applied": "已在本客户端应用女仆外观。",
   "gui.openysm_showcase.showcase.status.invalid_texture": "材质不可用，请选择其他材质。",
   "gui.openysm_showcase.showcase.status.maid_texture_changed": "已更换女仆材质。",
-  "gui.openysm_showcase.showcase.status.maid_local_cleared": "已清除本机外观。",
   "gui.openysm_showcase.showcase.status.maid_restored": "已恢复女仆的原版外观。"
 }

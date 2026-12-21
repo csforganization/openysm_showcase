@@ -245,7 +245,8 @@ public final class MaidFixtureClient implements ClientModInitializer {
                 state.append("pickerName=").append(pickerName).append('\n');
                 state.append("pickerPreview=").append(pickerPreview).append('\n');
             }
-            state.append("canClearLocal=").append(widget(screen, buttonKey(PREFIX + "clear_local")) != null).append('\n');
+            check(widget(screen, buttonKey(PREFIX + "clear_local"), false) == null
+                    && widget(screen, buttonKey(PREFIX + "forget_saved"), false) == null, "Unexpected clear model control");
             state.append("textureButton=").append(widget(screen, buttonKey(TEXTURE)) != null).append('\n');
         } else if (screen instanceof ModernPlayerTextureScreen textures) {
             state.append("textureModel=").append(ClientModelCatalog.displayPath(textures.modelId)).append('\n');

@@ -29,11 +29,34 @@ public record ShowcaseStateValues(Int2FloatOpenHashMap roaming, Map<Integer, Obj
                 (name, value) -> put(writes, "v.", name, value));
         int roamingKey = StringPool.getName("roaming");
         Object roaming = roamingKey == StringPool.NONE ? null : storage.getScoped(roamingKey);
-        Object result = roaming instanceof RoamingStruct struct
-                ? struct.evaluateStateWrite(capture, publish == null ? null : (name, value) -> put(writes, ROAMING_PREFIX, name, value))
-                : capture.get();
+        Object result;
+        if (roaming instanceof RoamingStruct struct) {
+            result = struct.evaluateStateWrite(capture, publish == null ? null : (name, value) -> put(writes, ROAMING_PREFIX, name, value));
+        } else if (roaming instanceof InstanceRoaming instance) {
+            var previous = instance.capture;
+            instance.capture = publish == null ? null : writes;
+            try {
+                result = capture.get();
+            } finally {
+                instance.capture = previous;
+            }
+        } else result = capture.get();
         if (!writes.isEmpty()) publish.accept(Map.copyOf(writes));
         return result;
+    }
+
+    /** Remote-player semantics, with explicit editor actions captured separately from ordinary animation. */
+    public static final class InstanceRoaming extends Int2FloatOpenHashMapStruct {
+        private Map<String, Object> capture;
+
+        public InstanceRoaming() { super(new Int2FloatOpenHashMap()); }
+
+        @Override public void putProperty(int name, Object value) {
+            if (!(value instanceof Number || value instanceof Boolean)) return;
+            if (value instanceof Number n && !Float.isFinite(n.floatValue())) return;
+            super.putProperty(name, value);
+            if (capture != null) put(capture, ROAMING_PREFIX, name, getProperty(name));
+        }
     }
 
     public static boolean canStartSelected(LookProtocol.Playback state, long clock) {

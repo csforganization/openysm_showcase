@@ -502,7 +502,6 @@
   "gui.openysm_showcase.showcase.bot.share_unavailable": "目前伺服器不支援假人外觀分享。",
   "gui.openysm_showcase.showcase.bot.maid_local_applied": "已在此用戶端套用假人外觀。",
   "gui.openysm_showcase.showcase.bot.maid_texture_changed": "已更換假人材質。",
-  "gui.openysm_showcase.showcase.bot.maid_local_cleared": "已清除假人的本機外觀。",
   "gui.openysm_showcase.showcase.bot.maid_restored": "已還原假人的原版外觀。",
   "gui.openysm_showcase.showcase.bot.maid_mode_changed": "已切換假人外觀模式。",
   "gui.openysm_showcase.showcase.maid.title": "OpenYSM 女僕外觀",
@@ -514,7 +513,6 @@
   "gui.openysm_showcase.showcase.maid.mode.public_hint": "顯示已儲存的公開外觀。未選擇模型時使用伺服器預設模型。切換模式不會上傳檔案。",
   "gui.openysm_showcase.showcase.maid.published": "這位女僕的外觀已公開。",
   "gui.openysm_showcase.showcase.maid.server_untracked": "伺服器尚未載入這位女僕，載入後可重試。",
-  "gui.openysm_showcase.showcase.maid.clear_local": "清除本機",
   "gui.openysm_showcase.showcase.maid.original": "原版",
   "gui.openysm_showcase.showcase.maid.look_unavailable": "未觀測",
   "gui.openysm_showcase.showcase.maid.loading_applied": "正在載入已套用的模型……",
@@ -535,7 +533,6 @@
   "gui.openysm_showcase.showcase.maid.choose_texture": "選擇要使用的材質。",
   "gui.openysm_showcase.showcase.maid.selection_cancelled": "外觀模式已變更，請重新選擇模型。",
   "gui.openysm_showcase.showcase.maid.current_look_changed": "目前外觀已變更，請重新開啟材質介面。",
-  "gui.openysm_showcase.showcase.maid.clear_local_hint": "刪除本機儲存的外觀，保留目前模式和公開外觀。",
   "gui.openysm_showcase.showcase.maid.share_owner": "只有女僕的主人或管理員可以分享。",
   "gui.openysm_showcase.showcase.maid.share_unavailable": "目前伺服器不支援女僕外觀分享。",
   "gui.openysm_showcase.showcase.maid.action_unavailable": "目前無法操作。請檢查權限後再試。",
@@ -543,6 +540,5 @@
   "gui.openysm_showcase.showcase.status.maid_local_applied": "已在此用戶端套用女僕外觀。",
   "gui.openysm_showcase.showcase.status.invalid_texture": "材質無法使用，請選擇其他材質。",
   "gui.openysm_showcase.showcase.status.maid_texture_changed": "已更換女僕材質。",
-  "gui.openysm_showcase.showcase.status.maid_local_cleared": "已清除本機外觀。",
   "gui.openysm_showcase.showcase.status.maid_restored": "已還原女僕的原版外觀。"
 }

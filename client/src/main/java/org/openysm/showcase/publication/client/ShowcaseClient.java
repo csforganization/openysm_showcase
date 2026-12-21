@@ -1229,6 +1229,9 @@ public final class ShowcaseClient {
             Ref old = references.get(owner);
             if (old != null && incoming.revision() <= old.appearance.revision()) return;
             if (old == null && references.size() >= MAX_REFERENCES) return;
+            if (incoming.mode() == Mode.PUBLIC && incoming.kind() == Kind.DIRECTORY) {
+                TRANSFERS.releaseCacheOwner(this, owner, false);
+            }
             Ref ref = new Ref(incoming);
             ref.entity = trackedPlayer(owner);
             if (old != null) {
@@ -1278,6 +1281,9 @@ public final class ShowcaseClient {
             boolean sameBody = own != null && incoming.kind() == Kind.CUSTOM && own.kind() == Kind.CUSTOM
                     && own.sha256().equals(incoming.sha256()) && own.model().equals(incoming.model());
             if (!ShowcaseModels.replacement(incoming)) clearOwnRuntime();
+            if (incoming.mode() == Mode.PUBLIC && incoming.kind() == Kind.DIRECTORY) {
+                TRANSFERS.releaseCacheOwner(this, self, false);
+            }
             own = incoming;
             if (acceptingUpload) ownSource = new Source(previewModel, previewSourceHash);
             else if (!sameBody) ownSource = null;

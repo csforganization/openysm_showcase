@@ -10,6 +10,7 @@ import org.openysm.showcase.client.animation.molang.struct.RoamingStruct;
 import org.openysm.showcase.geckolib3.core.enums.PlayState;
 import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
 import org.openysm.showcase.molang.runtime.ExpressionEvaluator;
+import org.openysm.showcase.molang.runtime.Struct;
 import org.openysm.showcase.publication.LookProtocol;
 import org.openysm.showcase.publication.LookProtocol.Playback;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
@@ -22,7 +23,7 @@ import java.util.Map;
 final class MaidAnimationPlayback {
     private final ShowcaseMaidAnimatable maid;
     private final Map<Integer, Object> pendingValues = new LinkedHashMap<>();
-    private RoamingStruct roaming;
+    private Struct roaming;
     private Playback state = Playback.EMPTY;
     private String appliedAction = "";
     private long appliedStart;
@@ -41,14 +42,17 @@ final class MaidAnimationPlayback {
         appliedHold = false;
         nextFlush = 0;
         pendingValues.clear();
-        roaming = new RoamingStruct(maid.getModelAssembly().getModelData().getHashId(), new Int2FloatOpenHashMap());
+        roaming = maid.getModelId().startsWith("showcase:") ? new ShowcaseStateValues.InstanceRoaming()
+                : new RoamingStruct(maid.getModelAssembly().getModelData().getHashId(), new Int2FloatOpenHashMap());
     }
 
     void bind(Playback next) {
         if (state == next) return;
         if (!state.values().equals(next.values())) {
             var changes = ShowcaseStateValues.changed(state.values(), next.values());
-            roaming.restoreValues(changes.roaming());
+            if (roaming instanceof ShowcaseStateValues.InstanceRoaming instance) {
+                ShowcaseStateValues.updateRoaming(instance, state.values(), next.values(), changes.roaming());
+            } else ((RoamingStruct) roaming).restoreValues(changes.roaming());
             pendingValues.putAll(changes.flat());
         }
         state = next;
@@ -63,6 +67,7 @@ final class MaidAnimationPlayback {
     }
 
     void flushRoaming() {
+        if (!(this.roaming instanceof RoamingStruct roaming)) return;
         long now = clock();
         if (!roaming.hasPendingChanges() || now < nextFlush) return;
         var changes = roaming.consumePendingBoneData().changedVariables();

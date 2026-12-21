@@ -41,7 +41,6 @@ public final class MaidModelScreen extends PlayerModelScreen {
     private final PlayerPreviewEntity currentPreview = new PlayerPreviewEntity();
     private final EnumMap<Mode, ModeButton> modeButtons = new EnumMap<>(Mode.class);
     private Button textureButton;
-    private Button clearLocal;
     private @Nullable Component publicModeTooltip;
     private ModIconButton favorite;
     private @Nullable PendingSelection pendingSelection;
@@ -91,13 +90,6 @@ public final class MaidModelScreen extends PlayerModelScreen {
                 textureLabel, ignored -> openCurrentTextures()));
         textureButton.setTooltip(Tooltip.create(textureLabel));
 
-        int gridLeft = guiLeft + previewWidth + 8;
-        int gridRight = guiLeft + panelWidth - 4;
-        int maintenanceY = pageY + 14;
-        int maintenanceHeight = Math.clamp(feedbackY() - maintenanceY, 10, 14);
-        clearLocal = addRenderableWidget(Button.builder(text("clear_local"), ignored -> clearLocal())
-                .bounds(gridLeft, maintenanceY, gridRight - gridLeft, maintenanceHeight)
-                .tooltip(Tooltip.create(text("clear_local_hint"))).build());
         publicModeTooltip = null;
         if (activeTarget()) target.refreshLook();
         updatePickerControls();
@@ -350,14 +342,6 @@ public final class MaidModelScreen extends PlayerModelScreen {
         var look = editable && pendingSelection == null && (selection != Mode.PUBLIC || canShare)
                 ? target.currentLook() : null;
         textureButton.active = look != null && !look.assembly().getAnimationBundle().getTextures().isEmpty();
-        clearLocal.active = editable && pendingSelection == null && target.hasLocalOverride();
-    }
-
-    private void clearLocal() {
-        if (clearLocal.active) {
-            record(target.clearLocal());
-            updatePickerControls();
-        }
     }
 
     private void record(long id) {

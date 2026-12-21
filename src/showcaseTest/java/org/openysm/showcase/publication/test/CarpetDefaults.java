@@ -51,6 +51,7 @@ final class CarpetDefaults {
                 check("published".equals(ShowcaseMaidClient.status(request)), ShowcaseMaidClient.status(request));
                 if (!CarpetAudience.drew(bot, "default")) return false;
                 if (!Signals.has("carpet-model")) return true;
+                CarpetAudience.replacing = true;
                 request = publish(editor, "probe-body", "surface");
             }
             case 7 -> {
@@ -71,6 +72,8 @@ final class CarpetDefaults {
                 var look = ShowcaseMaidClient.peekLook(bot);
                 if (look == null || !look.model().startsWith("showcase:") || firstBody.equals(look.model())
                         || !CarpetAudience.drew(bot, look.model())) return false;
+                CarpetAudience.replacing = false;
+                check(CarpetAudience.nativeFrames == 0, "Bot briefly reverted to vanilla during replacement");
                 Signals.write("bot-reported", look.model());
             }
             default -> { return Signals.has("reported-ready"); }

@@ -19,5 +19,6 @@ abstract class CarpetDrawProbe {
                                          SubmitNodeCollector collector, CameraRenderState camera,
                                          ShowcaseMaidRenderer.RotationSetup rotations, CallbackInfoReturnable<Boolean> result) {
         if (result.getReturnValueZ()) CarpetProbe.drawn(bot, state.outlineColor);
+        else if (!state.isInvisible && !state.isInvisibleToPlayer && !state.isSpectator) CarpetProbe.nativeFrame(bot);
     }
 }

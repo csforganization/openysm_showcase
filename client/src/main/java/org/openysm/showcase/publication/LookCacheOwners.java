@@ -83,7 +83,7 @@ final class LookCacheOwners {
         var obsolete = new HashSet<>(retired);
         for (var entry : verified.entrySet()) {
             if (next.size() >= MAX_OWNERS && !next.containsKey(entry.getKey())) continue;
-            String previous = next.put(entry.getKey(), entry.getValue());
+            String previous = entry.getValue().isEmpty() ? next.remove(entry.getKey()) : next.put(entry.getKey(), entry.getValue());
             if (previous != null && !previous.equals(entry.getValue()) && obsolete.size() < MAX_RETIRED) {
                 obsolete.add(previous);
             }
@@ -100,7 +100,7 @@ final class LookCacheOwners {
     }
 
     boolean owns(String owner, String entry) {
-        return entry.equals(owners.get(owner));
+        return entry.isEmpty() ? !owners.containsKey(owner) : entry.equals(owners.get(owner));
     }
 
     Set<String> retirements() {

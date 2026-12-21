@@ -3048,6 +3048,9 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
             report = {role: {key: get(role, key + "0") for key in (
                 "draw", "clip", "rootOffset", "headWorldY", "finiteVertices", "invalidVertices", "bodyMinY", "bodyMaxY")} for role in roles}
             note(f"Reported maid {stage}: {report}")
+            for pose in report.values():
+                require(int(pose["finiteVertices"]) > 0 and int(pose["invalidVertices"]) == 0,
+                        f"Invalid posed model body during {stage}: {pose}")
             if args.evidence_dir:
                 screenshot(roles[-1], "reported-" + stage.replace(" ", "-"))
             return report
@@ -3061,13 +3064,13 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
         # Check head and root positions in addition to successful render submission. The body can be submitted offscreen.
         def reasonable(report, previous):
             for role, pose in report.items():
-                require(int(pose["finiteVertices"]) > 0 and int(pose["invalidVertices"]) == 0, f"Invalid posed model body: {pose}")
                 old = previous[role]
                 head, old_head = float(pose["headWorldY"]), float(old["headWorldY"])
                 require(math.isfinite(head) and math.isfinite(old_head) and abs(head - old_head) < 4
                         and abs(float(pose["rootOffset"])) < 4, f"Sitting displaced the supplied maid outside her body: {pose}")
 
         reasonable(seated, standing)
+        downloads = get(owner, "pulls"), get(owner, "down")
         open_maid(0, "reported-model-public")
         mode("PUBLIC", "reported-model-public")
         card("reported-maid.ysm", "reported-model-public")
@@ -3078,6 +3081,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
         digest = get(owner, "sha0")
         public = {role: "showcase:" + digest + ":" for role in peers}
         standing = sample_body(peers, False, "public-standing", public)
+        require(downloads == (get(owner, "pulls"), get(owner, "down")), "Owner re-downloaded its own approved model")
         server("maid-sit")
         seated = sample_body(peers, True, "public-sitting", public)
         reasonable(seated, standing)
@@ -3125,7 +3129,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
          get(owner, "selectedMode") == "VANILLA" and get(owner, "textureButton") == "false")
     card("maid-b", "vanilla-retention")
     wait("Vanilla model card retains a private choice and leaves the native look selected", lambda:
-         get(owner, "selectedMode") == "VANILLA" and get(owner, "canClearLocal") == "true"
+         get(owner, "selectedMode") == "VANILLA"
          and get(owner, "textureButton") == "false")
     close_maid(0, "vanilla-retention")
     wait("both peers submit fresh frames of the original Vanilla maid", lambda:
@@ -3509,11 +3513,11 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     wait("the second maid returns to native render when its inherited default returns to Vanilla", lambda:
          all(stays_original(role, 1) for role in peers))
     open_maid(1, "inherited-vanilla-retains-choice")
-    wait("Vanilla remains selected with a retained private choice and no applied texture", lambda:
-         get(owner, "selectedMode") == "VANILLA" and get(owner, "canClearLocal") == "true"
+    wait("Vanilla remains selected without a texture action", lambda:
+         get(owner, "selectedMode") == "VANILLA"
          and get(owner, "textureButton") == "false")
     close_maid(1, "inherited-vanilla-retains-choice")
-    note("The second maid inherited Local and drew its selected private card without packing or sending a request. Restoring the Vanilla default brought back the native body while the picker still showed a retained private choice.")
+    note("The second maid inherited Local and drew its selected private card without packing or sending a request. Restoring the Vanilla default brought back the native body without a clear action.")
     server("deop-viewer-a")
     wait("the promoted client returns to ordinary permissions", lambda: get(observer, "operator") == "false")
     # This real owner sends a deliberately high request ID, so reboot before the next picker request.

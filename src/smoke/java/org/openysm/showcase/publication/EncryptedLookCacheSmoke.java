@@ -92,6 +92,13 @@ public final class EncryptedLookCacheSmoke {
         cache.rememberPlayers(SCOPE, FORMAT, Map.of(second, hash(legacy)));
         require(cache.open(SCOPE, FORMAT, b, replacement.length) == null, "No longer referenced body was retained");
         hit(cache, SCOPE, FORMAT, legacy);
+        cache.rememberSubjects(SCOPE, FORMAT, Map.of(second, ""), true);
+        hit(cache, SCOPE, FORMAT, legacy);
+        cache.rememberPlayers(SCOPE, FORMAT, Map.of(first, "", second, ""));
+        require(cache.open(SCOPE, FORMAT, hash(legacy), legacy.length) == null, "Last directory switch retained a body");
+        hit(cache, anotherScope, FORMAT, original);
+        put(cache, SCOPE, FORMAT, legacy);
+        cache.rememberPlayers(SCOPE, FORMAT, Map.of(first, hash(legacy)));
         put(cache, SCOPE, FORMAT, original);
         cache = new EncryptedLookCache(data, key, CAP, 10, TTL);
         hit(cache, SCOPE, FORMAT, original);

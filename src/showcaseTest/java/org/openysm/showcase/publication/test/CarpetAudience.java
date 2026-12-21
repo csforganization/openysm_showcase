@@ -1,8 +1,10 @@
 package org.openysm.showcase.publication.test;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
 import net.minecraft.client.player.RemotePlayer;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.MaidRenderAttachment;
 import org.openysm.showcase.publication.LookProtocol.Playback;
 import org.openysm.showcase.publication.client.CarpetTargets;
 import org.openysm.showcase.publication.client.ShowcaseClient;
@@ -12,6 +14,8 @@ import org.openysm.showcase.publication.client.ShowcaseMaidClient;
 final class CarpetAudience {
     private record Frame(RemotePlayer entity, String model, String texture, Playback playback) {}
     private static Frame submitted;
+    static boolean replacing;
+    static int nativeFrames;
     private RemotePlayer previous;
     private ShowcaseMaidClient.Target editor;
     private int ticks;
@@ -20,6 +24,23 @@ final class CarpetAudience {
         if (!player.getGameProfile().name().equals("ProbeBot")) return;
         var look = ShowcaseMaidClient.peekLook(player);
         if (look == null) return;
+        if (look.model().startsWith("showcase:") && (submitted == null || !submitted.model.equals(look.model()))) {
+            var model = ((MaidRenderAttachment) player).openysm_showcase$getAnimatable().getCurrentModel();
+            var mesh = model.getGeoModel();
+            var data = model.getMatrixData();
+            boolean[] visible = new boolean[mesh.bakedBones().size()];
+            int vertices = 0;
+            for (int step = 0; step < visible.length; step++) {
+                int i = mesh.boneAtEvaluationStep(step);
+                var bone = mesh.bakedBones().get(i);
+                int parent = bone.parentIdx;
+                visible[i] = parent < 0 || visible[parent] && data[parent * 12 + 10] == 0;
+                for (int j = 6; j <= 8; j++) visible[i] &= Float.isFinite(data[i * 12 + j]) && data[i * 12 + j] != 0;
+                if (visible[i]) for (var cube : bone.cubes) for (var quad : cube.quads) vertices += quad.positions.length / 3;
+            }
+            if (vertices == 0) return;
+            Signals.write("bot-geometry", look.model() + " vertices=" + vertices + " native=" + nativeFrames);
+        }
         submitted = new Frame(player, look.model(), look.texture(), ShowcaseMaidClient.renderedPlayback(player, look));
     }
 
@@ -35,11 +56,19 @@ final class CarpetAudience {
         client.player.lookAt(EntityAnchorArgument.Anchor.EYES, bot.position().add(0, 1, 0));
         Frame frame = submitted;
         if (frame == null || frame.entity != bot) return;
+        if (!frame.model.startsWith("showcase:")) return; // Cold public bodies can show the server default.
         if (!Signals.read("observe").equals(bot.getUUID() + " " + frame.model)) {
             throw new AssertionError("Submitted a different public body: " + bot.getUUID() + " " + frame.model);
         }
         if (Signals.has("reported")) {
-            if (!Signals.has("draw-reported")) Signals.write("draw-reported", frame.model);
+            if (++ticks == 12) Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), image -> {
+                try (image) {
+                    image.writeToFile(Signals.path("bot-public.png"));
+                    Signals.write("draw-reported", frame.model);
+                } catch (java.io.IOException error) {
+                    throw new java.io.UncheckedIOException(error);
+                }
+            });
             return;
         }
         var playback = frame.playback;

@@ -889,6 +889,16 @@ final class ShowcaseClientTransfers {
 
     void retryInspection(String hash) { inspectionCooldowns.remove(hash); }
 
+    /** A confirmed public directory selection supersedes the previous download, unlike hiding or untracking. */
+    void releaseCacheOwner(Connection connection, UUID subject, boolean controlled) {
+        String scope = connection.scope();
+        if (scope == null) return;
+        var owner = new CacheOwner(scope, subject, controlled);
+        if (pendingOwners.size() < MAX_OBSERVED_OWNERS || pendingOwners.containsKey(owner)) {
+            pendingOwners.put(owner, new CachedLook("", connection.tickNow()));
+        }
+    }
+
     private void noteCacheOwners(Connection connection, List<Wanted> visibleSubjects) {
         String scope = connection.scope();
         if (scope == null) return;
@@ -918,7 +928,8 @@ final class ShowcaseClientTransfers {
                     CacheOwner owner = change.getKey();
                     CachedLook look = change.getValue();
                     pendingOwners.remove(owner, look);
-                    if (outcome.value().contains(owner.player())) rememberedOwners.put(owner, look);
+                    if (look.hash().isEmpty()) rememberedOwners.remove(owner);
+                    else if (outcome.value().contains(owner.player())) rememberedOwners.put(owner, look);
                     else nextOwnersWrite = tick + ERROR_TICKS;
                 }
             }
@@ -933,8 +944,11 @@ final class ShowcaseClientTransfers {
             changes.put(owner, look);
             hashes.put(owner.player(), look.hash());
         });
-        ownersWrite = new OwnersWrite(changes, job(pullWorkers,
-                () -> cache().rememberSubjects(first.scope(), LookPackage.VERSION, hashes, first.controlled())));
+        ownersWrite = new OwnersWrite(changes, job(pullWorkers, () -> {
+            if (encryptedCache == null && hashes.values().stream().allMatch(String::isEmpty)
+                    && !Files.isDirectory(ModelStoragePaths.SHOWCASE_CLIENT)) return Set.of();
+            return cache().rememberSubjects(first.scope(), LookPackage.VERSION, hashes, first.controlled());
+        }));
     }
 
     void pruneCache(long tick) {

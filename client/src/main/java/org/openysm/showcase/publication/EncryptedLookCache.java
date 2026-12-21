@@ -187,19 +187,20 @@ public final class EncryptedLookCache {
         return rememberSubjects(scope, version, verified, false);
     }
 
+    /** An empty digest explicitly releases a cache owner; a missing or invalid replacement never does. */
     public Set<UUID> rememberSubjects(String scope, int version, Map<UUID, String> verified, boolean controlled) throws IOException {
         var entries = new HashMap<String, String>();
         var players = new HashMap<String, UUID>();
         var checked = new HashMap<String, Boolean>();
         Instant now = Instant.now();
         for (var look : verified.entrySet()) {
-            String entry = identity(scope, version, look.getValue()).name();
-            if (!checked.containsKey(entry)) {
+            String entry = look.getValue().isEmpty() ? "" : identity(scope, version, look.getValue()).name();
+            if (!entry.isEmpty() && !checked.containsKey(entry)) {
                 boolean present = inspectEntry(entryPath(entry), entry, now, true) != null;
                 checked.put(entry, present);
                 if (present) touchEntry(entryPath(entry));
             }
-            if (!checked.get(entry)) continue;
+            if (!entry.isEmpty() && !checked.get(entry)) continue;
             UUID player = look.getKey();
             byte[] playerId = ByteBuffer.allocate(16).putLong(player.getMostSignificantBits())
                     .putLong(player.getLeastSignificantBits()).array();
