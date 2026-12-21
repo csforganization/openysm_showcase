@@ -38,9 +38,11 @@ public final class CarpetProbe implements ClientModInitializer {
     private long request;
     private ShowcaseMaidClient.Target target;
     private ShowcaseMaidClient.Target neighbor;
+    private final CarpetAudience audience = new CarpetAudience();
 
     public static void drawn(RemotePlayer bot, int outline) {
         if (outline == 0xFFFFCC55) outlined = bot;
+        CarpetAudience.drawn(bot);
     }
 
     @Override public void onInitializeClient() {
@@ -48,10 +50,18 @@ public final class CarpetProbe implements ClientModInitializer {
     }
 
     private void tick(Minecraft client) {
-        if (client.level == null || client.player == null || client.gameMode == null || !Signals.has("joined-non-op")
-                || Signals.has("bot-pass")) return;
+        if (client.level == null || client.player == null || client.gameMode == null || !Signals.has("joined-non-op")) return;
+        if (Signals.has("identity-client")) return;
         var bot = client.level.players().stream().filter(player -> player.getGameProfile().name().equals("ProbeBot"))
                 .filter(RemotePlayer.class::isInstance).map(RemotePlayer.class::cast).findFirst().orElse(null);
+        if (Signals.has("observe")) {
+            audience.observe(client, bot);
+            return;
+        }
+        if (Signals.has("bot-pass")) {
+            if (Signals.has("swap-identity")) audience.swap(client, bot);
+            return;
+        }
         if (phase == 18 && bot == null) {
             check(!CarpetTargets.isBot(outlined) && !target.active(), "Out-of-range bot retained its binding");
             client.player.connection.sendCommand("tp ProbeBot ~ ~ ~2");
@@ -148,6 +158,10 @@ public final class CarpetProbe implements ClientModInitializer {
             }
             case 11 -> {
                 if (!wheel(screen, bot)) return;
+                if (Signals.has("test-audience") && !Signals.has("viewer-ready")) {
+                    if (!Signals.has("bot-surface")) Signals.write("bot-surface", target.currentLook().model());
+                    return;
+                }
                 request = target.changeTexture(target.currentLook(), "accent");
             }
             case 12 -> {

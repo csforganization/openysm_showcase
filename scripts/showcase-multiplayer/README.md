@@ -30,6 +30,8 @@ python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SE
 
 The fixture spawns two adjacent bots, switches `commandPlayer` from `ops` to `false` during editing, and enables `openFakePlayerInventory` only for the GCA case. It checks command and Z targeting, the actual GCA container button when present, an off-camera custom LOOK and action, lock/texture, local selection on the neighbor, rejected edits, loss and recovery of tracking, and the records left on disk after shutdown. Outline checks use renderer submissions, not screenshot comparisons.
 
+Append `--carpet-audience` for a late non-OP observer, a real client replacing the published bot, a Carpet shadow of that account and a full dedicated restart. The observer must submit the same public model with locked `extra2` before and after a live texture change. The OP must be refused both commands for the human and shadow while retaining access to the neighboring bot. After restart the harness spawns the bot again; a fresh client with no model cache must draw the saved body and texture without resuming the action by default. Use `--carpet-audience persist` to enable `PersistAnimationState` solely in the temporary server and require the locked loop to resume as well.
+
 ### Cumulative release compatibility (Linux x64)
 
 Place archived client 1.2.2/1.2.3 and server 1.2.1/1.2.2 JARs under their `dist/releases/showcase-<side>-<version>/` directories. Verify their release checksums first. Run the full matrix with the exact two candidate files:

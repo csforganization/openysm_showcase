@@ -404,6 +404,8 @@ def main():
                         help="With --release-smoke and --cfs-mods, replay Tweakeroo free camera and vanilla F5.")
     parser.add_argument("--carpet-mod", type=Path, help="With --release-smoke, test ordinary Carpet bots on a dedicated server.")
     parser.add_argument("--gca-mod", type=Path, help="With --carpet-mod, also open and click the real GCA inventory.")
+    parser.add_argument("--carpet-audience", nargs="?", const="default", choices=("default", "persist"),
+                        help="With --carpet-mod, test observers, real login, shadow and restart (persist: save actions).")
     mode.add_argument("--appearance-handshake", choices=("late-policy", "older-server"),
                       help="Verify automatic retry on a late policy or the message for an older appearance channel.")
     mode.add_argument("--old-peer", type=Path, help="Run ViewerA with the historical .2 JAR and verify isolation.")
@@ -472,6 +474,8 @@ def main():
         parser.error("--carpet-mod requires a standalone --release-smoke")
     if args.gca_mod and not args.carpet_mod:
         parser.error("--gca-mod requires --carpet-mod")
+    if args.carpet_audience and not args.carpet_mod:
+        parser.error("--carpet-audience requires --carpet-mod")
     if args.compat_pair and (not args.release_smoke or args.cfs_mods):
         parser.error("--compat-pair requires a standalone --release-smoke")
     if args.free_camera_smoke and not (args.release_smoke and args.cfs_mods):
@@ -719,6 +723,10 @@ def compatibility_pair(pair):
     return None
 
 
+def offline_profile(name):
+    return uuid.UUID(bytes=hashlib.md5(f"OfflinePlayer:{name}".encode(), usedforsecurity=False).digest(), version=3)
+
+
 def run_release_smoke(args, work, client, server, java_options, env, main_class, natives, assets, asset_index,
                       client_mod, server_mod, fixture, client_extras, server_extras, server_config,
                       javac, seed_core):
@@ -726,7 +734,7 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
             or {name for _, name in socket.if_nameindex()} != {"lo"}):
         raise RuntimeError("Release smoke must run in its own loopback-only network namespace")
     account = "limao996"
-    profile = uuid.UUID(bytes=hashlib.md5(f"OfflinePlayer:{account}".encode(), usedforsecurity=False).digest(), version=3)
+    profile = offline_profile(account)
     signals = work / "signals"
     signals.mkdir()
     host, visitor = work / "server", work / account
@@ -737,7 +745,15 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
                 server_extras.append(shutil.copyfile(source.resolve(strict=True), work / f"{name}.jar"))
         if args.gca_mod:
             marker(signals, 'test-gca')
+        if args.carpet_audience:
+            marker(signals, 'test-audience')
     setup_instance(host, [server_mod, *server_extras], server_config)
+    persist = args.carpet_audience == "persist"
+    if persist:
+        config = host / "config/openysm_showcase_server-server.toml"
+        config.parent.mkdir(exist_ok=True)
+        with config.open("x", encoding="utf-8") as output:
+            output.write("[showcase]\nPersistAnimationState = true\n")
     setup_instance(visitor, [client_mod, fixture, *client_extras])
     if args.carpet_mod:
         from scenario import make_model
@@ -775,12 +791,49 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
 
     server_log, client_log = work / "release-server.log", work / "release-client.log"
     with ExitStack() as stack:
-        server_process = start(stack, [*settings(host), "-Xmx2g", "-cp", classpath(server),
-                                       main_class["server"], "nogui"], host, server_log, env, stdin=subprocess.PIPE)
+        server_command = [*settings(host), "-Xmx2g", "-cp", classpath(server), main_class["server"], "nogui"]
+        server_process = start(stack, server_command, host, server_log, env, stdin=subprocess.PIPE)
         assert server_process.stdin is not None
 
         def has_log(substring):
             return substring in server_log.read_text(errors="replace")
+
+        def console(command):
+            server_process.stdin.write((command + "\n").encode())
+            server_process.stdin.flush()
+
+        def launch(name, directory, channel, log):
+            return start(stack, [*settings(directory), "-Xmx1536m", f"-Dorg.lwjgl.librarypath={natives}",
+                                 f"-Dshowcase.test.signals={channel}", "-cp", classpath(client), main_class["client"],
+                                 "--username", name, "--uuid", str(offline_profile(name)), "--assetIndex", asset_index,
+                                 "--assetsDir", str(assets), "--graphicsBackend", "opengl", "--width", "640", "--height", "480",
+                                 "--quickPlayMultiplayer", "127.0.0.1:25565"], directory, log, {**env, "DISPLAY": display})
+
+        def audience_client(name, observe=False, expect_idle=False):
+            directory = work / name
+            setup_instance(directory, [client_mod, fixture, *client_extras])
+            shutil.copyfile(visitor / "options.txt", directory / "options.txt")
+            channel = directory / "signals"
+            channel.mkdir()
+            if observe:
+                marker(channel, "observe", f"{bot} {model}")
+                if expect_idle:
+                    marker(channel, "expect-idle")
+            else:
+                marker(channel, "identity-client")
+            peer = launch(name, directory, channel, work / f"{name}.log")
+            watch.append((name, peer))
+            joined = channel / "joined-non-op"
+            wait_for(f"{name} PLAY as non-OP", joined.is_file, watch, args.timeout)
+            if joined.read_text() != str(offline_profile(name)) or not has_log(f"{name}[/127.0.0.1:"):
+                raise RuntimeError(f"Unexpected offline identity or transport for {name}")
+            return channel
+
+        def finish_client(channel):
+            name, peer = watch.pop()
+            marker(channel, "quit")
+            if peer.wait(timeout=30) != 0:
+                raise RuntimeError(f"{name} did not exit normally")
 
         try:
             wait_for("dedicated server Done", lambda: has_log(")! For help, type"), [("Server", server_process)], args.timeout)
@@ -788,12 +841,7 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
             if len(sockets) != 1 or sockets[0].split()[3] != "127.0.0.1:25565":
                 raise RuntimeError(f"Expected exactly one isolated listener on TCP 25565: {sockets}")
             display = start_display(stack, args.xvfb, work, env)
-            client_process = start(stack, [*settings(visitor), "-Xmx1536m", f"-Dorg.lwjgl.librarypath={natives}",
-                                           f"-Dshowcase.test.signals={signals}", "-cp", classpath(client), main_class["client"],
-                                           "--username", account, "--uuid", str(profile), "--assetIndex", asset_index,
-                                           "--assetsDir", str(assets), "--graphicsBackend", "opengl", "--width", "640", "--height", "480",
-                                           "--quickPlayMultiplayer", "127.0.0.1:25565"],
-                                   visitor, client_log, {**env, "DISPLAY": display})
+            client_process = launch(account, visitor, signals, client_log)
             watch = [("Server", server_process), ("Client", client_process)]
             wait_for("connected matching client with a Showcase Policy and no admin commands",
                      (signals / "joined-non-op").is_file, watch, args.timeout)
@@ -818,12 +866,41 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
             if (signals / "observed-op").read_text() != str(profile) or not has_log(f"Made {account} a server operator"):
                 raise RuntimeError("The same connected player did not receive administrator commands")
             extra_report = ""
+            if args.carpet_audience:
+                wait_for("published locked bot", (signals / "bot-surface").is_file, watch, args.timeout)
+                bot = uuid.UUID((signals / "bot-protected").read_text())
+                model = (signals / "bot-surface").read_text()
+                if bot != offline_profile("ProbeBot") or not re.fullmatch(r"showcase:[0-9a-f]{64}", model):
+                    raise RuntimeError(f"Expected an offline bot UUID and custom LOOK digest, got {bot} {model}")
+                viewer = audience_client("ProbeViewer", observe=True)
+                console(f"execute at {account} run tp ProbeViewer ~-2 ~ ~1")
+                wait_for("late observer drawing locked extra2", (viewer / "draw-surface").is_file, watch, args.timeout)
+                marker(signals, "viewer-ready")
+                wait_for("observer drawing the texture update", (viewer / "draw-accent").is_file, watch, args.timeout)
+                finish_client(viewer)
             if args.carpet_mod:
                 wait_for("bot model, command and aimed wheel", (signals / 'bot-wheel').is_file, watch, args.timeout)
-                server_process.stdin.write(b"carpet commandPlayer false\n")
-                server_process.stdin.flush()
+                console("carpet commandPlayer false")
                 wait_for("revocation while editing the bot", (signals / 'bot-pass').is_file, watch, args.timeout)
                 extra_report = (signals / 'bot-pass').read_text() + '\n'
+            if args.carpet_audience:
+                console("carpet commandPlayer ops")
+                marker(signals, "swap-identity")
+                wait_for("old bot binding removed", (signals / "bot-removed").is_file, watch, args.timeout)
+                human = audience_client("ProbeBot")
+                if (signals / "bot-removed").read_text() != (human / "joined-non-op").read_text():
+                    raise RuntimeError("The real player did not reuse the bot UUID")
+                for kind, count in (("human", 2), ("shadow", 4)):
+                    if kind == "shadow":
+                        console("player ProbeBot shadow")
+                    wait_for(f"skin and action denied on {kind}", lambda: (signals / f"{kind}-denied").is_file()
+                             and client_log.read_text(errors="replace").count("不能是真人或影子") >= count,
+                             watch, args.timeout)
+                if server_log.read_text(errors="replace").count("ProbeBot[local] logged in") != 2:
+                    raise RuntimeError("Expected both ordinary and shadow Carpet logins")
+                finish_client(human)
+                extra_report += (f"Non-OP drew {bot} {model} with locked extra2 on surface then accent. "
+                                 "OP denied skin/action on same-UUID human and shadow; previous bot editor expired.\n")
             if args.free_camera_smoke:
                 proof = signals / "free-camera-report"
                 wait_for("Tweakeroo free camera, world body and restored first person", proof.is_file, watch, args.timeout)
@@ -844,14 +921,37 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
                 bot = uuid.UUID((signals / 'bot-protected').read_text())
                 record = records / f'maid-{bot}.json'
                 saved = json.loads(record.read_text())
-                if (set(records.glob('*.json')) != {record} or saved.get('carpetBot') is not True
+                expected = {record}
+                if persist:
+                    motion = records / 'motion.json'
+                    expected.add(motion)
+                    item, = json.loads(motion.read_text())['drafts']
+                    if (item['scope'] != {'entity': str(bot), 'maid': True, 'body': {'model': '', 'hash': saved['body']['sha256']}}
+                            or item['draft']['locked'] is not True or item['draft']['action']['name'] != 'extra2'):
+                        raise RuntimeError('Saved loop was not bound to the correct controlled entity and LOOK')
+                if (set(records.glob('*.json')) != expected or saved.get('carpetBot') is not True
                         or saved.get('maidMode') != 'PUBLIC' or saved.get('texture') != 'accent'):
                     raise RuntimeError('Unexpected saved bot appearance or stale record for the restored neighbor')
                 extra_report += 'Only the intended public bot record remained after shutdown.\n'
+            if args.carpet_audience:
+                server_log = work / "release-restarted.log"
+                server_process = start(stack, server_command, host, server_log, env, stdin=subprocess.PIPE)
+                watch = [("Restarted server", server_process)]
+                wait_for("dedicated reboot", lambda: has_log(")! For help, type"), watch, args.timeout)
+                console("carpet commandPlayer ops")
+                cold = audience_client("ProbeCold", observe=True, expect_idle=not persist)
+                console("execute at ProbeCold positioned ~ ~ ~3 run player ProbeBot spawn")
+                wait_for("cold viewer drawing the restored bot", (cold / "draw-accent").is_file, watch, args.timeout)
+                finish_client(cold)
+                console("stop")
+                if server_process.wait(timeout=40) != 0 or not has_log("All dimensions are saved"):
+                    raise RuntimeError("Restarted server did not save and stop cleanly")
+                state = "resumed locked extra2" if persist else "idle with no lock (default)"
+                extra_report += f"Fresh server and observer JVMs restored the same bot, LOOK digest and accent: {state}.\n"
             report = (f"Ordinary Fabric dedicated server (no server fixture) listened at {sockets[0].split()[3]}.\n"
                       f"{account} entered PLAY and negotiated Showcase with offline UUID {profile}.\n"
                       "Owner commands were absent as non-OP. Console granted OP4; the same client saved and stopped the server.\n"
-                      "ops.json level 4 matched the connected account; both JVMs exited 0 and all dimensions were saved.\n"
+                      "ops.json level 4 matched the connected account; all JVMs exited 0 and all dimensions were saved.\n"
                       f"{extra_report}FABRIC RELEASE SMOKE PASS.\n")
             (work / "scenario.txt").write_text(report, encoding="utf-8")
             print(report, end="", flush=True)
