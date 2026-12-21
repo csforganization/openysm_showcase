@@ -10,6 +10,7 @@ import net.minecraft.locale.Language;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Util;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.TamableAnimal;
 import org.jetbrains.annotations.Nullable;
 import org.openysm.showcase.client.ClientModelCatalog;
@@ -54,13 +55,20 @@ public final class MaidModelScreen extends PlayerModelScreen {
 
     private record PendingSelection(String model, Mode mode) {}
 
-    public MaidModelScreen(TamableAnimal maid) {
-        super(text("title"), false);
+    public MaidModelScreen(LivingEntity maid) {
+        super(Component.translatable(PREFIX + (maid instanceof TamableAnimal ? "maid.title" : "bot.title")), false);
         this.target = ShowcaseMaidClient.bind(maid);
     }
 
-    static Component text(String key, Object... args) {
-        return Component.translatable(PREFIX + "maid." + key, args);
+    private Component text(String key, Object... args) {
+        return Component.translatable(subjectKey("maid.", key), args);
+    }
+
+    private String subjectKey(String group, String key) {
+        if (target != null && target.isBot() && Language.getInstance().has(PREFIX + "bot." + key)) {
+            return PREFIX + "bot." + key;
+        }
+        return PREFIX + group + key;
     }
 
     @Override
@@ -261,7 +269,7 @@ public final class MaidModelScreen extends PlayerModelScreen {
     public void onClose() {
         var nearby = activeTarget() ? target.nearby() : null;
         super.onClose();
-        if (nearby != null) MaidPanel.reopen(nearby);
+        if (nearby instanceof TamableAnimal maid) MaidPanel.reopen(maid);
     }
 
     @Override
@@ -409,7 +417,7 @@ public final class MaidModelScreen extends PlayerModelScreen {
                 if ("denied".equals(status)) return text("share_owner");
                 if ("published".equals(status)) return text("published");
                 if ("source_changed".equals(status)) return text("source_changed");
-                String key = PREFIX + "status." + status;
+                String key = subjectKey("status.", status);
                 return Language.getInstance().has(key) ? Component.translatable(key)
                         : Component.translatable(PREFIX + "status.unknown_code", status);
             }
@@ -445,7 +453,7 @@ public final class MaidModelScreen extends PlayerModelScreen {
         private @Nullable String requestedTexture;
 
         private MaidTextureScreen(RenderLook look, Mode mode) {
-            super(MaidModelScreen.this, look.model(), look.assembly(), text("textures"), true);
+            super(MaidModelScreen.this, look.model(), look.assembly(), MaidModelScreen.this.text("textures"), true);
             this.expected = look;
             this.mode = mode;
         }

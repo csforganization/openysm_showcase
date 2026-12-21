@@ -60,7 +60,7 @@ public final class MaidPanel {
                                 Screen panel = (Screen) getGui.invoke(payload);
                                 var maid = (TamableAnimal) getMaid.invoke(panel);
                                 if (maid != null && ShowcaseMaidClient.canEdit(maid)) {
-                                    var label = MaidModelScreen.text("title");
+                                    var label = Component.translatable("gui.openysm_showcase.showcase.maid.title");
                                     Button button = imageButton.newInstance((int) left.invoke(payload) + 42,
                                             (int) top.invoke(payload) + 14, 9, 9, 72, 43, 10, ATLAS, 256, 256,
                                             (Button.OnPress) ignored -> open(panel, maid), label);

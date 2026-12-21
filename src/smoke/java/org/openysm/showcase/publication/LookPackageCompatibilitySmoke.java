@@ -99,6 +99,16 @@ public final class LookPackageCompatibilitySmoke {
             check(ByteBufUtil.hexDump(buffer).equals("000001"), "v17 Hello golden bytes");
             buffer.clear();
             UUID id = new UUID(1, 2);
+            check(LookProtocol.BotTarget.TYPE.id().toString().equals("openysm_showcase:carpet_target_v1"),
+                    "Carpet target notifications have an independent capability");
+            for (var panel : LookProtocol.BotPanel.values()) {
+                var target = new LookProtocol.BotTarget(id, 402, panel, panel != LookProtocol.BotPanel.REMOVE,
+                        panel == LookProtocol.BotPanel.INVENTORY ? 12 : -1);
+                LookProtocol.BotTarget.CODEC.encode(buffer, target);
+                check(LookProtocol.BotTarget.CODEC.decode(buffer).equals(target) && !buffer.isReadable(),
+                        "Carpet target round trip: " + panel);
+                buffer.clear();
+            }
             LookProtocol.V17ToServer.CODEC.encode(buffer, new LookProtocol.V17ToServer(
                     new LookProtocol.Pull(9, id, 300, 5, false)));
             check(ByteBufUtil.hexDump(buffer).equals("040900000000000000010000000000000002ac020500"),

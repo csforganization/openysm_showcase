@@ -246,6 +246,25 @@ public final class LookProtocol {
         @Override public Type<V17ToServer> type() { return TYPE; }
     }
 
+    // Optional S2C capability, not a new tag in the frozen v17/v19/v20 reply stream.
+    // Clients see both Carpet players and humans as RemotePlayer. Only the server identifies a bot.
+    public enum BotPanel { TRACK, REMOVE, SKIN, ACTION, INVENTORY }
+
+    public record BotTarget(UUID uuid, int entityId, BotPanel panel, boolean editable, int containerId)
+            implements CustomPacketPayload {
+        public static final Type<BotTarget> TYPE = new Type<>(Identifier.fromNamespaceAndPath(
+                OpenYsmShowcase.MOD_ID, "carpet_target_v1"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, BotTarget> CODEC = StreamCodec.of((buf, target) -> {
+            buf.writeUUID(target.uuid);
+            buf.writeVarInt(target.entityId);
+            buf.writeEnum(target.panel);
+            buf.writeBoolean(target.editable);
+            buf.writeVarInt(target.containerId);
+        }, buf -> new BotTarget(buf.readUUID(), buf.readVarInt(), buf.readEnum(BotPanel.class),
+                buf.readBoolean(), buf.readVarInt()));
+        @Override public Type<BotTarget> type() { return TYPE; }
+    }
+
     public record ToClient(Reply message) implements CustomPacketPayload {
         public static final Type<ToClient> TYPE = new Type<>(Identifier.fromNamespaceAndPath(OpenYsmShowcase.MOD_ID, "appearance_v" + VERSION + "_s2c"));
         public static final StreamCodec<RegistryFriendlyByteBuf, ToClient> CODEC = StreamCodec.of(

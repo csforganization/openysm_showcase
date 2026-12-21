@@ -68,8 +68,14 @@ final class ShowcaseSavedLooks {
 
     private record Stored(Entry entry, long lastOnlineMillis, MaidDeath maidDeath) {}
 
+    // Controlled entities share the maid index, never the real player's UUID record. Keep a type
+    // marker so /maid restore, revival and a reused entity UUID cannot take over a bot's record.
     record Entry(String model, String texture, UUID blob, LookPackage.Descriptor body, String name,
-                 LookProtocol.Mode maidMode) {
+                 LookProtocol.Mode maidMode, boolean carpetBot) {
+        Entry(String model, String texture, UUID blob, LookPackage.Descriptor body, String name, LookProtocol.Mode maidMode) {
+            this(model, texture, blob, body, name, maidMode, false);
+        }
+
         Entry(String model, String texture, UUID blob, LookPackage.Descriptor body, String name) {
             this(model, texture, blob, body, name, null);
         }
@@ -79,7 +85,11 @@ final class ShowcaseSavedLooks {
         }
 
         Entry withMaidMode(LookProtocol.Mode mode) {
-            return new Entry(model, texture, blob, body, name, mode);
+            return new Entry(model, texture, blob, body, name, mode, carpetBot);
+        }
+
+        Entry forBot() {
+            return new Entry(model, texture, blob, body, name, maidMode, true);
         }
 
         LookProtocol.Mode effectiveMaidMode() {
@@ -88,7 +98,7 @@ final class ShowcaseSavedLooks {
         }
 
         boolean valid(boolean maid) {
-            if (model == null || texture == null || !maid && maidMode != null) return false;
+            if (model == null || texture == null || !maid && (maidMode != null || carpetBot)) return false;
             if (model.isEmpty()) return maid && maidMode != null && texture.isEmpty() && blob == null && body == null;
             return ShowcaseServer.safeText(model, false)
                     && ShowcaseServer.safeText(texture, body != null)
@@ -160,7 +170,7 @@ final class ShowcaseSavedLooks {
 
     MaidDeath recordMaidDeath(UUID subject, UUID owner, long now) {
         Snapshot saved = maids.get(subject);
-        if (saved == null || saved.entry().model().isEmpty()
+        if (saved == null || saved.entry().carpetBot() || saved.entry().model().isEmpty()
                 || saved.entry().effectiveMaidMode() != LookProtocol.Mode.PUBLIC) return null;
         if (saved.maidDeath != null) return saved.maidDeath;
         MaidDeath death = new MaidDeath(subject, owner, UUID.randomUUID(), now);
@@ -261,7 +271,7 @@ final class ShowcaseSavedLooks {
             MaidDeath maidDeath = null;
             if (maid && record.has("maidDeath")) {
                 // Present but malformed is not a live record. Leave it untouched for operator recovery.
-                if (!(record.get("maidDeath") instanceof JsonObject marker)) return null;
+                if (entry.carpetBot() || !(record.get("maidDeath") instanceof JsonObject marker)) return null;
                 maidDeath = GSON.fromJson(marker, MaidDeath.class);
                 if (maidDeath == null || maidDeath.subject() == null || maidDeath.token() == null || maidDeath.millis() <= 0
                         || entry.model().isEmpty() || entry.effectiveMaidMode() != LookProtocol.Mode.PUBLIC) return null;
@@ -290,7 +300,7 @@ final class ShowcaseSavedLooks {
         Entry old = expected.entry();
         if (old.model().isEmpty() || maid && old.effectiveMaidMode() != LookProtocol.Mode.PUBLIC) return false;
         if (old.texture().equals(texture)) return true;
-        Entry updated = new Entry(old.model(), texture, old.blob(), old.body(), old.name(), old.maidMode());
+        Entry updated = new Entry(old.model(), texture, old.blob(), old.body(), old.name(), old.maidMode(), old.carpetBot());
         if (!updated.valid(maid)
                 || !writeRecord(subject, updated, maid, expected.lastOnlineMillis(), expected.maidDeath)) return false;
         index.put(subject, new Snapshot(expected.revision(), updated, expected.lastOnlineMillis(), expected.maidDeath));
@@ -300,7 +310,7 @@ final class ShowcaseSavedLooks {
     private boolean put(UUID target, Entry entry, boolean maid) {
         var index = maid ? maids : entries;
         var previous = index.get(target);
-        if (previous != null && previous.awaitingMaidRevival()) return false;
+        if (previous != null && (previous.awaitingMaidRevival() || previous.entry().carpetBot() != entry.carpetBot())) return false;
         if (previous != null && entry.equals(previous.entry())) return true;
         if (!entry.valid(maid) || entries.size() + maids.size() >= MAX_RECORDS && previous == null) return false;
         if (previous == null && !complete && !Files.notExists(recordPath(target, maid), NOFOLLOW_LINKS)) return false;
@@ -318,6 +328,7 @@ final class ShowcaseSavedLooks {
         Path temp = null;
         try {
             var record = GSON.toJsonTree(entry).getAsJsonObject();
+            if (!entry.carpetBot()) record.remove("carpetBot");
             if (!maid && lastOnlineMillis > 0) record.addProperty("lastOnlineMillis", lastOnlineMillis);
             if (maidDeath != null) record.add("maidDeath", GSON.toJsonTree(maidDeath));
             byte[] bytes = GSON.toJson(record).getBytes(StandardCharsets.UTF_8);

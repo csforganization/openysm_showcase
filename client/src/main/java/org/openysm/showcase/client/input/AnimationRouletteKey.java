@@ -15,6 +15,7 @@ import org.openysm.showcase.internal.api.client.KeyMappingFactory;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.TouhouLittleMaidCompat;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.client.MaidRoulette;
 import org.openysm.showcase.internal.gui.ModernAnimationRouletteScreen;
+import org.openysm.showcase.publication.client.CarpetTargets;
 
 import static org.lwjgl.glfw.GLFW.GLFW_PRESS;
 
@@ -34,7 +35,7 @@ public final class AnimationRouletteKey {
         ClientRawInputEvent.KEY_PRESSED.register((client, action, event) -> {
             if (!OpenYsmShowcase.isAvailable() || action != GLFW_PRESS || !InputUtil.isPlayerReady()
                     || !InputUtil.isKeyPressed(event, KEY_ROULETTE)) return EventResult.pass();
-            if (MaidRoulette.openAimed(client)) return EventResult.interruptFalse();
+            if (CarpetTargets.openAimed(client) || MaidRoulette.openAimed(client)) return EventResult.interruptFalse();
             if (TouhouLittleMaidCompat.isMaidChatAvailable()) {
                 TouhouLittleMaidCompat.openMaidChat();
             } else if (client.player != null) {

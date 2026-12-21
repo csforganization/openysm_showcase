@@ -12,7 +12,8 @@ import java.nio.file.Path;
 
 @Mixin(LookPackage.class)
 abstract class PackObservationMixin {
-    @Inject(method = "pack", at = @At("HEAD"))
+    @Inject(method = "pack(Lorg/openysm/showcase/resource/pojo/RawYsmModel;Ljava/nio/file/Path;II)Lorg/openysm/showcase/publication/LookPackage$Descriptor;",
+            at = @At("HEAD"))
     private static void countPack(RawYsmModel model, Path target, int maxPacked, int maxUnpacked,
                                   CallbackInfoReturnable<LookPackage.Descriptor> callback) {
         WireTap.PACK_CALLS.incrementAndGet();

@@ -184,6 +184,10 @@ public final class EncryptedLookCache {
 
     /** Records the latest verified cached body for each player in this server scope. */
     public Set<UUID> rememberPlayers(String scope, int version, Map<UUID, String> verified) throws IOException {
+        return rememberSubjects(scope, version, verified, false);
+    }
+
+    public Set<UUID> rememberSubjects(String scope, int version, Map<UUID, String> verified, boolean controlled) throws IOException {
         var entries = new HashMap<String, String>();
         var players = new HashMap<String, UUID>();
         var checked = new HashMap<String, Boolean>();
@@ -199,7 +203,10 @@ public final class EncryptedLookCache {
             UUID player = look.getKey();
             byte[] playerId = ByteBuffer.allocate(16).putLong(player.getMostSignificantBits())
                     .putLong(player.getLeastSignificantBits()).array();
-            String owner = HEX.formatHex(scopedDigest(scope, version).digest(playerId));
+            // Keep the existing player key. An ordinary bot can legitimately reuse that player's UUID.
+            var ownerDigest = scopedDigest(scope, version);
+            if (controlled) ownerDigest.update((byte) 1);
+            String owner = HEX.formatHex(ownerDigest.digest(playerId));
             entries.put(owner, entry);
             players.put(owner, player);
         }

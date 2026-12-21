@@ -5,7 +5,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EquipmentSlot;
-import net.minecraft.world.entity.TamableAnimal;
+import net.minecraft.world.entity.LivingEntity;
 import org.jetbrains.annotations.Nullable;
 import org.openysm.showcase.client.animation.IAnimationPredicate;
 import org.openysm.showcase.client.animation.predicate.ArmorPredicate;
@@ -27,8 +27,8 @@ import org.openysm.showcase.publication.client.ShowcaseMaidClient.RenderLook;
 
 import java.util.TreeSet;
 
-/** A render-thread animatable for one real maid. Each draw samples the same entity as Tsumugi. */
-public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal> {
+/** A render-thread animatable attached to one maid or server-identified remote player. */
+public final class ShowcaseMaidAnimatable extends LivingAnimatable<LivingEntity> {
     private static final IAnimationPredicate<ShowcaseMaidAnimatable> STOP = (event, evaluator) -> PlayState.STOP;
 
     private final int clockStart = ClientTickEvent.getTickCount();
@@ -45,8 +45,8 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
     private boolean hasJumpClip;
     private int previousSwingTime = -1;
 
-    ShowcaseMaidAnimatable(TamableAnimal maid) {
-        super(maid, false);
+    ShowcaseMaidAnimatable(LivingEntity entity) {
+        super(entity, false);
     }
 
     boolean prepare(RenderLook next) {
@@ -63,20 +63,22 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
                 && next.texture().equals(getCurrentTextureName()) && getCurrentModel() != null;
     }
 
-    void animate(LivingEntityRenderState state, TsumugiMaidRenderAccess access) {
+    void animate(LivingEntityRenderState state, @Nullable TsumugiMaidRenderAccess access, float partialTick) {
         RenderSystem.assertOnRenderThread();
         playback.bind(ShowcaseMaidClient.renderedPlayback(entity, look));
-        begging = access.begging(state);
-        sitting = access.sitting(state);
-        fishing = access.fishing(state);
-        backpack = access.hasBackpack(state);
-        taskId = access.taskId(state);
-        carriedByPlayer = access.carriedByPlayer(state);
+        // The attachment never changes owners. Player bodies keep neutral maid-specific values.
+        if (access != null) {
+            begging = access.begging(state);
+            sitting = access.sitting(state);
+            fishing = access.fishing(state);
+            backpack = access.hasBackpack(state);
+            taskId = access.taskId(state);
+            carriedByPlayer = access.carriedByPlayer(state);
+        }
 
         // The entity's age and walkAnimation can stall on a non-ticking client replica.
         // Tsumugi extracts the rendered stride, including its interpolation fallback.
         int tick = ClientTickEvent.getTickCount() - clockStart;
-        float partialTick = access.partialTick(state);
         float frameTime = partialTick == 1.0f
                 ? Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false) : partialTick;
         EntityModelData data = new EntityModelData();
@@ -89,7 +91,7 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<TamableAnimal
         data.netHeadYaw = -state.yRot;
         data.lerpBodyRot = state.bodyRot;
         data.lerpedAge = state.ageInTicks;
-        var event = new AnimationEvent<AnimatableEntity<TamableAnimal>>(this, state.walkAnimationPos,
+        var event = new AnimationEvent<AnimatableEntity<LivingEntity>>(this, state.walkAnimationPos,
                 state.walkAnimationSpeed, tick, partialTick, frameTime,
                 gait.moving(), false, data);
         var context = new AnimationContext<>(entity, this, event, data);

@@ -106,10 +106,16 @@ public final class ShowcaseServer {
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             if (!OpenYsmShowcase.isAvailable()) return;
             try {
-                SERVERS.put(server, new ShowcaseServer(server, ShowcaseFiles.open(server.getWorldPath(LevelResource.ROOT))));
+                var state = new ShowcaseServer(server, ShowcaseFiles.open(server.getWorldPath(LevelResource.ROOT)));
+                SERVERS.put(server, state);
+                CarpetBots.install(server, state::peer);
             } catch (IOException e) {
                 OpenYsmShowcase.LOGGER.warn("[Showcase] Could not initialize cache for this world", e);
             }
+        });
+        ServerLifecycleEvents.END_DATA_PACK_RELOAD.register((server, resources, success) -> {
+            ShowcaseServer state = SERVERS.get(server);
+            if (success && state != null) CarpetBots.install(server, state::peer);
         });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             ShowcaseServer state = SERVERS.remove(server);
@@ -123,12 +129,12 @@ public final class ShowcaseServer {
         });
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             ShowcaseServer state = SERVERS.get(server);
-            if (state != null) state.recordJoin(handler.player.getUUID());
+            if (state != null && !CarpetBots.fake(handler.player)) state.recordJoin(handler.player.getUUID());
         });
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             ShowcaseServer state = SERVERS.get(server);
             if (state != null) {
-                state.recordDeparture(handler.player.getUUID());
+                if (!CarpetBots.fake(handler.player)) state.recordDeparture(handler.player.getUUID());
                 state.disconnect(handler);
             }
         });
@@ -138,6 +144,12 @@ public final class ShowcaseServer {
             if (state == null) return;
             if (entity instanceof ServerPlayer player) state.endActionOnDeath(player);
             else if (entity instanceof TamableAnimal maid && MaidIntegration.isMaid(maid)) state.maids.died(maid);
+        });
+        EntityTrackingEvents.START_TRACKING.register((entity, viewer) -> {
+            if (!(entity instanceof ServerPlayer target) || !CarpetBots.fake(target)) return;
+            ShowcaseServer state = SERVERS.get(viewer.level().getServer());
+            Peer watcher = state == null ? null : state.pairingPeer(viewer);
+            if (watcher != null && watcher.bots != null) watcher.bots.start(target);
         });
         EntityTrackingEvents.STOP_TRACKING.register((entity, viewer) -> {
             ShowcaseServer state = SERVERS.get(viewer.level().getServer());
@@ -176,8 +188,9 @@ public final class ShowcaseServer {
                 .then(Commands.argument("maid", UuidArgument.uuid()).suggests((context, builder) -> {
                     ShowcaseServer state = SERVERS.get(context.getSource().getServer());
                     if (state == null) return builder.buildFuture();
-                    return SharedSuggestionProvider.suggest(state.files.saved.maidSnapshots().keySet().stream()
-                            .map(UUID::toString), builder);
+                    return SharedSuggestionProvider.suggest(state.files.saved.maidSnapshots().entrySet().stream()
+                            .filter(saved -> !saved.getValue().entry().carpetBot())
+                            .map(saved -> saved.getKey().toString()), builder);
                 }).executes(context -> {
                     var source = context.getSource();
                     ShowcaseServer state = SERVERS.get(source.getServer());
@@ -249,7 +262,7 @@ public final class ShowcaseServer {
     }
 
     private void receive(ServerPlayer player, Request request, Dialect dialect) {
-        if (!available() || !canSend(player, dialect) || player.connection.player != player
+        if (!available() || CarpetBots.fake(player) || !canSend(player, dialect) || player.connection.player != player
                 || server.getPlayerList().getPlayer(player.getUUID()) != player) return;
         Peer peer = peers.get(player.getUUID());
         if (request instanceof Hello hello) {
@@ -310,6 +323,8 @@ public final class ShowcaseServer {
         Peer peer = new Peer(player, files.saved.nextRevision());
         peer.dialect = dialect;
         peer.maidModels = hello.maidModels() && MaidIntegration.supported();
+        // Keep Policy.maidModels specific to TLM, including on new clients without TLM.
+        if (CarpetBots.supported(peer)) peer.bots = new CarpetBots(peer, maids);
         peer.mode = hello.localOnly() ? Mode.LOCAL : defaultMode;
         peer.kind = peer.mode == Mode.PUBLIC ? Kind.DEFAULT : Kind.VANILLA;
         peer.helloRate.take(System.nanoTime());
@@ -325,6 +340,7 @@ public final class ShowcaseServer {
             }
         }
         maids.initial(peer);
+        if (peer.bots != null) peer.bots.initial();
     }
 
     private void select(Peer peer, Select select, long now) {
@@ -739,7 +755,9 @@ public final class ShowcaseServer {
     private void stopTracking(ServerPlayer target, ServerPlayer viewer) {
         Peer owner = peers.get(target.getUUID());
         Peer watcher = peers.get(viewer.getUUID());
-        if (owner == null || watcher == null || owner.connection != target.connection || watcher.connection != viewer.connection) return;
+        if (watcher == null || watcher.connection != viewer.connection) return;
+        if (watcher.bots != null) watcher.bots.stop(target);
+        if (owner == null || owner.connection != target.connection) return;
         send(watcher, new Gone(owner.id, owner.revision));
         transfers.cancelTrackingPair(watcher, owner.id);
     }
@@ -776,6 +794,10 @@ public final class ShowcaseServer {
                 refreshSettings();
             }
             flushSelects();
+            if (server.getTickCount() % 10 == 0) CarpetBots.reconcile(server, peers.values());
+            for (Peer peer : peers.values()) {
+                if (peer.bots != null && connected(peer)) peer.bots.checkInventory();
+            }
         }
         sweepOfflineLooks();
         files.drainCompletions();
@@ -809,10 +831,15 @@ public final class ShowcaseServer {
         if (!expiredRestoreBlocked.remove(owner)) files.saved.touchPlayer(owner, System.currentTimeMillis());
     }
 
+    private @Nullable ServerPlayer onlineOwner(UUID owner) {
+        var player = server.getPlayerList().getPlayer(owner);
+        return CarpetBots.fake(player) ? null : player;
+    }
+
     private void checkpointOnlineLooks() {
         long now = System.currentTimeMillis();
         for (UUID owner : files.saved.playerIds()) {
-            if (server.getPlayerList().getPlayer(owner) != null && !expiredRestoreBlocked.contains(owner)) {
+            if (onlineOwner(owner) != null && !expiredRestoreBlocked.contains(owner)) {
                 files.saved.touchPlayer(owner, now);
             } else {
                 files.saved.flushPlayerActivity(owner);
@@ -832,7 +859,7 @@ public final class ShowcaseServer {
             if (owner == null) break;
             var saved = files.saved.snapshot(owner);
             if (saved == null) continue;
-            if (server.getPlayerList().getPlayer(owner) != null) {
+            if (onlineOwner(owner) != null) {
                 if (expiredRestoreBlocked.contains(owner)) expireSavedPlayer(owner);
                 else if (saved.lastOnlineMillis() <= now - ONLINE_LOOK_CHECKPOINT_MILLIS) files.saved.touchPlayer(owner, now);
                 else files.saved.flushPlayerActivity(owner);
@@ -981,7 +1008,7 @@ public final class ShowcaseServer {
 
     private Row savedRow(UUID owner, ShowcaseSavedLooks.Snapshot snapshot) {
         var entry = snapshot.entry();
-        ServerPlayer player = server.getPlayerList().getPlayer(owner);
+        ServerPlayer player = onlineOwner(owner);
         boolean online = accepting(player);
         String name = online ? player.getScoreboardName() : entry.name();
         if (name == null || !safeText(name, false)) {
@@ -1263,6 +1290,7 @@ public final class ShowcaseServer {
         boolean checkpointAction;
         boolean offerAllowed;
         boolean maidModels;
+        @Nullable CarpetBots bots;
         boolean restoring;
         String selectFailure;
         ShowcaseSavedLooks.Snapshot saved;

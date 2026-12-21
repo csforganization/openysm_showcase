@@ -40,11 +40,14 @@ public class CustomPlayerElytraLayer extends GeoLayerRenderer<CustomPlayerEntity
 
     @Override
     public void render(AvatarRenderState state, PoseStack poseStack, SubmitNodeCollector bufferSource, int packedLightIn, CustomPlayerEntity entityLivingBaseIn, float limbSwing, float limbSwingAmount, float partialTick, float ageInTicks, float netHeadYaw, float headPitch) {
+        renderWings(entityLivingBaseIn.getEntity(), entityLivingBaseIn.getCurrentModel(), state, poseStack, bufferSource, packedLightIn);
+    }
+
+    public void renderWings(LivingEntity entity, AnimatedGeoModel animatedGeoModel, AvatarRenderState state,
+                            PoseStack poseStack, SubmitNodeCollector bufferSource, int packedLightIn) {
         Identifier cloakTextureLocation;
-        LivingEntity entity = entityLivingBaseIn.getEntity();
         ItemStack stack = CosmeticArmorHelper.getElytraItem(entity);
         if (GeneralConfig.HIDE_VANILLA_ELYTRA.get() && stack.is(Items.ELYTRA)) return;
-        AnimatedGeoModel animatedGeoModel = entityLivingBaseIn.getCurrentModel();
         if (!stack.isEmpty() && animatedGeoModel != null && !animatedGeoModel.elytraBones().isEmpty() && (entity instanceof AbstractClientPlayer abstractClientPlayer)) {
             net.minecraft.world.entity.player.PlayerSkin skin = abstractClientPlayer.getSkin();
             if (skin.elytra() != null) {

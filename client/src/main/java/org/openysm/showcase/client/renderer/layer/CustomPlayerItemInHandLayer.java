@@ -29,8 +29,11 @@ public class CustomPlayerItemInHandLayer extends GeoLayerRenderer<CustomPlayerEn
 
     @Override
     public void render(AvatarRenderState state, PoseStack poseStack, SubmitNodeCollector bufferSource, int packedLightIn, CustomPlayerEntity entityLivingBaseIn, float limbSwing, float limbSwingAmount, float partialTick, float ageInTicks, float netHeadYaw, float headPitch) {
-        LivingEntity entity = entityLivingBaseIn.getEntity();
-        AnimatedGeoModel animatedGeoModel = entityLivingBaseIn.getCurrentModel();
+        renderHeldItems(entityLivingBaseIn.getEntity(), entityLivingBaseIn.getCurrentModel(), poseStack, bufferSource, packedLightIn, partialTick);
+    }
+
+    public void renderHeldItems(LivingEntity entity, AnimatedGeoModel animatedGeoModel, PoseStack poseStack,
+                                SubmitNodeCollector bufferSource, int packedLightIn, float partialTick) {
         if (animatedGeoModel == null) {
             return;
         }

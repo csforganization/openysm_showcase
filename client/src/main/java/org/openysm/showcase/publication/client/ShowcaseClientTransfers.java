@@ -137,7 +137,7 @@ final class ShowcaseClientTransfers {
     private OwnersWrite ownersWrite;
     private long nextOwnersWrite;
 
-    private record CacheOwner(String scope, UUID player) {}
+    private record CacheOwner(String scope, UUID player, boolean controlled) {}
     private record CachedLook(String hash, long loadedAt) {}
     private record OwnersWrite(Map<CacheOwner, CachedLook> changes, Job<Set<UUID>> job) {}
 
@@ -896,7 +896,7 @@ final class ShowcaseClientTransfers {
         for (Wanted wanted : visibleSubjects) {
             Loaded loaded = assemblies.get(wanted.hash());
             if (loaded == null || !sameContent(loaded.wanted, wanted) || !connection.valid(wanted)) continue;
-            var owner = new CacheOwner(scope, wanted.owner());
+            var owner = new CacheOwner(scope, wanted.owner(), wanted.maid());
             CachedLook previous = pendingOwners.getOrDefault(owner, rememberedOwners.get(owner));
             if ((previous == null || !wanted.hash().equals(previous.hash()) || now - previous.loadedAt() >= CACHE_TOUCH_TICKS)
                     && (pendingOwners.size() < MAX_OBSERVED_OWNERS || pendingOwners.containsKey(owner))) {
@@ -925,16 +925,16 @@ final class ShowcaseClientTransfers {
             ownersWrite = null;
         }
         if (pendingOwners.isEmpty() || tick < nextOwnersWrite) return;
-        String scope = pendingOwners.firstEntry().getKey().scope();
+        CacheOwner first = pendingOwners.firstEntry().getKey();
         var changes = new HashMap<CacheOwner, CachedLook>();
         var hashes = new HashMap<UUID, String>();
         pendingOwners.forEach((owner, look) -> {
-            if (!owner.scope().equals(scope)) return;
+            if (!owner.scope().equals(first.scope()) || owner.controlled() != first.controlled()) return;
             changes.put(owner, look);
             hashes.put(owner.player(), look.hash());
         });
         ownersWrite = new OwnersWrite(changes, job(pullWorkers,
-                () -> cache().rememberPlayers(scope, LookPackage.VERSION, hashes)));
+                () -> cache().rememberSubjects(first.scope(), LookPackage.VERSION, hashes, first.controlled())));
     }
 
     void pruneCache(long tick) {

@@ -4,6 +4,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.server.permissions.Permissions;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.TamableAnimal;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
@@ -15,6 +16,7 @@ import org.openysm.showcase.geckolib3.core.builder.ILoopType;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.MaidIntegration;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.MaidRenderAttachment;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidAnimatable;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidRenderer;
 import org.openysm.showcase.model.BundledModels;
 import org.openysm.showcase.publication.client.MaidLocalLooks.PublishedSource;
 
@@ -43,6 +45,7 @@ public final class ShowcaseMaidClient {
     private final Minecraft client;
     private final Supplier<Policy> policy;
     private final MaidLocalLooks local;
+    final CarpetTargets bots;
     private final Map<UUID, Ref> looks = new HashMap<>();
     private final Map<Target, Boolean> targets = new WeakHashMap<>();
     private final LinkedHashMap<UUID, LocalPlayback> localPlayback = new LinkedHashMap<>();
@@ -57,19 +60,20 @@ public final class ShowcaseMaidClient {
         this.connection = connection;
         this.client = client;
         this.policy = policy;
+        bots = new CarpetTargets(client, this);
         var integrated = client.getSingleplayerServer();
         String scope = integrated == null ? address
                 : "world:" + integrated.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
         local = new MaidLocalLooks(scope, account);
     }
 
-    public static boolean canEdit(TamableAnimal maid) {
+    public static boolean canEdit(LivingEntity maid) {
         var session = ShowcaseClient.maids();
         return session != null && session.editable(maid);
     }
 
     /** Called from a native maid container or nearby wheel interaction. */
-    public static @Nullable Target bind(TamableAnimal maid) {
+    public static @Nullable Target bind(LivingEntity maid) {
         var session = ShowcaseClient.maids();
         return session != null && session.editable(maid) ? new Target(session, maid) : null;
     }
@@ -81,6 +85,8 @@ public final class ShowcaseMaidClient {
         private final long generation;
         private final UUID uuid;
         private final String name;
+        // Unlike a maid, a player UUID may next belong to a real account. Never rebind a bot editor.
+        private final @Nullable LivingEntity bot;
         private boolean lastSeenOwned;
         private boolean knownDead;
         private @Nullable MaidAppearance confirmed;
@@ -90,13 +96,14 @@ public final class ShowcaseMaidClient {
         private @Nullable WeakReference<Screen> previewScreen;
         private long nextLookQuery;
 
-        private Target(ShowcaseMaidClient session, TamableAnimal maid) {
+        private Target(ShowcaseMaidClient session, LivingEntity maid) {
             this.session = session;
             this.level = (ClientLevel) maid.level();
             this.generation = session.generation;
             this.uuid = maid.getUUID();
             this.name = maid.getDisplayName().getString();
-            lastSeenOwned = maid.isOwnedBy(session.client.player);
+            bot = CarpetTargets.isBot(maid) ? maid : null;
+            lastSeenOwned = maid instanceof TamableAnimal animal && animal.isOwnedBy(session.client.player);
             Ref ref = session.ref(maid);
             if (ref != null) accept(ref.look);
             session.targets.put(this, Boolean.TRUE);
@@ -104,13 +111,18 @@ public final class ShowcaseMaidClient {
 
         public String name() { return name; }
 
+        public boolean isBot() { return bot != null; }
+
         public boolean active() {
             return ShowcaseClient.maids() == session && session.generation == generation
-                    && session.client.player != null && session.client.level == level;
+                    && session.client.player != null && session.client.level == level
+                    && (bot == null || bot.isAlive() && session.bots.editable(bot));
         }
 
-        public @Nullable TamableAnimal living() {
-            if (!active() || !(level.getEntity(uuid) instanceof TamableAnimal maid) || !MaidIntegration.isMaid(maid)) {
+        public @Nullable LivingEntity living() {
+            if (!active()) return null;
+            if (bot != null) return bot;
+            if (!(level.getEntity(uuid) instanceof TamableAnimal maid) || !MaidIntegration.isMaid(maid)) {
                 return null;
             }
             if (!maid.isAlive()) {
@@ -124,19 +136,19 @@ public final class ShowcaseMaidClient {
             return maid;
         }
 
-        public @Nullable TamableAnimal nearby() {
+        public @Nullable LivingEntity nearby() {
             var maid = living();
             return maid != null && session.editable(maid) ? maid : null;
         }
 
         public boolean canLocalEdit() { return canEdit(living()); }
 
-        private boolean canEdit(@Nullable TamableAnimal maid) {
+        private boolean canEdit(@Nullable LivingEntity maid) {
             return active() && session.client.player.isAlive() && !knownDead
                     && (maid == null ? lastSeenOwned || session.operator() : session.authorized(maid));
         }
 
-        public boolean sharedAvailable() { return active() && session.receiving(); }
+        public boolean sharedAvailable() { return active() && session.receiving(uuid); }
 
         public boolean canShare() { return sharedAvailable() && canLocalEdit(); }
 
@@ -215,7 +227,12 @@ public final class ShowcaseMaidClient {
 
         public @Nullable ShowcaseMaidAnimatable animatable() {
             var maid = living();
-            return maid == null ? null : attached(maid, session.resolveLoaded(uuid, confirmed));
+            if (maid == null) return null;
+            // A command can open the wheel (and its model settings) without a visible world frame.
+            // Keep demand bound to the active screen only, even after the loading screen is replaced.
+            var look = bot != null ? currentLook() : session.resolveLoaded(uuid, confirmed);
+            var current = attached(maid, look);
+            return current == null && bot != null && look != null ? ShowcaseMaidRenderer.prepareBot(bot, look) : current;
         }
 
         public void play(String action) { session.act(this, true, action); }
@@ -233,13 +250,13 @@ public final class ShowcaseMaidClient {
         }
     }
 
-    public static String currentModel(TamableAnimal maid) {
+    public static String currentModel(LivingEntity maid) {
         var session = ShowcaseClient.maids();
         var choice = session == null ? null : session.current(maid);
         return choice == null ? "" : choice.model();
     }
 
-    public static String currentTexture(TamableAnimal maid) {
+    public static String currentTexture(LivingEntity maid) {
         var session = ShowcaseClient.maids();
         var choice = session == null ? null : session.current(maid);
         return choice == null ? "" : choice.texture();
@@ -255,30 +272,30 @@ public final class ShowcaseMaidClient {
         return session != null && session.pending != null && session.pending.id == requestId;
     }
 
-    public static @Nullable RenderLook renderLook(TamableAnimal maid) {
+    public static @Nullable RenderLook renderLook(LivingEntity maid) {
         var session = ShowcaseClient.maids();
         return session == null ? null : session.observe(maid, true);
     }
 
-    public static @Nullable RenderLook peekLook(TamableAnimal maid) {
+    public static @Nullable RenderLook peekLook(LivingEntity maid) {
         return peekLook(maid, true);
     }
 
-    static @Nullable RenderLook attachmentLook(TamableAnimal maid, boolean observe) {
+    static @Nullable RenderLook attachmentLook(LivingEntity maid, boolean observe) {
         if (!observe) return peekLook(maid, false);
         var session = ShowcaseClient.maids();
         return session == null ? null : session.observe(maid, false);
     }
 
-    private static @Nullable RenderLook peekLook(TamableAnimal maid, boolean body) {
+    private static @Nullable RenderLook peekLook(LivingEntity maid, boolean body) {
         var session = ShowcaseClient.maids();
-        if (session == null || !MaidIntegration.isMaid(maid) || session.client.player == null
+        if (session == null || !isSubject(maid) || session.client.player == null
                 || session.client.level != maid.level() || maid.isRemoved()
                 || session.client.level.getEntity(maid.getId()) != maid) return null;
         return session.visibleLook(maid, session.ref(maid), false, body);
     }
 
-    public static void submitted(TamableAnimal maid, RenderLook rendered) {
+    public static void submitted(LivingEntity maid, RenderLook rendered) {
         var session = ShowcaseClient.maids();
         var ref = session == null ? null : session.ref(maid);
         if (ref != null && hasBody(ref.look) && ref.look.revision() == rendered.revision()) {
@@ -290,14 +307,14 @@ public final class ShowcaseMaidClient {
         }
     }
 
-    public static Playback renderedPlayback(TamableAnimal maid, RenderLook rendered) {
+    public static Playback renderedPlayback(LivingEntity maid, RenderLook rendered) {
         var session = ShowcaseClient.maids();
         var ref = session == null ? null : session.ref(maid);
         return ref != null && ref.shown != null && ref.shown.revision() == rendered.revision()
                 && ref.look.revision() != rendered.revision() ? ref.shownPlayback : playback(maid);
     }
 
-    public static Playback playback(TamableAnimal maid) {
+    public static Playback playback(LivingEntity maid) {
         var session = ShowcaseClient.maids();
         return session == null ? Playback.EMPTY : session.playbackFor(maid);
     }
@@ -310,14 +327,20 @@ public final class ShowcaseMaidClient {
                 && look.assembly().getAnimationBundle().getMainAnimations().containsKey(action.action());
     }
 
-    private boolean editable(TamableAnimal maid) {
-        return MaidIntegration.isMaid(maid) && client.level == maid.level() && client.player != null && client.player.isAlive()
-                && maid.isAlive() && !maid.isRemoved() && client.level.getEntity(maid.getId()) == maid
-                && client.player.distanceToSqr(maid) < 25 && authorized(maid);
+    static boolean isSubject(LivingEntity entity) {
+        return MaidIntegration.isMaid(entity) || CarpetTargets.isBot(entity);
     }
 
-    private boolean authorized(TamableAnimal maid) {
-        return maid.isOwnedBy(client.player) || operator();
+    private boolean editable(LivingEntity maid) {
+        return client.level == maid.level() && client.player != null && client.player.isAlive()
+                && maid.isAlive() && !maid.isRemoved() && client.level.getEntity(maid.getId()) == maid
+                && (MaidIntegration.isMaid(maid) ? client.player.distanceToSqr(maid) < 25 && authorized(maid)
+                : bots.editable(maid));
+    }
+
+    private boolean authorized(LivingEntity maid) {
+        return maid instanceof TamableAnimal animal ? MaidIntegration.isMaid(animal)
+                && (animal.isOwnedBy(client.player) || operator()) : bots.editable(maid);
     }
 
     private boolean operator() {
@@ -326,18 +349,19 @@ public final class ShowcaseMaidClient {
                 : client.player != null && client.player.permissions().hasPermission(Permissions.COMMANDS_ADMIN);
     }
 
-    boolean receiving() {
+    private boolean receiving(UUID id) {
         Policy current = policy.get();
-        return current != null && current.maidModels();
+        return current != null && (current.maidModels() || bots.tracking(id));
     }
 
     private Mode mode(UUID id, @Nullable MaidAppearance confirmed) {
         Policy current = policy.get();
-        if (current == null || !current.maidModels()) return local.mode(id);
+        if (current == null || !receiving(id)) return local.mode(id);
+        if (bots.tracking(id)) return confirmed == null ? Mode.VANILLA : confirmed.mode();
         return confirmed != null && confirmed.revision() != 0 ? confirmed.mode() : current.defaultMaidMode();
     }
 
-    private @Nullable MaidLocalLooks.Choice current(TamableAnimal maid) {
+    private @Nullable MaidLocalLooks.Choice current(LivingEntity maid) {
         var ref = ref(maid);
         return current(maid.getUUID(), ref == null ? null : ref.look);
     }
@@ -354,7 +378,7 @@ public final class ShowcaseMaidClient {
         var maid = target.living();
         if (pending != null || !target.canEdit(maid)) return 0;
         ++requestId;
-        if (!receiving()) {
+        if (!receiving(target.uuid)) {
             if (mode == Mode.PUBLIC) return report("denied");
             if (!local.setMode(target.uuid, mode)) return report("appearance_save_failed");
             if (mode != Mode.LOCAL) clearLocalAction(target.uuid);
@@ -420,7 +444,7 @@ public final class ShowcaseMaidClient {
         return report("maid_local_applied");
     }
 
-    private long publish(Target target, @Nullable TamableAnimal maid, String model, String texture, boolean directory,
+    private long publish(Target target, @Nullable LivingEntity maid, String model, String texture, boolean directory,
                          @Nullable String sourceHash, @Nullable String expectedSourceHash) {
         if (directory) return request(target, maid, MaidAction.DIRECTORY, model, texture);
         if (expectedSourceHash == null || expectedSourceHash.isEmpty() || !expectedSourceHash.equals(sourceHash)) {
@@ -485,11 +509,11 @@ public final class ShowcaseMaidClient {
         return request(target, maid, MaidAction.RESET, "", "");
     }
 
-    private long request(Target target, @Nullable TamableAnimal maid, MaidAction action, String model, String texture) {
+    private long request(Target target, @Nullable LivingEntity maid, MaidAction action, String model, String texture) {
         return request(target, maid, action, model, texture, null);
     }
 
-    private long request(Target target, @Nullable TamableAnimal maid, MaidAction action, String model, String texture,
+    private long request(Target target, @Nullable LivingEntity maid, MaidAction action, String model, String texture,
                          @Nullable PublicationSource source) {
         int entityId = maid == null ? -1 : maid.getId();
         if (!connection.send(new MaidSelect(requestId, entityId, target.uuid, action, model, texture))) {
@@ -511,7 +535,7 @@ public final class ShowcaseMaidClient {
 
     void ready(long id) {
         if (pending != null && pending.id == id && pending.action == MaidAction.UPLOAD) {
-            if (pending.target.canLocalEdit() && receiving()) transfers.acknowledge(connection, -id);
+            if (pending.target.canLocalEdit() && pending.target.sharedAvailable()) transfers.acknowledge(connection, -id);
             else finish("stale", true);
         }
     }
@@ -564,7 +588,7 @@ public final class ShowcaseMaidClient {
     }
 
     void receive(MaidAppearance look) {
-        if (!receiving() || client.level == null || look.entityId() < -1 || look.revision() < 0 || !valid(look)) return;
+        if (!receiving(look.maid()) || client.level == null || look.entityId() < -1 || look.revision() < 0 || !valid(look)) return;
         Ref old = looks.get(look.maid());
         if (old != null && (old.look.revision() > look.revision() || conflicts(old.look, look))) return;
         // Editor receipts are independent of whether the live entity has paired yet.
@@ -632,6 +656,7 @@ public final class ShowcaseMaidClient {
 
     void clear() {
         ++generation;
+        bots.clear();
         targets.clear();
         looks.values().forEach(ref -> detach(ref.entity));
         looks.clear();
@@ -650,19 +675,20 @@ public final class ShowcaseMaidClient {
         });
     }
 
-    private static void detach(@Nullable TamableAnimal maid) {
+    private static void detach(@Nullable LivingEntity maid) {
         if (maid instanceof MaidRenderAttachment attached) attached.openysm_showcase$setAnimatable(null);
     }
 
     void tick(ClientLevel level) {
+        bots.tick();
         long now = connection.tickNow();
         if (pending != null) {
             if (now > pending.deadline) finish("upload_timeout", true);
-            else if (level == null || !pending.target.active() || !receiving()) finish("stale", true);
+            else if (level == null || !pending.target.sharedAvailable()) finish("stale", true);
             else if (!pending.target.canLocalEdit()) finish("denied", true);
         }
         looks.values().removeIf(ref -> {
-            TamableAnimal tracked = tracked(ref.look);
+            LivingEntity tracked = tracked(ref.look);
             if (ref.entity == null) {
                 ref.entity = tracked;
                 return tracked == null && now - ref.received > VIEW_GRACE;
@@ -682,32 +708,32 @@ public final class ShowcaseMaidClient {
         if (level != null) tickLocalPlayback(level);
     }
 
-    private @Nullable TamableAnimal tracked(MaidAppearance look) {
+    private @Nullable LivingEntity tracked(MaidAppearance look) {
         if (client.level != null && look.entityId() >= 0
-                && client.level.getEntity(look.entityId()) instanceof TamableAnimal maid
-                && look.maid().equals(maid.getUUID()) && MaidIntegration.isMaid(maid) && !maid.isRemoved()) return maid;
+                && client.level.getEntity(look.entityId()) instanceof LivingEntity maid
+                && look.maid().equals(maid.getUUID()) && isSubject(maid) && !maid.isRemoved()) return maid;
         return null;
     }
 
-    private @Nullable Ref ref(TamableAnimal maid) {
+    private @Nullable Ref ref(LivingEntity maid) {
         if (client.level != maid.level() || maid.isRemoved()) return null;
         Ref ref = looks.get(maid.getUUID());
         return ref != null && ref.look.entityId() == maid.getId() && (ref.entity == null || ref.entity == maid)
                 && client.level.getEntity(maid.getId()) == maid ? ref : null;
     }
 
-    private @Nullable RenderLook observe(TamableAnimal maid, boolean body) {
-        if (client.level != maid.level() || client.player == null || maid.isRemoved()
+    private @Nullable RenderLook observe(LivingEntity maid, boolean body) {
+        if (!isSubject(maid) || client.level != maid.level() || client.player == null || maid.isRemoved()
                 || client.level.getEntity(maid.getId()) != maid) return null;
         Ref ref = ref(maid);
-        if (ref != null && hasBody(ref.look) && receiving() && !maid.isInvisibleTo(client.player)) {
+        if (ref != null && hasBody(ref.look) && receiving(maid.getUUID()) && !maid.isInvisibleTo(client.player)) {
             ref.entity = maid;
             ref.seen = connection.tickNow();
         }
         return visibleLook(maid, ref, true, body);
     }
 
-    private @Nullable RenderLook visibleLook(TamableAnimal maid, @Nullable Ref ref, boolean requestDirectory, boolean body) {
+    private @Nullable RenderLook visibleLook(LivingEntity maid, @Nullable Ref ref, boolean requestDirectory, boolean body) {
         if (client.player == null || maid.isInvisibleTo(client.player)) return null;
         var ready = resolveWorld(maid, ref == null ? null : ref.look, requestDirectory);
         if (body && ref != null && hasBody(ref.look) && mode(maid.getUUID(), ref.look) == Mode.PUBLIC) {
@@ -732,7 +758,7 @@ public final class ShowcaseMaidClient {
         return resolve(maid.getUUID(), ref.shown, false);
     }
 
-    private @Nullable RenderLook resolveWorld(TamableAnimal maid, @Nullable MaidAppearance look, boolean requestDirectory) {
+    private @Nullable RenderLook resolveWorld(LivingEntity maid, @Nullable MaidAppearance look, boolean requestDirectory) {
         if (mode(maid.getUUID(), look) == Mode.LOCAL && !authorized(maid)) return null;
         return resolve(maid.getUUID(), look, requestDirectory);
     }
@@ -755,7 +781,7 @@ public final class ShowcaseMaidClient {
     }
 
     private @Nullable RenderLook resolve(UUID id, @Nullable MaidAppearance look, boolean requestDirectory) {
-        long revision = look == null || !receiving() ? 0 : look.revision();
+        long revision = look == null || !receiving(id) ? 0 : look.revision();
         if (hasBody(look) && mode(id, look) == Mode.PUBLIC && !look.sha256().isEmpty()) {
             ModelAssembly assembly = transfers.assembly(look.sha256(), look.packedBytes(), look.unpackedBytes());
             return assembly == null ? null : renderLook("showcase:" + look.sha256(), look.texture(), assembly, revision);
@@ -789,7 +815,7 @@ public final class ShowcaseMaidClient {
         return look != null && look.mode() == Mode.PUBLIC && !look.model().isEmpty();
     }
 
-    private static @Nullable ShowcaseMaidAnimatable attached(@Nullable TamableAnimal maid, @Nullable RenderLook look) {
+    private static @Nullable ShowcaseMaidAnimatable attached(@Nullable LivingEntity maid, @Nullable RenderLook look) {
         if (look == null || !(maid instanceof MaidRenderAttachment attachment)) return null;
         var animatable = attachment.openysm_showcase$getAnimatable();
         return animatable != null && animatable.getEntity() == maid && animatable.isModelReady()
@@ -797,7 +823,7 @@ public final class ShowcaseMaidClient {
                 ? animatable : null;
     }
 
-    private Playback playbackFor(TamableAnimal maid) {
+    private Playback playbackFor(LivingEntity maid) {
         if (client.level != maid.level() || client.player == null || maid.isRemoved()) return Playback.EMPTY;
         var id = maid.getUUID();
         Ref ref = ref(maid);
@@ -847,7 +873,7 @@ public final class ShowcaseMaidClient {
         }
     }
 
-    private Playback localPlayback(TamableAnimal maid, @Nullable RenderLook rendered) {
+    private Playback localPlayback(LivingEntity maid, @Nullable RenderLook rendered) {
         if (rendered == null) return Playback.EMPTY;
         UUID id = maid.getUUID();
         LocalPlayback current = localPlayback.get(id);
@@ -860,12 +886,12 @@ public final class ShowcaseMaidClient {
         return restored;
     }
 
-    private void storeLocalPlayback(TamableAnimal maid, RenderLook rendered, Playback playback) {
+    private void storeLocalPlayback(LivingEntity maid, RenderLook rendered, Playback playback) {
         LocalPlayback state = installLocalPlayback(maid, rendered, playback);
         savePrivateMotion(maid.getUUID(), state, maid.level().getLevelData().getGameTime());
     }
 
-    private LocalPlayback installLocalPlayback(TamableAnimal maid, RenderLook rendered, Playback playback) {
+    private LocalPlayback installLocalPlayback(LivingEntity maid, RenderLook rendered, Playback playback) {
         UUID id = maid.getUUID();
         if (localPlayback.size() >= MAX_REFERENCES && !localPlayback.containsKey(id)) localPlayback.pollFirstEntry();
         LocalPlayback state = new LocalPlayback(rendered, playback, maid);
@@ -897,7 +923,7 @@ public final class ShowcaseMaidClient {
             Playback playing = state.playback;
             // A bound one-shot must still evaluate its terminal timeline even if the game clock passed its end.
             boolean moved = false;
-            if (level.getEntity(entry.getKey()) instanceof TamableAnimal maid && !maid.isRemoved()) {
+            if (level.getEntity(entry.getKey()) instanceof LivingEntity maid && !maid.isRemoved()) {
                 if (!maid.isAlive() || client.player == null || !authorized(maid)) {
                     state.playback = playing.withoutAction();
                     savePrivateMotion(entry.getKey(), state, now);
@@ -955,7 +981,7 @@ public final class ShowcaseMaidClient {
 
     private void acceptValues(ShowcaseMaidAnimatable animatable, Map<String, ?> values, boolean configuration) {
         if (!editCosmetics(animatable)) return;
-        TamableAnimal maid = animatable.getEntity();
+        LivingEntity maid = animatable.getEntity();
         UUID id = maid.getUUID();
         Ref ref = ref(maid);
         MaidAppearance look = ref == null ? null : ref.look;
@@ -1001,7 +1027,7 @@ public final class ShowcaseMaidClient {
     }
 
     private @Nullable Ref outgoing(ShowcaseMaidAnimatable animatable) {
-        if (!receiving() || !editCosmetics(animatable)) return null;
+        if (!receiving(animatable.getEntity().getUUID()) || !editCosmetics(animatable)) return null;
         Ref ref = ref(animatable.getEntity());
         return ref != null && hasBody(ref.look) ? ref : null;
     }
@@ -1023,7 +1049,7 @@ public final class ShowcaseMaidClient {
 
     private @Nullable Ref publicRevision(UUID maid, long revision) {
         Ref ref = looks.get(maid);
-        return receiving() && ref != null && ref.look.revision() == revision && hasBody(ref.look) ? ref : null;
+        return receiving(maid) && ref != null && ref.look.revision() == revision && hasBody(ref.look) ? ref : null;
     }
 
     private @Nullable ShowcaseMaidAnimatable incoming(UUID maid, long revision) {
@@ -1066,11 +1092,11 @@ public final class ShowcaseMaidClient {
 
     void want(ShowcaseClientTransfers.Demand wanted) {
         var player = client.player;
-        if (!receiving() || player == null) return;
+        if (policy.get() == null || player == null) return;
         for (Ref ref : looks.values()) {
             MaidAppearance look = ref.look;
-            TamableAnimal maid = ref.entity;
-            if (!hasBody(look) || !visible(ref)) continue;
+            LivingEntity maid = ref.entity;
+            if (!receiving(look.maid()) || !hasBody(look) || !visible(ref)) continue;
             double distance = player.distanceToSqr(maid);
             boolean visibleDemand = recentlySeen(ref) || hasOpenPreview(ref);
             MaidAppearance shown = ref.shown;
@@ -1114,10 +1140,10 @@ public final class ShowcaseMaidClient {
         Playback playback;
         @Nullable MaidAppearance shown;
         Playback shownPlayback = Playback.EMPTY;
-        TamableAnimal entity;
+        LivingEntity entity;
         long seen = -1;
 
-        Ref(MaidAppearance look, @Nullable TamableAnimal entity, long received) {
+        Ref(MaidAppearance look, @Nullable LivingEntity entity, long received) {
             this.look = look;
             this.entity = entity;
             this.received = received;
@@ -1133,7 +1159,7 @@ public final class ShowcaseMaidClient {
         int entityId;
         Vec3 anchor;
 
-        LocalPlayback(RenderLook look, Playback playback, TamableAnimal maid) {
+        LocalPlayback(RenderLook look, Playback playback, LivingEntity maid) {
             this.model = look.model();
             this.fingerprint = look.assembly().getModelData().getModelHash();
             this.assembly = new WeakReference<>(look.assembly());
@@ -1150,7 +1176,7 @@ public final class ShowcaseMaidClient {
             return playback.action().isEmpty() && !playback.locked() && playback.values().isEmpty();
         }
 
-        boolean sample(TamableAnimal maid) {
+        boolean sample(LivingEntity maid) {
             if (entityId != maid.getId()) {
                 entityId = maid.getId();
                 anchor = maid.position();

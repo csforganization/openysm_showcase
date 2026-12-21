@@ -17,6 +17,19 @@ python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --minimum-fabric 
   --server-mod "${OLD_SERVER_JAR:?Set OLD_SERVER_JAR to a historical server with an older appearance protocol}"
 ```
 
+### Carpet ordinary fake players (Linux x64)
+
+Use split builds that support the optional Carpet target channel. Only the dedicated server gets copies of Carpet and, optionally, GCA. Neither side needs Tsumugi. Set `CARPET` and `GCA` to the original mod JARs (tested: Carpet 26.2+v260616, GCA 2.12.11+build.107).
+
+```sh
+python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" \
+  --native --release-smoke --carpet-mod "$CARPET"
+python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" \
+  --native --release-smoke --carpet-mod "$CARPET" --gca-mod "$GCA"
+```
+
+The fixture spawns two adjacent bots, switches `commandPlayer` from `ops` to `false` during editing, and enables `openFakePlayerInventory` only for the GCA case. It checks command and Z targeting, the actual GCA container button when present, an off-camera custom LOOK and action, lock/texture, local selection on the neighbor, rejected edits, loss and recovery of tracking, and the records left on disk after shutdown. Outline checks use renderer submissions, not screenshot comparisons.
+
 ### Cumulative release compatibility (Linux x64)
 
 Place archived client 1.2.2/1.2.3 and server 1.2.1/1.2.2 JARs under their `dist/releases/showcase-<side>-<version>/` directories. Verify their release checksums first. Run the full matrix with the exact two candidate files:

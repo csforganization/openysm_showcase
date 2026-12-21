@@ -14,6 +14,7 @@
     "client.LivingEntityAccessor",
     "client.LivingRendererMixin",
     "client.PauseScreenMixin",
+    "client.RemotePlayerRenderAttachmentMixin",
     "client.RenderTypeInvoker",
     "client.ScreenAccessor",
     "client.ThrowableItemProjectileAccessor",

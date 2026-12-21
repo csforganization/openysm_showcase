@@ -3,7 +3,7 @@ package org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.util.Mth;
-import net.minecraft.world.entity.TamableAnimal;
+import net.minecraft.world.entity.LivingEntity;
 
 /** Samples this maid's observed stride and jump, once per client tick. */
 final class MaidGait {
@@ -24,7 +24,7 @@ final class MaidGait {
     private float speed;
     private boolean fast;
 
-    void sample(TamableAnimal maid, LivingEntityRenderState state, int tick, boolean stationaryPose) {
+    void sample(LivingEntity maid, LivingEntityRenderState state, int tick, boolean stationaryPose) {
         if (stationaryPose) {
             lastTick = Integer.MIN_VALUE;
             speed = 0.0f;

@@ -29,8 +29,10 @@ public class CustomPlayerArmorLayer extends GeoLayerRenderer<CustomPlayerEntity>
 
     @Override
     public void render(AvatarRenderState state, PoseStack poseStack, SubmitNodeCollector bufferSource, int packedLightIn, CustomPlayerEntity entityLivingBaseIn, float limbSwing, float limbSwingAmount, float partialTick, float ageInTicks, float netHeadYaw, float headPitch) {
-        Player player = entityLivingBaseIn.getEntity();
-        AnimatedGeoModel model = entityLivingBaseIn.getCurrentModel();
+        renderHead(entityLivingBaseIn.getEntity(), entityLivingBaseIn.getCurrentModel(), poseStack, bufferSource, packedLightIn);
+    }
+
+    public void renderHead(Player player, AnimatedGeoModel model, PoseStack poseStack, SubmitNodeCollector bufferSource, int packedLightIn) {
         if (model != null && !model.headBones().isEmpty()) {
             ItemStack itemBySlot = player.getItemBySlot(EquipmentSlot.HEAD);
             if (!itemBySlot.isEmpty() && !isArmorItem(itemBySlot)) {

@@ -116,7 +116,7 @@ def classpath(paths):
 
 
 def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), compile_sides=(), requirements=None,
-                  regular_dedicated=False, maid_storage_probe=False, free_camera_smoke=False):
+                  regular_dedicated=False, maid_storage_probe=False, free_camera_smoke=False, carpet=False):
     api_jars = []
     with zipfile.ZipFile(api) as archive:
         for entry in archive.namelist():
@@ -134,14 +134,16 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
         files = [file for file in files if file.name in names or file.name.startswith(("CrowdBench", "CrowdCold", "CrowdPolicy"))]
     else:
         files = [file for file in files if not file.name.startswith(("CrowdBench", "CrowdCold", "CrowdPolicy"))
-                 and (mode == "maid" or not file.name.startswith("Maid"))
+                 and (mode == "maid" or not file.name.startswith("Maid")
+                      or carpet and file.name in ("MaidPickingInvoker.java", "MaidKeyboardInvoker.java"))
+                 and (carpet or not file.name.startswith("Carpet"))
                  and (mode == "lod-player" or not file.name.startswith("LodPlayer"))
                  and (free_camera_smoke or not file.name.startswith("FreeCamera"))]
     if mode == "old-peer":
         files.append(next((SOURCES / "java").rglob("Signals.java")))
     elif mode == "release-smoke":
         files = [file for file in files if file.name in ("ReleaseProbeClient.java", "Signals.java")
-                 or file.name.startswith("FreeCamera")]
+                 or file.name.startswith(("FreeCamera", "Carpet", "Maid"))]
     elif mode in ("smoke", "handshake"):
         names = {"ShowcaseGameTest.java", "CfsResurrectionFixture.java", "CfsMaidStorageFixture.java",
                  "FixtureClient.java", "Signals.java", "GameTestServerMixin.java"}
@@ -169,7 +171,12 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
     if mode == "release-smoke":
         metadata["environment"] = "client"
         metadata["entrypoints"] = {"client": ["org.openysm.showcase.publication.test.ReleaseProbeClient"]}
-        if free_camera_smoke:
+        if carpet:
+            metadata["entrypoints"]["client"].append("org.openysm.showcase.publication.test.CarpetProbe")
+            mixins.pop("mixins", None)
+            mixins.pop("server", None)
+            mixins["client"] = ["MaidKeyboardInvoker", "MaidPickingInvoker", "CarpetDrawProbe"]
+        elif free_camera_smoke:
             metadata["entrypoints"]["client"].append("org.openysm.showcase.publication.test.FreeCameraProbe")
             mixins.pop("mixins", None)
             mixins.pop("server", None)
@@ -395,6 +402,8 @@ def main():
                         help="With --release-smoke, verify protocol selection and synthetic saved LOOK previews.")
     parser.add_argument("--free-camera-smoke", action="store_true",
                         help="With --release-smoke and --cfs-mods, replay Tweakeroo free camera and vanilla F5.")
+    parser.add_argument("--carpet-mod", type=Path, help="With --release-smoke, test ordinary Carpet bots on a dedicated server.")
+    parser.add_argument("--gca-mod", type=Path, help="With --carpet-mod, also open and click the real GCA inventory.")
     mode.add_argument("--appearance-handshake", choices=("late-policy", "older-server"),
                       help="Verify automatic retry on a late policy or the message for an older appearance channel.")
     mode.add_argument("--old-peer", type=Path, help="Run ViewerA with the historical .2 JAR and verify isolation.")
@@ -459,6 +468,10 @@ def main():
     parser.add_argument("--evidence-dir", type=Path, help="Save the scenario, GameTest XML and I/O counters outside the temporary instance.")
     parser.add_argument("--keep-work", action="store_true", help="Retain the isolated instance and full logs for debugging.")
     args = parser.parse_args()
+    if args.carpet_mod and (not args.release_smoke or args.cfs_mods or args.compat_pair):
+        parser.error("--carpet-mod requires a standalone --release-smoke")
+    if args.gca_mod and not args.carpet_mod:
+        parser.error("--gca-mod requires --carpet-mod")
     if args.compat_pair and (not args.release_smoke or args.cfs_mods):
         parser.error("--compat-pair requires a standalone --release-smoke")
     if args.free_camera_smoke and not (args.release_smoke and args.cfs_mods):
@@ -717,8 +730,18 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
     signals = work / "signals"
     signals.mkdir()
     host, visitor = work / "server", work / account
+    if args.carpet_mod:
+        server_extras = list(server_extras)
+        for name, source in (("carpet", args.carpet_mod), ("gca", args.gca_mod)):
+            if source:
+                server_extras.append(shutil.copyfile(source.resolve(strict=True), work / f"{name}.jar"))
+        if args.gca_mod:
+            marker(signals, 'test-gca')
     setup_instance(host, [server_mod, *server_extras], server_config)
     setup_instance(visitor, [client_mod, fixture, *client_extras])
+    if args.carpet_mod:
+        from scenario import make_model
+        make_model(visitor, name='probe-body', with_action=True, alternate_texture=True, size=32)
     if args.compat_pair:
         seed_compatibility(host, signals, args.compat_pair, java_options[0], javac, seed_core, work)
         from scenario import make_model
@@ -776,6 +799,14 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
                      (signals / "joined-non-op").is_file, watch, args.timeout)
             if (signals / "joined-non-op").read_text() != str(profile) or not has_log(f"{account}[/127.0.0.1:"):
                 raise RuntimeError("The logged-in profile or client transport did not match the offline account")
+            if args.carpet_mod:
+                server_process.stdin.write(b"carpet commandPlayer ops\n")
+                if args.gca_mod:
+                    server_process.stdin.write(b"carpet openFakePlayerInventory true\n")
+                server_process.stdin.write(f"execute at {account} positioned ~1.3 ~ ~1 run player ProbeSide spawn\n".encode())
+                server_process.stdin.write(f"execute at {account} positioned ~ ~ ~2 run player ProbeBot spawn\n".encode())
+                server_process.stdin.flush()
+                wait_for("tracked bot without edit permission", (signals / 'bot-protected').is_file, watch, args.timeout)
             marker(signals, "permit-save")
             server_process.stdin.write(f"op {account}\n".encode())
             server_process.stdin.flush()
@@ -786,27 +817,42 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
                 raise RuntimeError("The isolated server did not persist exactly the expected offline OP4 profile")
             if (signals / "observed-op").read_text() != str(profile) or not has_log(f"Made {account} a server operator"):
                 raise RuntimeError("The same connected player did not receive administrator commands")
-            free_camera = ""
+            extra_report = ""
+            if args.carpet_mod:
+                wait_for("bot model, command and aimed wheel", (signals / 'bot-wheel').is_file, watch, args.timeout)
+                server_process.stdin.write(b"carpet commandPlayer false\n")
+                server_process.stdin.flush()
+                wait_for("revocation while editing the bot", (signals / 'bot-pass').is_file, watch, args.timeout)
+                extra_report = (signals / 'bot-pass').read_text() + '\n'
             if args.free_camera_smoke:
                 proof = signals / "free-camera-report"
                 wait_for("Tweakeroo free camera, world body and restored first person", proof.is_file, watch, args.timeout)
-                free_camera = proof.read_text(encoding="utf-8")
+                extra_report = proof.read_text(encoding="utf-8")
             if args.compat_pair:
                 wait_for("saved LOOK compatibility", (signals / 'compat-pass').is_file, watch, args.timeout)
                 if has_log('Upload rejected:'):
                     raise RuntimeError('A locally incompatible fixture reached server-side upload validation')
-                free_camera += (signals / 'compat-pass').read_text() + '\n'
+                extra_report += (signals / 'compat-pass').read_text() + '\n'
             marker(signals, "permit-stop")
             if server_process.wait(timeout=40) != 0 or not has_log(f"[{account}: Stopping the server]") or not has_log("All dimensions are saved"):
                 raise RuntimeError("The OP client did not stop and save the isolated server normally")
             marker(signals, "quit")
             if client_process.wait(timeout=30) != 0:
                 raise RuntimeError("The release probe client did not exit normally")
+            if args.carpet_mod:
+                records = host / 'world/openysm_showcase_server/saved-looks'
+                bot = uuid.UUID((signals / 'bot-protected').read_text())
+                record = records / f'maid-{bot}.json'
+                saved = json.loads(record.read_text())
+                if (set(records.glob('*.json')) != {record} or saved.get('carpetBot') is not True
+                        or saved.get('maidMode') != 'PUBLIC' or saved.get('texture') != 'accent'):
+                    raise RuntimeError('Unexpected saved bot appearance or stale record for the restored neighbor')
+                extra_report += 'Only the intended public bot record remained after shutdown.\n'
             report = (f"Ordinary Fabric dedicated server (no server fixture) listened at {sockets[0].split()[3]}.\n"
                       f"{account} entered PLAY and negotiated Showcase with offline UUID {profile}.\n"
                       "Owner commands were absent as non-OP. Console granted OP4; the same client saved and stopped the server.\n"
                       "ops.json level 4 matched the connected account; both JVMs exited 0 and all dimensions were saved.\n"
-                      f"{free_camera}FABRIC RELEASE SMOKE PASS.\n")
+                      f"{extra_report}FABRIC RELEASE SMOKE PASS.\n")
             (work / "scenario.txt").write_text(report, encoding="utf-8")
             print(report, end="", flush=True)
         finally:
@@ -994,7 +1040,7 @@ def run(args, work):
         raise RuntimeError("The CFS free camera smoke requires Tweakeroo")
     fixture = build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods, compile_sides, requirements,
                             regular_dedicated=regular_dedicated, maid_storage_probe=args.maid_storage_probe,
-                            free_camera_smoke=args.free_camera_smoke)
+                            free_camera_smoke=args.free_camera_smoke, carpet=bool(args.carpet_mod))
     if args.release_smoke:
         if not compile_sides:
             raise RuntimeError("--release-smoke requires split client and server JARs")

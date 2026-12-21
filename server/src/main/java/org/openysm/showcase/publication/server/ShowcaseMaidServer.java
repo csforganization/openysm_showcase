@@ -8,6 +8,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.TamableAnimal;
 import org.jetbrains.annotations.Nullable;
 import org.openysm.showcase.OpenYsmShowcase;
@@ -52,7 +53,7 @@ import java.util.function.Function;
 
 import static org.openysm.showcase.publication.server.ShowcaseServer.send;
 
-/** Owns maid authorization and playback on the server thread. Confirmed looks belong to the world's saved index. */
+/** Server-thread authorization and playback for controlled entities (TLM maids and ordinary Carpet bots). */
 final class ShowcaseMaidServer {
     private static final long APPROVAL_TIMEOUT = TimeUnit.SECONDS.toNanos(60);
     private static final long REVIVAL_RETRY_DELAY = TimeUnit.SECONDS.toNanos(1);
@@ -84,7 +85,7 @@ final class ShowcaseMaidServer {
 
     void select(Peer peer, MaidSelect request) {
         long requestId = request.requestId();
-        if (requestId <= 0 || !peer.maidModels || !connected(peer)) return;
+        if (requestId <= 0 || !connected(peer) || !peer.maidModels && peer.bots == null) return;
         long intent = -requestId;
         if (request.action() == MaidAction.CANCEL) {
             PendingUpload pending = pending(peer, intent);
@@ -95,8 +96,8 @@ final class ShowcaseMaidServer {
         Editor editor = beginEdit(peer, requestId);
         if (editor == null) return;
 
-        TamableAnimal maid = loadedMaid(peer, request.maid());
-        if (maid == null) {
+        LivingEntity maid = loadedSubject(peer, request.maid());
+        if (maid == null || maid instanceof ServerPlayer && request.entityId() != maid.getId()) {
             result(peer, intent, false, "unavailable");
             return;
         }
@@ -135,14 +136,14 @@ final class ShowcaseMaidServer {
     }
 
     void query(Peer peer, MaidQuery request) {
-        if (!peer.maidModels || !connected(peer)) return;
-        var maid = loadedMaid(peer, request.maid());
+        if (!connected(peer)) return;
+        var maid = loadedSubject(peer, request.maid());
         if (maid == null || !mayEdit(peer, maid)) return;
         MaidAppearance look = appearance(maid, files.saved.maidSnapshot(request.maid()));
         sendVisible(peer, maid, editorReceipt(peer, maid, look), true);
     }
 
-    private static MaidAppearance editorReceipt(Peer peer, TamableAnimal maid, MaidAppearance look) {
+    private static MaidAppearance editorReceipt(Peer peer, LivingEntity maid, MaidAppearance look) {
         if (PlayerLookup.tracking(maid).contains(peer.player())) return look;
         // An editor receipt does not grant a world reference or permission to pull.
         return new MaidAppearance(look.maid(), -1, look.revision(), look.model(), look.texture(),
@@ -153,14 +154,14 @@ final class ShowcaseMaidServer {
         long requestId = request.requestId();
         if (requestId <= 0 || !connected(peer)) return;
         long intent = -requestId;
-        if (!peer.maidModels) {
+        if (!peer.maidModels && peer.bots == null) {
             result(peer, intent, false, "denied");
             return;
         }
         Editor editor = beginEdit(peer, requestId);
         if (editor == null) return;
         UUID id = request.maid();
-        TamableAnimal maid = loadedMaid(peer, id);
+        LivingEntity maid = loadedSubject(peer, id);
         if (maid == null) {
             result(peer, intent, false, "unavailable");
             return;
@@ -191,20 +192,23 @@ final class ShowcaseMaidServer {
             result(peer, intent, false, "busy");
         } else {
             editor.checkingTexture = requestId;
+            editor.checkingTarget = maid;
             transfers.checkSavedTexture(entry, request.texture(), status -> {
+                if (editor.checkingTexture != requestId) return;
                 editor.checkingTexture = 0;
+                editor.checkingTarget = null;
                 commitTexture(peer, editor, request, previous, state, maid, status);
             });
         }
     }
 
     private void commitTexture(Peer peer, Editor editor, MaidTexture request, Snapshot previous, MaidPlayback state,
-                               TamableAnimal maid, @Nullable String status) {
+                               LivingEntity maid, @Nullable String status) {
         if (!connected(peer)) return;
         UUID id = request.maid();
         long intent = -request.requestId();
         if (editor.lastRequestId != request.requestId() || editor.pending != null
-                || loadedMaid(peer, id) != maid || files.saved.maidSnapshot(id) != previous
+                || loadedSubject(peer, id) != maid || files.saved.maidSnapshot(id) != previous
                 || playback.get(id) != state || !state.matches(maid) || !publicBody(previous)) {
             status = "stale";
         } else if (!mayEdit(peer, maid)) {
@@ -236,7 +240,7 @@ final class ShowcaseMaidServer {
         return editor;
     }
 
-    private void directory(Peer peer, TamableAnimal maid, MaidSelect request, @Nullable Snapshot previous) {
+    private void directory(Peer peer, LivingEntity maid, MaidSelect request, @Nullable Snapshot previous) {
         long intent = -request.requestId();
         String model = ServerModelManager.resolveLegacyDirectoryId(request.model());
         String texture = directoryTexture(model, request.texture(), true);
@@ -260,10 +264,10 @@ final class ShowcaseMaidServer {
         save(peer, intent, maid, previous, new Entry(model, texture, null, null, null, Mode.PUBLIC), "published");
     }
 
-    private void usePlayerLook(Peer peer, Editor editor, TamableAnimal maid, MaidSelect request, @Nullable Snapshot previous) {
+    private void usePlayerLook(Peer peer, Editor editor, LivingEntity maid, MaidSelect request, @Nullable Snapshot previous) {
         long intent = -request.requestId();
         Snapshot source = peer.saved;
-        if (!matchesPlayerLook(peer, source, request.model()) || !publicMode(previous)) {
+        if (!matchesPlayerLook(peer, source, request.model()) || !publicMode(maid, previous)) {
             result(peer, intent, false, "stale");
             return;
         }
@@ -277,12 +281,15 @@ final class ShowcaseMaidServer {
         }
         var entry = source.entry();
         editor.checkingTexture = request.requestId();
+        editor.checkingTarget = maid;
         transfers.checkSavedTexture(entry, request.texture(), status -> {
+            if (editor.checkingTexture != request.requestId()) return;
             editor.checkingTexture = 0;
+            editor.checkingTarget = null;
             if (!connected(peer)) return;
             UUID id = maid.getUUID();
-            if (editor.lastRequestId != request.requestId() || loadedMaid(peer, id) != maid
-                    || files.saved.maidSnapshot(id) != previous || !publicMode(previous)
+            if (editor.lastRequestId != request.requestId() || loadedSubject(peer, id) != maid
+                    || files.saved.maidSnapshot(id) != previous || !publicMode(maid, previous)
                     || !matchesPlayerLook(peer, source, request.model())) {
                 status = "stale";
             } else if (!mayEdit(peer, maid)) {
@@ -306,19 +313,29 @@ final class ShowcaseMaidServer {
                 && source.entry().body().equals(peer.content.descriptor) && expectedHash.equals(peer.content.descriptor.sha256());
     }
 
-    private static boolean publicMode(@Nullable Snapshot current) {
-        return (current == null ? ServerConfig.getShowcaseDefaultMaidMode() : current.entry().effectiveMaidMode()) == Mode.PUBLIC;
+    private static Mode defaultMode(LivingEntity subject) {
+        return subject instanceof ServerPlayer ? Mode.VANILLA : ServerConfig.getShowcaseDefaultMaidMode();
+    }
+
+    private static boolean publicMode(LivingEntity subject, @Nullable Snapshot current) {
+        return (current == null ? defaultMode(subject) : current.entry().effectiveMaidMode()) == Mode.PUBLIC;
     }
 
     private static Entry blank(Mode mode) { return new Entry("", "", null, null, null, mode); }
 
-    private void save(Peer peer, long intent, TamableAnimal maid, @Nullable Snapshot previous, Entry entry, String status) {
+    private void save(Peer peer, long intent, LivingEntity maid, @Nullable Snapshot previous, Entry entry, String status) {
         UUID id = maid.getUUID();
-        if (!files.saved.putMaid(id, entry)) {
+        // A temporary bot restored to its empty default must not permanently occupy a saved-look slot.
+        // Switching to vanilla with a saved body still preserves it, as for maids.
+        boolean emptyDefault = maid instanceof ServerPlayer && entry.model().isEmpty() && entry.effectiveMaidMode() == Mode.VANILLA;
+        boolean saved = emptyDefault ? previous == null || previous.entry().carpetBot() && files.saved.removeMaid(id)
+                : files.saved.putMaid(id, maid instanceof ServerPlayer ? entry.forBot() : entry);
+        if (!saved) {
             result(peer, intent, false, "appearance_save_failed");
             return;
         }
         Snapshot current = files.saved.maidSnapshot(id);
+        if (current == null && previous != null) broadcast(maid, new MaidGone(id, liveRevision(id, previous)), peer, true);
         committed(id, previous, current);
         broadcast(maid, appearance(maid, current), peer, true);
         result(peer, intent, true, status);
@@ -335,7 +352,7 @@ final class ShowcaseMaidServer {
 
     private boolean validUpload(Peer peer, PendingUpload pending) {
         UUID id = pending.maid.getUUID();
-        return peer.maidModels && connected(peer) && loadedMaid(peer, id) == pending.maid
+        return connected(peer) && loadedSubject(peer, id) == pending.maid
                 && pending.maid.level() == pending.level && mayEdit(peer, pending.maid)
                 && files.saved.maidSnapshot(id) == pending.previous;
     }
@@ -382,7 +399,7 @@ final class ShowcaseMaidServer {
 
     String restore(MinecraftServer server, UUID id) {
         Snapshot previous = files.saved.maidSnapshot(id);
-        if (previous == null) return "unavailable";
+        if (previous == null || previous.entry().carpetBot()) return "unavailable";
         if (!files.saved.removeMaid(id)) return "appearance_save_failed";
         finishRetirement(server, id, previous);
         return "maid_restored";
@@ -428,9 +445,9 @@ final class ShowcaseMaidServer {
     }
 
     @Nullable String pullBlockReason(Peer viewer, Pull request) {
-        if (!request.maid() || request.inspectionId() != 0 || !viewer.maidModels || !connected(viewer)) return "denied";
+        if (!request.maid() || request.inspectionId() != 0 || !connected(viewer)) return "denied";
         ServerPlayer player = viewer.player();
-        TamableAnimal maid = loadedMaid(viewer, request.target());
+        LivingEntity maid = loadedSubject(viewer, request.target());
         if (maid == null || !PlayerLookup.tracking(maid).contains(player)) return "not_tracking";
         if (!visibleTo(maid, player)) return "not_visible";
         Snapshot snapshot = files.saved.maidSnapshot(request.target());
@@ -448,15 +465,39 @@ final class ShowcaseMaidServer {
     @Nullable Reply pairing(Entity entity, Peer viewer) {
         if (!viewer.maidModels || !connected(viewer) || !(entity instanceof TamableAnimal maid) || !liveMaid(maid)
                 || maid.level() != viewer.player().level()) return null;
-        return visible(viewer, maid, appearance(maid, files.saved.maidSnapshot(maid.getUUID())), false);
+        Snapshot saved = files.saved.maidSnapshot(maid.getUUID());
+        if (saved != null && saved.entry().carpetBot()) return null;
+        return visible(viewer, maid, appearance(maid, saved), false);
+    }
+
+    /** Called only after TRACK has announced this exact incarnation to a capable client. */
+    void botAppearance(Peer viewer, ServerPlayer target) {
+        Snapshot saved = files.saved.maidSnapshot(target.getUUID());
+        if (saved == null || saved.entry().carpetBot()) sendVisible(viewer, target, appearance(target, saved), false);
+    }
+
+    void cancelBotEdit(Peer viewer, ServerPlayer target) {
+        Editor editor = editors.get(viewer);
+        if (editor == null) return;
+        if (editor.pending != null && editor.pending.maid == target) clearPending(viewer, editor, "stale");
+        if (editor.checkingTarget == target) {
+            result(viewer, -editor.checkingTexture, false, "stale");
+            editor.checkingTexture = 0;
+            editor.checkingTarget = null;
+        }
+    }
+
+    void stopBotTracking(Peer viewer, ServerPlayer target) {
+        cancelBotEdit(viewer, target);
+        transfers.cancelMaidTrackingPair(viewer, target.getUUID());
     }
 
     void initial(Peer viewer) {
         if (!MaidIntegration.supported() || !viewer.maidModels || !connected(viewer)) return;
         ServerPlayer player = viewer.player();
         for (UUID id : files.saved.maidSnapshots().keySet()) {
-            TamableAnimal maid = loadedMaid(viewer, id);
-            if (maid != null && PlayerLookup.tracking(maid).contains(player)) {
+            LivingEntity maid = loadedSubject(viewer, id);
+            if (maid instanceof TamableAnimal && PlayerLookup.tracking(maid).contains(player)) {
                 sendVisible(viewer, maid, appearance(maid, files.saved.maidSnapshot(id)), false);
             }
         }
@@ -465,14 +506,13 @@ final class ShowcaseMaidServer {
     void stopTracking(Entity entity, Peer viewer) {
         if (!viewer.maidModels || !MaidIntegration.isMaid(entity)) return;
         UUID id = entity.getUUID();
-        TamableAnimal replacement = loadedMaid(viewer, id);
+        LivingEntity replacement = loadedSubject(viewer, id);
         if (replacement != null && replacement != entity && PlayerLookup.tracking(replacement).contains(viewer.player())) return;
         transfers.cancelMaidTrackingPair(viewer, id);
         send(viewer, new MaidGone(id, liveRevision(id, files.saved.maidSnapshot(id))));
     }
 
     void catalogChanged(MinecraftServer server) {
-        if (!MaidIntegration.supported()) return;
         for (var saved : files.saved.maidSnapshots().entrySet()) {
             Snapshot snapshot = saved.getValue();
             Entry entry = snapshot.entry();
@@ -484,7 +524,8 @@ final class ShowcaseMaidServer {
             }
             for (var level : server.getAllLevels()) {
                 Entity entity = level.getEntity(saved.getKey());
-                if (!(entity instanceof TamableAnimal maid) || !liveMaid(maid)) continue;
+                if (!(entity instanceof LivingEntity maid) || !(entry.carpetBot()
+                        ? maid instanceof ServerPlayer bot && CarpetBots.live(bot) : liveMaid(maid))) continue;
                 broadcast(maid, appearance(maid, snapshot), null, false);
                 break;
             }
@@ -531,8 +572,8 @@ final class ShowcaseMaidServer {
     }
 
     private @Nullable MaidPlayback editablePlayback(Peer peer, UUID maidId, long revision) {
-        if (!peer.maidModels || !connected(peer)) return null;
-        TamableAnimal maid = loadedMaid(peer, maidId);
+        if (!connected(peer)) return null;
+        LivingEntity maid = loadedSubject(peer, maidId);
         if (maid == null || !mayEdit(peer, maid)) return null;
         Snapshot snapshot = files.saved.maidSnapshot(maidId);
         if (!publicBody(snapshot)) return null;
@@ -553,13 +594,13 @@ final class ShowcaseMaidServer {
             }
         }
         for (MaidPlayback state : playback.values()) {
-            TamableAnimal maid = state.maid;
+            LivingEntity maid = state.maid;
             if (maid == null) continue;
-            if (!state.stillLoaded() || maid.isRemoved()) {
+            if (!state.stillLoaded() || maid.isRemoved() || maid instanceof ServerPlayer bot && !CarpetBots.live(bot)) {
                 if (state.checkpointAction) motion.checkpoint(state.scope, state.current(), state.clock());
                 state.unbind();
-            } else if (!maid.isAlive()) {
-                died(maid);
+            } else if (!maid.isAlive() && maid instanceof TamableAnimal animal) {
+                died(animal);
             } else if (state.tick()) {
                 motion.captureAction(state.scope, state.current(), state.clock());
                 broadcast(maid, state.reply(), null, false);
@@ -699,16 +740,22 @@ final class ShowcaseMaidServer {
         return MaidIntegration.isMaid(entity) && entity.isAlive() && !entity.isRemoved();
     }
 
-    private static @Nullable TamableAnimal loadedMaid(Peer peer, UUID maid) {
+    private @Nullable LivingEntity loadedSubject(Peer peer, UUID maid) {
         var level = peer.player().level();
         Entity entity = level.getEntity(maid);
-        return entity instanceof TamableAnimal animal && entity.level() == level && liveMaid(entity) ? animal : null;
+        if (!(entity instanceof LivingEntity subject) || entity.level() != level) return null;
+        Snapshot saved = files.saved.maidSnapshot(maid);
+        if (saved != null && saved.entry().carpetBot() != (subject instanceof ServerPlayer)) return null;
+        if (subject instanceof ServerPlayer bot) return peer.bots != null && peer.bots.bound(bot) ? bot : null;
+        return peer.maidModels && liveMaid(subject) ? subject : null;
     }
 
-    private static boolean mayEdit(Peer peer, TamableAnimal maid) {
+    private static boolean mayEdit(Peer peer, LivingEntity maid) {
         ServerPlayer player = peer.player();
         if (!player.isAlive() || player.level() != maid.level()) return false;
-        var owner = maid.getOwnerReference();
+        if (maid instanceof ServerPlayer bot) return peer.bots != null && peer.bots.mayEdit(bot);
+        if (!peer.maidModels || !(maid instanceof TamableAnimal animal) || !liveMaid(animal)) return false;
+        var owner = animal.getOwnerReference();
         return (owner != null && owner.matches(player)) || ShowcaseServer.operator(peer);
     }
 
@@ -729,7 +776,7 @@ final class ShowcaseMaidServer {
                 : files.usableSavedPath(files.saved.packagePath(entry.blob())));
     }
 
-    private MaidPlayback binding(TamableAnimal maid, Snapshot snapshot) {
+    private MaidPlayback binding(LivingEntity maid, Snapshot snapshot) {
         UUID id = maid.getUUID();
         ShowcaseMotionStore.Scope scope = scope(id, snapshot.entry());
         MaidPlayback current = playback.get(id);
@@ -759,11 +806,11 @@ final class ShowcaseMaidServer {
         return Math.max(current == null ? 0 : current.revision, snapshot == null ? 0 : snapshot.revision());
     }
 
-    private MaidAppearance appearance(TamableAnimal maid, @Nullable Snapshot snapshot) {
+    private MaidAppearance appearance(LivingEntity maid, @Nullable Snapshot snapshot) {
         UUID id = maid.getUUID();
         if (snapshot == null) {
             return new MaidAppearance(id, maid.getId(), 0, "", "", "", 0, 0,
-                    ServerConfig.getShowcaseDefaultMaidMode(), Playback.EMPTY);
+                    defaultMode(maid), Playback.EMPTY);
         }
         if (snapshot.awaitingMaidRevival()) {
             return new MaidAppearance(id, maid.getId(), snapshot.revision(), "", "", "", 0, 0,
@@ -783,12 +830,12 @@ final class ShowcaseMaidServer {
         return appearance(maid, entry, state.revision, state.snapshot());
     }
 
-    private void publishTexture(TamableAnimal maid, Snapshot snapshot, Peer actor) {
+    private void publishTexture(LivingEntity maid, Snapshot snapshot, Peer actor) {
         MaidPlayback state = binding(maid, snapshot);
         broadcast(maid, appearance(maid, snapshot.entry(), state.revision, state.current()), actor, true);
     }
 
-    private static MaidAppearance appearance(TamableAnimal maid, Entry entry, long revision, Playback state) {
+    private static MaidAppearance appearance(LivingEntity maid, Entry entry, long revision, Playback state) {
         var body = entry.body();
         String model = body == null ? ServerModelManager.resolveLegacyDirectoryId(entry.model()) : entry.model();
         return new MaidAppearance(maid.getUUID(), maid.getId(), revision, model, entry.texture(),
@@ -796,12 +843,15 @@ final class ShowcaseMaidServer {
                 Mode.PUBLIC, state);
     }
 
-    private void sendVisible(Peer viewer, TamableAnimal maid, Reply reply, boolean editor) {
+    private void sendVisible(Peer viewer, LivingEntity maid, Reply reply, boolean editor) {
         Reply result = visible(viewer, maid, reply, editor);
         if (result != null) send(viewer, result);
     }
 
-    private @Nullable Reply visible(Peer viewer, TamableAnimal maid, Reply reply, boolean editor) {
+    private @Nullable Reply visible(Peer viewer, LivingEntity maid, Reply reply, boolean editor) {
+        if (maid instanceof ServerPlayer bot) {
+            if (viewer.bots == null || !viewer.bots.bound(bot)) return null;
+        } else if (!viewer.maidModels) return null;
         if (viewer.dialect == LookProtocol.Dialect.CURRENT || reply instanceof MaidGone) return reply;
         if (reply instanceof MaidAppearance look && look.sha256().isEmpty()) return reply;
         UUID id = maid.getUUID();
@@ -816,7 +866,7 @@ final class ShowcaseMaidServer {
         if (known != null) return look.withoutBody();
         transfers.restoreSaved(snapshot.entry(), result -> {
             if (result.content() == null || !connected(viewer) || !viewer.maidModels
-                    || loadedMaid(viewer, id) != maid || files.saved.maidSnapshot(id) != snapshot
+                    || loadedSubject(viewer, id) != maid || files.saved.maidSnapshot(id) != snapshot
                     || !publicBody(snapshot) || liveRevision(id, snapshot) != look.revision()) return;
             boolean canEdit = editor && mayEdit(viewer, maid);
             if (!canEdit && !PlayerLookup.tracking(maid).contains(viewer.player())) return;
@@ -831,11 +881,11 @@ final class ShowcaseMaidServer {
     }
 
     /** Actor appearance receipts do not depend on client tracking. */
-    private void broadcast(TamableAnimal maid, Reply reply, @Nullable Peer actor, boolean echoActor) {
+    private void broadcast(LivingEntity maid, Reply reply, @Nullable Peer actor, boolean echoActor) {
         if (actor != null && echoActor) sendVisible(actor, maid, reply, true);
         for (ServerPlayer player : PlayerLookup.tracking(maid)) {
             Peer viewer = peers.apply(player.getUUID());
-            if (viewer != null && viewer != actor && viewer.maidModels && viewer.player() == player && connected(viewer)
+            if (viewer != null && viewer != actor && viewer.player() == player && connected(viewer)
                     && player.level() == maid.level()) sendVisible(viewer, maid, reply, false);
         }
     }
@@ -847,18 +897,19 @@ final class ShowcaseMaidServer {
     private static final class Editor {
         long lastRequestId;
         long checkingTexture;
+        LivingEntity checkingTarget;
         PendingUpload pending;
     }
 
     private static final class PendingUpload {
         final long intent;
-        final TamableAnimal maid;
+        final LivingEntity maid;
         final net.minecraft.world.level.Level level;
         final Snapshot previous;
         final long approvedAt = System.nanoTime();
         boolean offerAllowed = true;
 
-        PendingUpload(long intent, TamableAnimal maid, @Nullable Snapshot previous) {
+        PendingUpload(long intent, LivingEntity maid, @Nullable Snapshot previous) {
             this.intent = intent;
             this.maid = maid;
             this.level = maid.level();

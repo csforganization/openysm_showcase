@@ -1,16 +1,20 @@
 package org.openysm.showcase.internal.compat.touhoulittlemaid.client;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.TamableAnimal;
 import net.minecraft.world.phys.EntityHitResult;
 import org.jetbrains.annotations.Nullable;
 import org.openysm.showcase.client.gui.AnimationRouletteScreen;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.config.GeneralConfig;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.MaidModelScreen;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidAnimatable;
 import org.openysm.showcase.internal.gui.ModelSettingsScreen;
 import org.openysm.showcase.internal.gui.ModernAnimationRouletteScreen;
@@ -31,21 +35,68 @@ public final class MaidRoulette {
     public static boolean openAimed(Minecraft client) {
         var maid = aimedMaid(client);
         if (maid == null) return false;
-        var target = ShowcaseMaidClient.bind(maid);
+        open(client, maid);
+        return true;
+    }
+
+    public static void open(Minecraft client, LivingEntity entity) {
+        var target = ShowcaseMaidClient.bind(entity);
         if (target == null) {
             showUnavailable(client);
-            return true;
+            return;
         }
+        if (openReady(client, target)) return;
+        if (target.isBot()) client.gui.setScreen(new BotActionScreen(target));
+        else showUnavailable(client);
+    }
+
+    private static boolean openReady(Minecraft client, ShowcaseMaidClient.Target target) {
         var animatable = target.animatable();
         var assembly = animatable == null ? null : animatable.getModelAssembly();
-        if (assembly == null) {
-            showUnavailable(client);
-        } else {
-            var roulette = new MaidRoulette(target, animatable, assembly);
-            client.gui.setScreen(GeneralConfig.effectiveModernRoulette()
-                    ? new ModernAnimationRouletteScreen(roulette) : new AnimationRouletteScreen(roulette));
-        }
+        if (assembly == null) return false;
+        var roulette = new MaidRoulette(target, animatable, assembly);
+        client.gui.setScreen(GeneralConfig.effectiveModernRoulette()
+                ? new ModernAnimationRouletteScreen(roulette) : new AnimationRouletteScreen(roulette));
         return true;
+    }
+
+    /** Commands can target an off-camera bot whose model has not yet been requested. */
+    private static final class BotActionScreen extends Screen {
+        private final ShowcaseMaidClient.Target target;
+        private int ticks;
+
+        BotActionScreen(ShowcaseMaidClient.Target target) {
+            super(Component.translatable("gui.openysm_showcase.showcase.bot.target", target.name()));
+            this.target = target;
+        }
+
+        @Override protected void init() {
+            addRenderableWidget(Button.builder(Component.translatable("gui.openysm_showcase.showcase.bot.skin"), button -> {
+                var bot = target.living();
+                if (bot != null) minecraft.gui.setScreen(new MaidModelScreen(bot));
+            }).bounds(width / 2 - 60, height / 2 + 14, 120, 20).build());
+        }
+
+        @Override public void tick() {
+            if (!target.canLocalEdit()) {
+                onClose();
+                showUnavailable(minecraft);
+                return;
+            }
+            target.refreshMissingLook();
+            // This screen is an authorized preview. It stops requesting the moment it closes.
+            if (openReady(minecraft, target)) return;
+            ticks++;
+        }
+
+        @Override public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+            boolean missing = !target.awaitingLook() && target.currentModel().isEmpty();
+            String hint = missing ? "bot.choose_model" : ticks > 200 ? "maid.model_missing" : "maid.loading";
+            g.centeredText(font, title, width / 2, height / 2 - 28, 0xFFFFFFFF);
+            g.centeredText(font, Component.translatable("gui.openysm_showcase.showcase." + hint),
+                    width / 2, height / 2 - 6, 0xFFDDDDDD);
+            super.extractRenderState(g, mouseX, mouseY, partialTick);
+        }
     }
 
     public static boolean shouldOutline(TamableAnimal maid) {
@@ -67,7 +118,8 @@ public final class MaidRoulette {
     public ModelAssembly assembly() { return assembly; }
 
     public Component title() {
-        return Component.translatable("gui.openysm_showcase.showcase.maid.target", target.name());
+        return Component.translatable(target.isBot() ? "gui.openysm_showcase.showcase.bot.target"
+                : "gui.openysm_showcase.showcase.maid.target", target.name());
     }
 
     public Component lockLabel() {

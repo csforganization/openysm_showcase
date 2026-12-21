@@ -11,7 +11,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(value = ShowcaseMaidAnimatable.class, remap = false)
 abstract class CrowdBenchAnimationTimeMixin {
     @Unique private static final String ANIMATE = "animate(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;"
-            + "Lorg/openysm/showcase/internal/compat/touhoulittlemaid/fabric/client/TsumugiMaidRenderAccess;)V";
+            + "Lorg/openysm/showcase/internal/compat/touhoulittlemaid/fabric/client/TsumugiMaidRenderAccess;F)V";
     @Unique private long showcase$animationStart;
 
     @Inject(method = ANIMATE, at = @At("HEAD"))

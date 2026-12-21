@@ -71,7 +71,10 @@ public final class EncryptedLookCacheSmoke {
         cache.rememberPlayers(SCOPE, FORMAT, Map.of(first, a, second, a));
         cache.rememberPlayers(anotherScope, FORMAT, Map.of(first, a));
         cache.rememberPlayers(SCOPE, FORMAT, Map.of(first, b));
+        cache.rememberSubjects(SCOPE, FORMAT, Map.of(second, b), true);
         hit(cache, SCOPE, FORMAT, original);
+        cache.rememberSubjects(SCOPE, FORMAT, Map.of(second, hash(legacy)), true);
+        hit(cache, SCOPE, FORMAT, replacement);
         cache = new EncryptedLookCache(data, key, CAP, 10, TTL);
         cache.rememberPlayers(SCOPE, FORMAT, Map.of(second, "0".repeat(64)));
         try (var inUse = cache.open(SCOPE, FORMAT, a, original.length)) {

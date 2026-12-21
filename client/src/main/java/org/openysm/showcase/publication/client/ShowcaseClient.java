@@ -57,6 +57,15 @@ public final class ShowcaseClient {
     private ShowcaseClient() {}
 
     public static void register() {
+        ClientPlayNetworking.registerGlobalReceiver(BotTarget.TYPE, (target, context) -> {
+            Session session = current;
+            if (session == null || session.sender != context.responseSender() || !session.live()
+                    || !session.accepts(Dialect.CURRENT) || session.usablePolicy() == null) return;
+            session.syncLevel();
+            if (session.maids == null) session.maids = new ShowcaseMaidClient(TRANSFERS, session,
+                    session.client, session::usablePolicy, session.address, session.self);
+            session.maids.bots.receive(target);
+        });
         ClientPlayNetworking.registerGlobalReceiver(ToClient.TYPE, (packet, context) -> {
             Session session = current;
             if (session != null && session.sender == context.responseSender() && session.live()
@@ -489,7 +498,7 @@ public final class ShowcaseClient {
         private final @Nullable String address;
         private final @Nullable String privateWorldScope;
         private final UUID self;
-        private final @Nullable ShowcaseMaidClient maids;
+        private @Nullable ShowcaseMaidClient maids;
         private final Map<UUID, Ref> references = new HashMap<>();
         private final ShowcaseClientTransfers.Demand wanted = new ShowcaseClientTransfers.Demand();
         private final Map<String, Object> pendingValues = new HashMap<>();
@@ -725,7 +734,7 @@ public final class ShowcaseClient {
         }
 
         private void hello() {
-            if (policy != null || clock < nextHello || !send(new Hello(ClientOnlyMode.isForced(), maids != null))) return;
+            if (policy != null || clock < nextHello || !send(new Hello(ClientOnlyMode.isForced(), MaidIntegration.supported()))) return;
             helloAttempts++;
             if (helloAttempts == HELLO_FAST_ATTEMPTS + 1) {
                 OpenYsmShowcase.LOGGER.warn("[Showcase] No policy received on appearance_v{} yet. Retrying at a lower rate.", dialect.version());

@@ -6,7 +6,7 @@ import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.TamableAnimal;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Projectile;
 import org.openysm.showcase.capability.PlayerCapability;
@@ -20,7 +20,6 @@ import org.openysm.showcase.client.event.ClientTickEvent;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
 import org.openysm.showcase.config.GeneralConfig;
-import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.MaidIntegration;
 import org.openysm.showcase.publication.LookProtocol.Appearance;
 import org.openysm.showcase.publication.LookProtocol.Kind;
 import org.openysm.showcase.publication.LookProtocol.Mode;
@@ -94,7 +93,7 @@ public final class ShowcaseAttachments {
         }
         Entity linked = capability instanceof ProjectileCapability projectileCap
                 ? projectileCap.resolveAttachmentOwner() : entity.getFirstPassenger();
-        if (linked instanceof TamableAnimal maid && MaidIntegration.isMaid(maid)) {
+        if (linked instanceof LivingEntity maid && ShowcaseMaidClient.isSubject(maid)) {
             if (!maid.isAlive() || maid.isRemoved() || maid.level() != client.level
                     || client.level.getEntity(maid.getId()) != maid
                     || (!projectile && maid.getVehicle() != entity)

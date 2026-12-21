@@ -2,6 +2,7 @@ package org.openysm.showcase.client.renderer;
 
 import org.openysm.showcase.capability.PlayerCapability;
 import org.openysm.showcase.geckolib3.geo.NativeModelRenderer;
+import org.openysm.showcase.geckolib3.geo.animated.AnimatedGeoModel;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import org.openysm.showcase.client.entity.PlayerPreviewEntity;
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
@@ -35,13 +36,27 @@ public class CustomPlayerRenderer extends GeoReplacedEntityRenderer<Player, Cust
 
     private Identifier currentTexture;
     private Player currentPlayer;
+    private final CustomPlayerItemInHandLayer hands;
+    private final CustomPlayerElytraLayer wings;
+    private final CustomPlayerArmorLayer armor;
 
     public CustomPlayerRenderer(EntityRendererProvider.Context context) {
         super(context);
-        addLayerRenderer(new CustomPlayerItemInHandLayer(Minecraft.getInstance().gameRenderer.itemInHandRenderer));
-        addLayerRenderer(new CustomPlayerElytraLayer(context));
+        hands = new CustomPlayerItemInHandLayer(Minecraft.getInstance().gameRenderer.itemInHandRenderer);
+        wings = new CustomPlayerElytraLayer(context);
+        armor = new CustomPlayerArmorLayer(context);
+        addLayerRenderer(hands);
+        addLayerRenderer(wings);
         addLayerRenderer(new CustomPlayerParrotLayer(context));
-        addLayerRenderer(new CustomPlayerArmorLayer(context));
+        addLayerRenderer(armor);
+    }
+
+    /** Use the supplied rig, without looking up or modifying a logged-in player's capability. */
+    public void submitEquipment(Player player, AnimatedGeoModel model, AvatarRenderState state, PoseStack poses,
+                                SubmitNodeCollector collector, float partialTick) {
+        hands.renderHeldItems(player, model, poses, collector, state.lightCoords, partialTick);
+        wings.renderWings(player, model, state, poses, collector, state.lightCoords);
+        armor.renderHead(player, model, poses, collector, state.lightCoords);
     }
 
     public void render(Player player, AvatarRenderState renderState, float entityYaw, float partialTick, PoseStack poseStack, SubmitNodeCollector bufferSource, int packedLight) {

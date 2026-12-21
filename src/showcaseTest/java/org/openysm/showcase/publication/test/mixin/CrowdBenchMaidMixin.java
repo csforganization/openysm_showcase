@@ -8,12 +8,14 @@ import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.resources.Identifier;
 import org.openysm.showcase.geckolib3.geo.NativeModelRenderer;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoModel;
-import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.MaidRenderAttachment;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidAnimatable;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidRenderer;
+import org.openysm.showcase.publication.client.ShowcaseMaidClient.RenderLook;
 import org.openysm.showcase.publication.test.CrowdBenchProbe;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Coerce;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
@@ -33,7 +35,7 @@ abstract class CrowdBenchMaidMixin {
     }
 
     // Observe the actual body mesh, not the optional outline submission. A typed redirect avoids varargs/boxing.
-    @Redirect(method = SUBMIT, at = @At(value = "INVOKE", ordinal = 0,
+    @Redirect(method = "submitBody", at = @At(value = "INVOKE", ordinal = 0,
                     target = "Lorg/openysm/showcase/geckolib3/geo/NativeModelRenderer;submitMesh("
                             + "Lnet/minecraft/client/renderer/SubmitNodeCollector;Lcom/mojang/blaze3d/vertex/PoseStack;"
                             + "Lnet/minecraft/client/renderer/rendertype/RenderType;Lnet/minecraft/resources/Identifier;"
@@ -41,13 +43,14 @@ abstract class CrowdBenchMaidMixin {
     private static void showcase$crowdBenchBody(SubmitNodeCollector collector, PoseStack poses, RenderType layer,
                                                Identifier texture, GeoModel mesh, float[] animation, float[] locators,
                                                int mask, int light, int overlay, float red, float green, float blue, float alpha,
-                                               Object renderer, LivingEntityRenderState state, PoseStack renderPoses,
-                                               SubmitNodeCollector renderCollector, ShowcaseMaidRenderer.RotationSetup rotations) {
+                                               ShowcaseMaidAnimatable subject, RenderLook look, LivingEntityRenderState state,
+                                               PoseStack renderPoses, SubmitNodeCollector renderCollector,
+                                               ShowcaseMaidRenderer.RotationSetup rotations, float partialTick,
+                                               @Coerce Object access, Object renderer) {
         NativeModelRenderer.submitMesh(collector, poses, layer, texture, mesh, animation, locators,
                 mask, light, overlay, red, green, blue, alpha);
-        if (CrowdBenchProbe.isMeasuring() && state instanceof EntityMaidRenderState maidState
-                && (Object) maidState.maid instanceof MaidRenderAttachment attachment) {
-            var animated = attachment.openysm_showcase$getAnimatable().getCurrentModel();
+        if (CrowdBenchProbe.isMeasuring() && state instanceof EntityMaidRenderState maidState) {
+            var animated = subject.getCurrentModel();
             CrowdBenchProbe.submittedBody(maidState.maid.getId(), state.distanceToCameraSq, animated.getGeoModel(), mesh,
                     animation, poses.last().pose().m31() - showcase$unadjustedY);
         }

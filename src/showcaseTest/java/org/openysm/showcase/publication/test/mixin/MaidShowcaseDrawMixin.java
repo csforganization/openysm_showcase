@@ -5,11 +5,14 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.MaidRenderAttachment;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidAnimatable;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidRenderer;
+import org.openysm.showcase.publication.client.ShowcaseMaidClient.RenderLook;
 import org.openysm.showcase.publication.test.MaidFixtureClient;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Coerce;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
@@ -30,14 +33,15 @@ abstract class MaidShowcaseDrawMixin {
         showcase$footLift = Float.NaN;
     }
 
-    @Inject(method = "submit", at = @At(value = "INVOKE", ordinal = 0,
+    @Inject(method = "submitBody", at = @At(value = "INVOKE", ordinal = 0,
             target = "Lorg/openysm/showcase/geckolib3/geo/NativeModelRenderer;submitMesh("
                     + "Lnet/minecraft/client/renderer/SubmitNodeCollector;Lcom/mojang/blaze3d/vertex/PoseStack;"
                     + "Lnet/minecraft/client/renderer/rendertype/RenderType;Lnet/minecraft/resources/Identifier;"
                     + "Lorg/openysm/showcase/geckolib3/geo/render/built/GeoModel;[F[FIIIFFFF)V"))
-    private static void showcase$contact(Object renderer, LivingEntityRenderState state, PoseStack poses,
-                                         SubmitNodeCollector collector, ShowcaseMaidRenderer.RotationSetup rotations,
-                                         CallbackInfoReturnable<Boolean> result) {
+    private static void showcase$contact(ShowcaseMaidAnimatable subject, RenderLook look, LivingEntityRenderState state, PoseStack poses,
+                                          SubmitNodeCollector collector, ShowcaseMaidRenderer.RotationSetup rotations,
+                                          float partialTick, @Coerce Object access, Object renderer,
+                                          CallbackInfoReturnable<Boolean> result) {
         if (!(state instanceof EntityMaidRenderState nativeState)
                 || !((Object) nativeState.maid instanceof MaidRenderAttachment attached)) return;
         var model = attached.openysm_showcase$getAnimatable();

@@ -1,7 +1,7 @@
 package org.openysm.showcase.publication.server;
 
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.entity.TamableAnimal;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 import org.openysm.showcase.publication.LookProtocol.MaidAct;
@@ -12,7 +12,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
-/** Playback and revision for one live binding of a saved public maid. */
+/** Playback and revision for one live binding of a saved public maid or Carpet bot. */
 final class MaidPlayback {
     // Compare against the starting position so small steps accumulate while stationary jitter is ignored.
     private static final double MOVE_DISTANCE_SQUARED = 0.1 * 0.1;
@@ -20,13 +20,13 @@ final class MaidPlayback {
     final long revision;
     final @Nullable ShowcaseMotionStore.Scope scope;
     private final UUID id;
-    @Nullable TamableAnimal maid;
+    @Nullable LivingEntity maid;
     private @Nullable ServerLevel level;
     private Playback current;
     boolean checkpointAction;
     private @Nullable Vec3 anchor;
 
-    MaidPlayback(TamableAnimal maid, long revision, @Nullable ShowcaseMotionStore.Scope scope, ShowcaseMotionStore store) {
+    MaidPlayback(LivingEntity maid, long revision, @Nullable ShowcaseMotionStore.Scope scope, ShowcaseMotionStore store) {
         this.id = maid.getUUID();
         this.maid = maid;
         this.level = (ServerLevel) maid.level();
@@ -37,11 +37,11 @@ final class MaidPlayback {
         resetAnchor();
     }
 
-    boolean matches(TamableAnimal candidate) {
+    boolean matches(LivingEntity candidate) {
         return maid == candidate && level == candidate.level();
     }
 
-    boolean matches(TamableAnimal candidate, @Nullable ShowcaseMotionStore.Scope candidateScope) {
+    boolean matches(LivingEntity candidate, @Nullable ShowcaseMotionStore.Scope candidateScope) {
         return matches(candidate) && Objects.equals(scope, candidateScope);
     }
 
