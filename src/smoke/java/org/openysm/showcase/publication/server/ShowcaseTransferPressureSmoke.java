@@ -1016,7 +1016,7 @@ public final class ShowcaseTransferPressureSmoke {
             check(pending.awaitingMaidRevival() && !files.saved.maidSnapshot(alive).awaitingMaidRevival(),
                     "only the death-marked appearance is pending");
             check(!files.saved.putMaid(dead, entry.withMaidMode(Mode.LOCAL))
-                            && !files.saved.putMaidTexture(dead, pending, "other"),
+                            && !files.saved.putMaidTexture(dead, pending, entry.model(), "other"),
                     "mode and texture edits cannot consume the death marker");
             Path record = files.saved.directory.resolve("maid-" + dead + ".json");
             Path heldRecord = record.resolveSibling("held-maid-record.tmp");
@@ -1142,12 +1142,12 @@ public final class ShowcaseTransferPressureSmoke {
             var missing = new CompletableFuture<String>();
             transfers.checkSavedTexture(entry, "missing", missing::complete);
             check(missing.isDone() && "invalid_texture".equals(missing.join()), "warm metadata rejects absent texture");
-            check(files.saved.putMaidTexture(maid, saved, "skin1"), "persist texture-only edit");
+            check(files.saved.putMaidTexture(maid, saved, entry.model(), "skin1"), "persist texture-only edit");
             var updated = files.saved.maidSnapshot(maid);
             check(updated.revision() == saved.revision() && updated.entry().texture().equals("skin1")
                     && updated.entry().model().equals(entry.model()) && updated.entry().blob().equals(entry.blob())
                     && updated.entry().body() == entry.body(), "texture edit preserves exact body and revision");
-            check(!files.saved.putMaidTexture(maid, saved, "skin0"), "old snapshot cannot save");
+            check(!files.saved.putMaidTexture(maid, saved, entry.model(), "skin0"), "old snapshot cannot save");
             await(() -> transfers.ioStats().readingWindows() == 0);
             now += SECOND;
             transfers.tick(now);
@@ -1160,6 +1160,16 @@ public final class ShowcaseTransferPressureSmoke {
             check(files.saved.removeMaid(maid), "retire maid fixture");
             transfers.retireSaved(updated.entry());
             await(() -> files.reservedBytes() == 0);
+
+            var blank = new ShowcaseSavedLooks.Entry("", "", null, null, null, Mode.PUBLIC).forBot();
+            check(files.saved.putMaid(maid, blank), "save a bot using the public default");
+            var inherited = files.saved.maidSnapshot(maid);
+            check(files.saved.putMaidTexture(maid, inherited, "default", "blue"), "edit inherited texture");
+            var pinned = files.saved.maidSnapshot(maid);
+            check(pinned.revision() == inherited.revision() && pinned.entry().carpetBot()
+                    && pinned.entry().model().equals("default") && pinned.entry().texture().equals("blue"),
+                    "first texture choice pins default without retiring the bot or changing revision");
+            check(files.saved.removeMaid(maid), "retire default fixture");
         }
 
         void await(BooleanSupplier condition) {

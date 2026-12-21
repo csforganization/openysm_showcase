@@ -2162,7 +2162,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
 
     def check_config(mb, allow, knobs):
         expected = dict(zip(config_fields, knobs), AllowUploads=allow, MaxUploadMB=mb,
-                        DefaultAppearanceMode="LOCAL", DefaultMaidAppearanceMode="VANILLA",
+                        DefaultAppearanceMode="LOCAL", DefaultMaidAppearanceMode="VANILLA", DefaultBotAppearanceMode="PUBLIC",
                         PersistAnimationState=False, PublicLookExpiryDays=expiry_days,
                         MaidDeathLookExpiryDays=maid_expiry_days)
         actual = tomllib.loads(config.read_text()).get("showcase")
@@ -2555,12 +2555,12 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
             evidence.write(message + "\n")
         print(message, flush=True)
 
-    def settings(mode, cap, peers=roles):
+    def settings(mode, cap, peers=roles, bot_mode="PUBLIC"):
         wait(f"default {mode} and {cap} MB in all policies", lambda: all(
             get(role, "policyDefaultMode") == mode and get(role, "maxUploadBytes") == str(cap << 20)
             for role in peers))
         actual = tomllib.loads(config.read_text())["showcase"]
-        require(actual == dict(DefaultAppearanceMode=mode, DefaultMaidAppearanceMode="VANILLA",
+        require(actual == dict(DefaultAppearanceMode=mode, DefaultMaidAppearanceMode="VANILLA", DefaultBotAppearanceMode=bot_mode,
                                AllowUploads=True, MaxUploadMB=cap, PersistAnimationState=False, PublicLookExpiryDays=14,
                                MaidDeathLookExpiryDays=1, UploadsGlobal=4, UploadWindow=4, PullsPerClient=2, PullsGlobal=16),
                 f"Unexpected TOML settings: {actual}")
@@ -2635,6 +2635,13 @@ def run_default_mode(args, work, signals, watch, reboot, rejoin_publisher, resta
     action("op")
     action("op-viewer-a")
     open_limits(staff, "first-editor", "LOCAL", DEFAULT_UPLOAD_MB)
+    for mode in ("VANILLA", "PUBLIC"):
+        action(f"limits-bot-mode {mode} bot-default", staff)
+        wait(f"real bot mode control selected {mode}", lambda:
+             get(staff, "limitsBotMode") == mode and get(staff, "limitsSaveActive") == "true")
+        save(staff, f"bot-{mode}", "updated", "LOCAL", DEFAULT_UPLOAD_MB)
+        settings("LOCAL", DEFAULT_UPLOAD_MB, bot_mode=mode)
+    note("OP saved Vanilla then Public via the bot control at 240x160. Player and maid defaults were unchanged.")
     open_limits(editor, "second-editor", "LOCAL", DEFAULT_UPLOAD_MB)
     action("limits-edit true 10 4 4 2 16 stale-cap", editor)
     action("limits-mode PUBLIC first-default", staff)
@@ -2965,7 +2972,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     config = work / "server/config/openysm_showcase_server-server.toml"
     initial_config = tomllib.loads(config.read_text())["showcase"]
     require(initial_config["DefaultMaidAppearanceMode"] == "VANILLA" and initial_config["DefaultAppearanceMode"] == "LOCAL"
-            and initial_config["PersistAnimationState"] is False,
+            and initial_config["DefaultBotAppearanceMode"] == "PUBLIC" and initial_config["PersistAnimationState"] is False,
             f"Dedicated config did not start with Vanilla maids and Local players: {initial_config}")
 
     def server(action):
@@ -3008,6 +3015,25 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
         # Use the supplied archive through the actual owner model picker, then the ordinary public transfer path.
         peers = (owner, observer)
         server("maid-refocus reported-model")
+        open_maid(0, "public-default")
+        mode("PUBLIC", "public-default")
+        close_maid(0, "public-default")
+        wait("both peers render the public default without uploading", lambda: all(
+            get(role, "draw0").startswith("default:") and not get(role, "sha0") for role in peers))
+        open_maid(0, "public-default-texture")
+        textures("default", get(owner, "texture0"), "public-default-texture")
+        choose_texture("blue", "public-default-texture")
+        close_maid(0, "public-default-texture")
+        wait("both peers draw the first public default texture edit", lambda:
+             all(get(role, "draw0") == "default:blue" for role in peers))
+        for name, key in (("3_default_boy", "//openysm-builtin/misc/3_default_boy"), ("default", "default")):
+            open_maid(0, "builtin-" + name)
+            card(name, "builtin-" + name)
+            close_maid(0, "builtin-" + name)
+            wait(f"both peers draw shared id {key}", lambda: all(
+                get(role, "draw0").startswith(key + ":") and not get(role, "sha0") for role in peers))
+        require(all(model_work(role) == (0, 0, 0, 0, 0) for role in peers), "A builtin used the LOOK upload path")
+        note("Public default, blue texture edit, built-in boy and default card rendered for owner and observer without a LOOK transfer.")
         open_maid(0, "reported-model-local")
         mode("LOCAL", "reported-model-local")
         card("reported-maid.ysm", "reported-model-local")
@@ -3461,6 +3487,9 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     server("op-viewer-a")
     wait("only the promoted client receives management access", lambda: get(observer, "operator") == "true"
          and get(owner, "operator") == "false")
+    save_default("PUBLIC", "default-public")
+    wait("both peers draw the player default on the untouched maid", lambda:
+         all(get(role, "draw1").startswith("default:") for role in peers))
     save_default("LOCAL", "default-local")
     before_inherited = {role: state(role) for role in peers}
     inherited_work = {role: model_work(role) for role in peers}
@@ -3538,7 +3567,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
          both_mode("PUBLIC") and all(get(role, "draw0") == first_draw for role in peers))
     require(all(model_work(role)[:3] == (0, 0, 0) for role in peers), "Restoring the saved digest across reboot reuploaded the model")
     saved_texture("accent")
-    note("OP changed the untouched maid default to Local and back to Vanilla without altering the player default. A stale owner and non-owner texture request both left the saved appearance intact. The saved Public texture and original blob survived a dedicated reboot, alongside the independent retained private choice.")
+    note("OP changed the untouched maid default to Public, Local and back to Vanilla without altering the player default. A stale owner and non-owner texture request both left the saved appearance intact. The saved Public texture and original blob survived a dedicated reboot, alongside the independent retained private choice.")
 
     open_maid(1, "directory-direct")
     mode("PUBLIC", "directory-direct")

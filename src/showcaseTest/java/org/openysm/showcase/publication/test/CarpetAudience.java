@@ -23,6 +23,10 @@ final class CarpetAudience {
         submitted = new Frame(player, look.model(), look.texture(), ShowcaseMaidClient.renderedPlayback(player, look));
     }
 
+    static boolean drew(RemotePlayer bot, String model) {
+        return submitted != null && submitted.entity == bot && submitted.model.equals(model);
+    }
+
     void observe(Minecraft client, RemotePlayer bot) {
         if (bot == null || !CarpetTargets.isBot(bot)) return;
         if (ShowcaseMaidClient.bind(bot) != null || ShowcaseMaidClient.canEdit(bot)) {
@@ -33,6 +37,10 @@ final class CarpetAudience {
         if (frame == null || frame.entity != bot) return;
         if (!Signals.read("observe").equals(bot.getUUID() + " " + frame.model)) {
             throw new AssertionError("Submitted a different public body: " + bot.getUUID() + " " + frame.model);
+        }
+        if (Signals.has("reported")) {
+            if (!Signals.has("draw-reported")) Signals.write("draw-reported", frame.model);
+            return;
         }
         var playback = frame.playback;
         if (Signals.has("expect-idle")) {

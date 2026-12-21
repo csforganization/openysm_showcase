@@ -69,7 +69,7 @@ final class ShowcaseSavedLooks {
     private record Stored(Entry entry, long lastOnlineMillis, MaidDeath maidDeath) {}
 
     // Controlled entities share the maid index, never the real player's UUID record. Keep a type
-    // marker so /maid restore, revival and a reused entity UUID cannot take over a bot's record.
+    // marker so revival and a reused entity UUID cannot take over a bot's record.
     record Entry(String model, String texture, UUID blob, LookPackage.Descriptor body, String name,
                  LookProtocol.Mode maidMode, boolean carpetBot) {
         Entry(String model, String texture, UUID blob, LookPackage.Descriptor body, String name, LookProtocol.Mode maidMode) {
@@ -287,20 +287,22 @@ final class ShowcaseSavedLooks {
     boolean putMaid(UUID maid, Entry entry) { return put(maid, entry, true); }
 
     boolean putPlayerTexture(UUID player, Snapshot expected, String texture) {
-        return putTexture(player, expected, texture, false);
+        return putTexture(player, expected, "", texture, false);
     }
 
-    boolean putMaidTexture(UUID maid, Snapshot expected, String texture) {
-        return putTexture(maid, expected, texture, true);
+    boolean putMaidTexture(UUID maid, Snapshot expected, String resolvedModel, String texture) {
+        return putTexture(maid, expected, resolvedModel, texture, true);
     }
 
-    private boolean putTexture(UUID subject, Snapshot expected, String texture, boolean maid) {
+    private boolean putTexture(UUID subject, Snapshot expected, String resolvedModel, String texture, boolean maid) {
         var index = maid ? maids : entries;
         if (expected == null || expected.awaitingMaidRevival() || index.get(subject) != expected) return false;
         Entry old = expected.entry();
-        if (old.model().isEmpty() || maid && old.effectiveMaidMode() != LookProtocol.Mode.PUBLIC) return false;
+        // Pin the server-resolved default on a first texture edit without resetting the live action.
+        String model = old.model().isEmpty() ? resolvedModel : old.model();
+        if (model.isEmpty() || maid && old.effectiveMaidMode() != LookProtocol.Mode.PUBLIC) return false;
         if (old.texture().equals(texture)) return true;
-        Entry updated = new Entry(old.model(), texture, old.blob(), old.body(), old.name(), old.maidMode(), old.carpetBot());
+        Entry updated = new Entry(model, texture, old.blob(), old.body(), old.name(), old.maidMode(), old.carpetBot());
         if (!updated.valid(maid)
                 || !writeRecord(subject, updated, maid, expected.lastOnlineMillis(), expected.maidDeath)) return false;
         index.put(subject, new Snapshot(expected.revision(), updated, expected.lastOnlineMillis(), expected.maidDeath));

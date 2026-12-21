@@ -17,7 +17,6 @@ import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.MaidIntegrat
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.MaidRenderAttachment;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidAnimatable;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.ShowcaseMaidRenderer;
-import org.openysm.showcase.model.BundledModels;
 import org.openysm.showcase.publication.client.MaidLocalLooks.PublishedSource;
 
 import java.lang.ref.WeakReference;
@@ -90,7 +89,6 @@ public final class ShowcaseMaidClient {
         private boolean lastSeenOwned;
         private boolean knownDead;
         private @Nullable MaidAppearance confirmed;
-        private boolean knownSavedLook;
         private @Nullable RenderLook preview;
         private @Nullable Mode previewMode;
         private @Nullable WeakReference<Screen> previewScreen;
@@ -105,7 +103,7 @@ public final class ShowcaseMaidClient {
             bot = CarpetTargets.isBot(maid) ? maid : null;
             lastSeenOwned = maid instanceof TamableAnimal animal && animal.isOwnedBy(session.client.player);
             Ref ref = session.ref(maid);
-            if (ref != null) accept(ref.look);
+            if (ref != null) confirmed = ref.look;
             session.targets.put(this, Boolean.TRUE);
         }
 
@@ -176,8 +174,6 @@ public final class ShowcaseMaidClient {
 
         public boolean hasLocalOverride() { return active() && session.local.get(uuid) != null; }
 
-        public boolean hasSavedLook() { return sharedAvailable() && knownSavedLook; }
-
         public void refreshLook() {
             if (!canShare() || session.connection.tickNow() < nextLookQuery) return;
             nextLookQuery = session.connection.tickNow() + VIEW_GRACE;
@@ -221,10 +217,6 @@ public final class ShowcaseMaidClient {
 
         public long clearLocal() { return session.clearLocal(this); }
 
-        public long forgetPublic() { return session.forgetPublic(this); }
-
-        public long restoreDefault() { return setMode(Mode.VANILLA); }
-
         public @Nullable ShowcaseMaidAnimatable animatable() {
             var maid = living();
             if (maid == null) return null;
@@ -243,11 +235,6 @@ public final class ShowcaseMaidClient {
         }
 
         public void toggleLock() { session.act(this, false, ""); }
-
-        private void accept(MaidAppearance look) {
-            confirmed = look;
-            if (look.revision() == 0 || look.mode() == Mode.PUBLIC) knownSavedLook = !look.model().isEmpty();
-        }
     }
 
     public static String currentModel(LivingEntity maid) {
@@ -357,8 +344,8 @@ public final class ShowcaseMaidClient {
     private Mode mode(UUID id, @Nullable MaidAppearance confirmed) {
         Policy current = policy.get();
         if (current == null || !receiving(id)) return local.mode(id);
-        if (bots.tracking(id)) return confirmed == null ? Mode.VANILLA : confirmed.mode();
-        return confirmed != null && confirmed.revision() != 0 ? confirmed.mode() : current.defaultMaidMode();
+        if (confirmed != null && confirmed.revision() != 0) return confirmed.mode();
+        return bots.tracking(id) ? ShowcaseClient.defaultBotMode() : current.defaultMaidMode();
     }
 
     private @Nullable MaidLocalLooks.Choice current(LivingEntity maid) {
@@ -370,7 +357,13 @@ public final class ShowcaseMaidClient {
         return switch (mode(id, confirmed)) {
             case VANILLA -> null;
             case LOCAL -> local.get(id);
-            case PUBLIC -> hasBody(confirmed) ? new MaidLocalLooks.Choice(confirmed.model(), confirmed.texture()) : null;
+            case PUBLIC -> {
+                if (hasBody(confirmed)) yield new MaidLocalLooks.Choice(confirmed.model(), confirmed.texture());
+                // A nonzero empty receipt is a hidden or unavailable publication, not a new subject.
+                if (confirmed != null && confirmed.revision() != 0) yield null;
+                Policy defaults = policy.get();
+                yield defaults == null ? null : new MaidLocalLooks.Choice(defaults.defaultModel(), defaults.defaultTexture());
+            }
         };
     }
 
@@ -398,8 +391,7 @@ public final class ShowcaseMaidClient {
         if (current == null) return false;
         if (mode == Mode.LOCAL) return current.model().equals(model);
         MaidAppearance look = target.confirmed;
-        if (!hasBody(look)) return false;
-        if (look.sha256().isEmpty()) return directoryModel(model) && look.model().equals(model);
+        if (!hasBody(look) || look.sha256().isEmpty()) return ClientModelManager.isSharedModel(model) && current.model().equals(model);
         PublishedSource source = matchingSource(target.uuid, look);
         return source != null && source.model().equals(model);
     }
@@ -411,16 +403,12 @@ public final class ShowcaseMaidClient {
                 && source.sourceHash().equals(ClientModelManager.localShowcaseSourceHash(source.model())) ? source : null;
     }
 
-    private static boolean directoryModel(String model) {
-        return ClientModelManager.isServerDirectoryModel(model) || BundledModels.contains(model);
-    }
-
     private long selectModel(Target target, String model, String texture, @Nullable String expectedSourceHash) {
         var maid = target.living();
         if (pending != null || !target.canEdit(maid) || model.isEmpty()) return 0;
         ++requestId;
         var choice = new MaidLocalLooks.Choice(model, texture);
-        boolean directory = directoryModel(model);
+        boolean directory = ClientModelManager.isSharedModel(model);
         String sourceHash = ClientModelManager.localShowcaseSourceHash(model);
         Mode mode = target.mode();
         boolean integrated = mode != Mode.PUBLIC && client.isLocalServer()
@@ -486,7 +474,8 @@ public final class ShowcaseMaidClient {
             var choice = new MaidLocalLooks.Choice(current.model(), texture);
             return report(local.setChoice(target.uuid, choice, false) ? "maid_texture_changed" : "appearance_save_failed");
         }
-        if (!hasBody(target.confirmed) || !connection.send(new MaidTexture(requestId, target.uuid, current.revision(), texture))) {
+        // A first texture edit also needs the revision check: a concurrent publication must win.
+        if (!connection.send(new MaidTexture(requestId, target.uuid, current.revision(), texture))) {
             return report("upload_disconnected");
         }
         return startPending(target, -1, null, null);
@@ -500,13 +489,6 @@ public final class ShowcaseMaidClient {
         localPlayback.remove(target.uuid);
         if (target.mode() == Mode.LOCAL) detach(maid);
         return report("maid_local_cleared");
-    }
-
-    private long forgetPublic(Target target) {
-        var maid = target.living();
-        if (pending != null || !target.canEdit(maid) || target.mode() != Mode.PUBLIC) return 0;
-        ++requestId;
-        return request(target, maid, MaidAction.RESET, "", "");
     }
 
     private long request(Target target, @Nullable LivingEntity maid, MaidAction action, String model, String texture) {
@@ -598,7 +580,7 @@ public final class ShowcaseMaidClient {
             MaidAppearance previous = target.confirmed;
             // An ordered owner query can report that the publication has been removed while untracked.
             if (previous == null || previous.revision() <= look.revision() && !conflicts(previous, look)
-                    || look.revision() == 0 && old == null) target.accept(look);
+                    || look.revision() == 0 && old == null) target.confirmed = look;
         }
         if (mode(look.maid(), look) != Mode.LOCAL) clearLocalAction(look.maid());
         if (look.entityId() < 0 || look.revision() == 0) return;
@@ -736,6 +718,8 @@ public final class ShowcaseMaidClient {
     private @Nullable RenderLook visibleLook(LivingEntity maid, @Nullable Ref ref, boolean requestDirectory, boolean body) {
         if (client.player == null || maid.isInvisibleTo(client.player)) return null;
         var ready = resolveWorld(maid, ref == null ? null : ref.look, requestDirectory);
+        if (body && ref == null && ready != null && mode(maid.getUUID(), null) == Mode.PUBLIC
+                && !ShowcaseModels.worldTextureReady(ready.assembly(), ready.texture(), requestDirectory)) return null;
         if (body && ref != null && hasBody(ref.look) && mode(maid.getUUID(), ref.look) == Mode.PUBLIC) {
             boolean waitingForTexture = ready != null
                     && !ShowcaseModels.worldTextureReady(ready.assembly(), ready.texture(), requestDirectory);
@@ -790,9 +774,7 @@ public final class ShowcaseMaidClient {
         if (choice == null) return null;
         ModelAssembly assembly;
         if (requestDirectory) {
-            if (ClientModelManager.peekLoadedModel(choice.model()) == null
-                    && ClientModelManager.requestDirectoryModel(choice.model())) return null;
-            assembly = ClientModelManager.getModelContext(choice.model()).orElse(null);
+            assembly = ClientModelManager.getAppearanceModelContext(choice.model()).orElse(null);
         } else {
             assembly = ClientModelManager.peekLoadedModel(choice.model());
         }

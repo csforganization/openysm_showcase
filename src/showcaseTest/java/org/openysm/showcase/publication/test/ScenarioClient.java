@@ -81,6 +81,7 @@ public final class ScenarioClient implements ClientModInitializer {
     private static final String ADMIN_BUTTON = LOOK_MENU + "admin.title";
     private static final String LIMITS_TITLE = LOOK_MENU + "limits.title";
     private static final String LIMITS_DEFAULT_MODE = LOOK_MENU + "limits.default_mode";
+    private static final String LIMITS_BOT_MODE = LOOK_MENU + "limits.default_bot_mode";
     private static final String LIMITS_EXPIRY = LOOK_MENU + "limits.public_look_expiry";
     private static final String LIMITS_MAID_EXPIRY = LOOK_MENU + "limits.maid_death_look_expiry";
     private static final String LIMITS_SAVE = "gui.openysm_showcase.config.save";
@@ -390,6 +391,7 @@ public final class ScenarioClient implements ClientModInitializer {
             var defaultMode = limitsMode(screen);
             state.append("limitsViewport=").append(screen.width).append('x').append(screen.height).append('\n')
                     .append("limitsDefaultMode=").append(defaultMode.getValue()).append('\n')
+                    .append("limitsBotMode=").append(limitsCycle(screen, LIMITS_BOT_MODE).getValue()).append('\n')
                     .append("limitsModeActive=").append(defaultMode.active).append('\n')
                     .append("limitsInputs=").append(String.join(",", limitsFields(screen).stream().map(EditBox::getValue).toList())).append('\n')
                     .append("limitsExpiryDays=").append(limitsExpiry(screen, LIMITS_EXPIRY).getValue()).append('\n')
@@ -621,10 +623,10 @@ public final class ScenarioClient implements ClientModInitializer {
     private static CycleButton<?> limitsMode(Screen screen) {
         var modes = screen.children().stream().filter(widget -> widget instanceof CycleButton<?> cycle
                 && cycle.getValue() instanceof LookProtocol.Mode).toList();
-        if (modes.size() != 2 || modes.stream().noneMatch(widget -> hasCycleLabel(
-                ((CycleButton<?>) widget).getMessage().getContents(), LOOK_MENU + "limits.default_maid_mode"))) {
-            throw new IllegalStateException("Expected separate player and maid settings mode cycles");
+        if (modes.size() != 3) {
+            throw new IllegalStateException("Expected separate player, maid and bot settings mode cycles");
         }
+        limitsCycle(screen, LOOK_MENU + "limits.default_maid_mode");
         return modes.stream().map(widget -> (CycleButton<?>) widget)
                 .filter(cycle -> hasCycleLabel(cycle.getMessage().getContents(), LIMITS_DEFAULT_MODE))
                 .findFirst().orElseThrow(() -> new IllegalStateException("Missing player default appearance mode"));
@@ -647,8 +649,8 @@ public final class ScenarioClient implements ClientModInitializer {
         return false;
     }
 
-    private static void editDefaultMode(Screen screen, LookProtocol.Mode requested) {
-        var cycle = limitsMode(screen);
+    private static void editDefaultMode(Screen screen, String key, LookProtocol.Mode requested) {
+        var cycle = limitsCycle(screen, key);
         for (int i = 0; i < LookProtocol.Mode.values().length; i++) {
             if (cycle.getValue() == requested) return;
             click(screen, cycle);
@@ -905,7 +907,8 @@ public final class ScenarioClient implements ClientModInitializer {
                 var screen = Minecraft.getInstance().gui.screen();
                 editField(screen, limitsExpiry(screen, input[0].equals("limits-expiry") ? LIMITS_EXPIRY : LIMITS_MAID_EXPIRY), input[1]);
             }
-            case "limits-mode" -> editDefaultMode(Minecraft.getInstance().gui.screen(), LookProtocol.Mode.valueOf(input[1]));
+            case "limits-mode", "limits-bot-mode" -> editDefaultMode(Minecraft.getInstance().gui.screen(),
+                    input[0].equals("limits-mode") ? LIMITS_DEFAULT_MODE : LIMITS_BOT_MODE, LookProtocol.Mode.valueOf(input[1]));
             case "seed-local-choice" -> {
                 if (!ClientModelManager.hasLocalShowcaseSource(MODEL)) throw new IllegalStateException("Local fixture model is missing");
                 ClientOnlySelection.save(MODEL, TEXTURE);

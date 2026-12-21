@@ -25,7 +25,6 @@ import org.openysm.showcase.client.gui.button.ModelButton;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
 import org.openysm.showcase.internal.gui.ModernPlayerTextureScreen;
-import org.openysm.showcase.model.BundledModels;
 import org.openysm.showcase.publication.LookProtocol.Mode;
 import org.openysm.showcase.publication.client.ShowcaseMaidClient;
 import org.openysm.showcase.publication.client.ShowcaseMaidClient.RenderLook;
@@ -43,9 +42,7 @@ public final class MaidModelScreen extends PlayerModelScreen {
     private final EnumMap<Mode, ModeButton> modeButtons = new EnumMap<>(Mode.class);
     private Button textureButton;
     private Button clearLocal;
-    private Button forgetSaved;
     private @Nullable Component publicModeTooltip;
-    private @Nullable Component forgetTooltip;
     private ModIconButton favorite;
     private @Nullable PendingSelection pendingSelection;
     private long modelWaitUntil;
@@ -96,16 +93,12 @@ public final class MaidModelScreen extends PlayerModelScreen {
 
         int gridLeft = guiLeft + previewWidth + 8;
         int gridRight = guiLeft + panelWidth - 4;
-        int leftWidth = (gridRight - gridLeft - 4) / 2;
         int maintenanceY = pageY + 14;
         int maintenanceHeight = Math.clamp(feedbackY() - maintenanceY, 10, 14);
         clearLocal = addRenderableWidget(Button.builder(text("clear_local"), ignored -> clearLocal())
-                .bounds(gridLeft, maintenanceY, leftWidth, maintenanceHeight)
+                .bounds(gridLeft, maintenanceY, gridRight - gridLeft, maintenanceHeight)
                 .tooltip(Tooltip.create(text("clear_local_hint"))).build());
-        forgetSaved = addRenderableWidget(Button.builder(text("forget_saved"), ignored -> forgetSaved())
-                .bounds(gridLeft + leftWidth + 4, maintenanceY, gridRight - gridLeft - leftWidth - 4, maintenanceHeight).build());
         publicModeTooltip = null;
-        forgetTooltip = null;
         if (activeTarget()) target.refreshLook();
         updatePickerControls();
     }
@@ -153,7 +146,7 @@ public final class MaidModelScreen extends PlayerModelScreen {
         if (target.isCurrentModel(model) && (mode != Mode.LOCAL || !target.inheritsDefaultMode())) return;
         notice = null;
         request = 0;
-        if (mode == Mode.PUBLIC && isDirectory(model)) {
+        if (mode == Mode.PUBLIC && ClientModelManager.isSharedModel(model)) {
             String texture = ClientModelManager.getModelContext(model).map(MaidModelScreen::defaultTexture).orElse("");
             record(target.selectModel(model, texture, null));
         } else {
@@ -163,10 +156,6 @@ public final class MaidModelScreen extends PlayerModelScreen {
             selectWhenReady();
         }
         updatePickerControls();
-    }
-
-    private static boolean isDirectory(String model) {
-        return ClientModelManager.isServerDirectoryModel(model) || BundledModels.contains(model);
     }
 
     private void selectWhenReady() {
@@ -227,7 +216,7 @@ public final class MaidModelScreen extends PlayerModelScreen {
             if (confirmed) {
                 if (!activeTarget() || !target.canShare()) notice = shareGate();
                 else if (target.mode() != Mode.PUBLIC) notice = text("selection_cancelled");
-                else if (isDirectory(model) || !hash.equals(ClientModelManager.localShowcaseSourceHash(model))) {
+                else if (ClientModelManager.isSharedModel(model) || !hash.equals(ClientModelManager.localShowcaseSourceHash(model))) {
                     notice = text("source_changed");
                 } else if (!busy()) record(target.selectModel(model, texture, hash));
             }
@@ -362,26 +351,11 @@ public final class MaidModelScreen extends PlayerModelScreen {
                 ? target.currentLook() : null;
         textureButton.active = look != null && !look.assembly().getAnimationBundle().getTextures().isEmpty();
         clearLocal.active = editable && pendingSelection == null && target.hasLocalOverride();
-        // Forget selects an empty PUBLIC appearance. Only offer it while already in PUBLIC.
-        forgetSaved.active = editable && pendingSelection == null && canShare && selection == Mode.PUBLIC && target.hasSavedLook();
-        Component forgetHint = !canShare ? shareGate() : selection == Mode.PUBLIC
-                ? text("forget_saved_hint") : text("forget_saved_public_hint");
-        if (!forgetHint.equals(forgetTooltip)) {
-            forgetTooltip = forgetHint;
-            forgetSaved.setTooltip(Tooltip.create(forgetHint));
-        }
     }
 
     private void clearLocal() {
         if (clearLocal.active) {
             record(target.clearLocal());
-            updatePickerControls();
-        }
-    }
-
-    private void forgetSaved() {
-        if (forgetSaved.active) {
-            record(target.forgetPublic());
             updatePickerControls();
         }
     }

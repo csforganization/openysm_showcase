@@ -36,8 +36,10 @@ final class ShowcaseLimitsScreen extends Screen {
     private ManagerPage saved;
     private Mode defaultMode;
     private Mode defaultMaidMode;
+    private Mode savedBotMode, defaultBotMode;
     private CycleButton<Mode> defaultModeToggle;
     private CycleButton<Mode> defaultMaidModeToggle;
+    private CycleButton<Mode> defaultBotModeToggle;
     private boolean uploads;
     private boolean persistActions;
     private String expiryDaysText;
@@ -64,6 +66,7 @@ final class ShowcaseLimitsScreen extends Screen {
         Limits limits = snapshot.limits();
         defaultMode = snapshot.defaultMode();
         defaultMaidMode = snapshot.defaultMaidMode();
+        savedBotMode = defaultBotMode = ShowcaseClient.managerBotMode();
         uploads = limits.uploads();
         persistActions = limits.persistActions();
         expiryDaysText = Integer.toString(snapshot.publicLookExpiryDays());
@@ -83,7 +86,8 @@ final class ShowcaseLimitsScreen extends Screen {
         int bottom = height - 26;
         int rowGap = height < 180 ? 1 : 2;
         int feedbackHeight = 5 + 2 * font.lineHeight + 1;
-        int rowHeight = Math.clamp((bottom - firstRow - 7 * rowGap - feedbackHeight) / 8, 8, 16);
+        int rows = defaultBotMode == null ? 8 : 9;
+        int rowHeight = Math.clamp((bottom - firstRow - (rows - 1) * rowGap - feedbackHeight) / rows, 8, 16);
         int rowStep = rowHeight + rowGap;
         defaultModeToggle = addRenderableWidget(CycleButton.builder((Mode mode) -> text(modeKey(mode)), defaultMode)
                 .withValues(Mode.values()).withTooltip(value -> Tooltip.create(text("limits.default_mode_hint")))
@@ -99,6 +103,15 @@ final class ShowcaseLimitsScreen extends Screen {
                 }));
         int columnWidth = (panelWidth - 8) / 2;
         int switchesY = firstRow + 2 * rowStep;
+        if (defaultBotMode != null) {
+            defaultBotModeToggle = addRenderableWidget(CycleButton.builder((Mode mode) -> text(modeKey(mode)), defaultBotMode)
+                    .withValues(Mode.values()).withTooltip(value -> Tooltip.create(text("limits.default_bot_mode_hint")))
+                    .create(left, switchesY, panelWidth, rowHeight, text("limits.default_bot_mode"), (button, value) -> {
+                        defaultBotMode = value;
+                        changed();
+                    }));
+            switchesY += rowStep;
+        }
         uploadToggle = addRenderableWidget(CycleButton.onOffBuilder(uploads)
                 .create(left, switchesY, columnWidth, rowHeight, text("limits.uploads"), (button, value) -> {
                     uploads = value;
@@ -116,7 +129,7 @@ final class ShowcaseLimitsScreen extends Screen {
             int x = labelX(i);
             int rowWidth = i == 0 ? panelWidth : columnWidth;
             int inputWidth = Math.min(rowWidth / 2, i == 0 ? 72 : 27);
-            int y = firstRow + (i == 0 ? 3 : 4 + (i - 1) / 2) * rowStep;
+            int y = switchesY + (i == 0 ? 1 : 2 + (i - 1) / 2) * rowStep;
             EditBox field = new EditBox(font, x + rowWidth - inputWidth, y, inputWidth, rowHeight, text("limits." + KEYS[i]));
             field.setMaxLength(i == 0 ? 24 : 2);
             field.setValue(values[i]);
@@ -128,9 +141,9 @@ final class ShowcaseLimitsScreen extends Screen {
             });
             fields[i] = addRenderableWidget(field);
         }
-        expiryField = addExpiryField(firstRow + 6 * rowStep, rowHeight, "limits.public_look_expiry",
+        expiryField = addExpiryField(switchesY + 4 * rowStep, rowHeight, "limits.public_look_expiry",
                 expiryDaysText, MAX_PUBLIC_LOOK_EXPIRY_DAYS, value -> expiryDaysText = value);
-        maidExpiryField = addExpiryField(firstRow + 7 * rowStep, rowHeight, "limits.maid_death_look_expiry",
+        maidExpiryField = addExpiryField(switchesY + 5 * rowStep, rowHeight, "limits.maid_death_look_expiry",
                 maidExpiryDaysText, MAX_MAID_DEATH_LOOK_EXPIRY_DAYS, value -> maidExpiryDaysText = value);
         int buttonWidth = (panelWidth - 4) / 2;
         saveButton = addRenderableWidget(Button.builder(Component.translatable("gui.openysm_showcase.config.save"), b -> save())
@@ -178,6 +191,7 @@ final class ShowcaseLimitsScreen extends Screen {
                     loadSettings(reply);
                     defaultModeToggle.setValue(defaultMode);
                     defaultMaidModeToggle.setValue(defaultMaidMode);
+                    if (defaultBotModeToggle != null) defaultBotModeToggle.setValue(defaultBotMode);
                     uploadToggle.setValue(uploads);
                     persistActionsToggle.setValue(persistActions);
                     for (int i = 0; i < fields.length; i++) fields[i].setValue(values[i]);
@@ -199,6 +213,7 @@ final class ShowcaseLimitsScreen extends Screen {
         boolean editable = parent.permitted() && deadline == 0;
         defaultModeToggle.active = editable;
         defaultMaidModeToggle.active = editable;
+        if (defaultBotModeToggle != null) defaultBotModeToggle.active = editable;
         uploadToggle.active = editable;
         persistActionsToggle.active = editable;
         for (EditBox field : fields) field.setEditable(editable);
@@ -209,7 +224,7 @@ final class ShowcaseLimitsScreen extends Screen {
 
     private boolean canSave(Limits requested, int expiryDays, int maidExpiryDays) {
         return requested != null && validPublicLookExpiry(expiryDays) && validMaidDeathLookExpiry(maidExpiryDays)
-                && (saved.defaultMode() != defaultMode || saved.defaultMaidMode() != defaultMaidMode
+                && (saved.defaultMode() != defaultMode || saved.defaultMaidMode() != defaultMaidMode || savedBotMode != defaultBotMode
                 || saved.publicLookExpiryDays() != expiryDays || saved.maidDeathLookExpiryDays() != maidExpiryDays
                 || !saved.limits().equals(requested));
     }
@@ -244,7 +259,8 @@ final class ShowcaseLimitsScreen extends Screen {
         int expiryDays = readExpiryDays(expiryDaysText);
         int maidExpiryDays = readExpiryDays(maidExpiryDaysText);
         if (!canSave(requested, expiryDays, maidExpiryDays)) return;
-        activeRequestId = ShowcaseClient.changeLimits(saved, requested, defaultMode, defaultMaidMode, expiryDays, maidExpiryDays);
+        activeRequestId = ShowcaseClient.changeLimits(saved, requested, defaultMode, defaultMaidMode,
+                savedBotMode, defaultBotMode, expiryDays, maidExpiryDays);
         deadline = activeRequestId == 0 ? 0 : System.nanoTime() + ShowcaseAdminScreen.RESPONSE_TIMEOUT;
         message = activeRequestId == 0 ? "unavailable" : "waiting";
         updateControls();

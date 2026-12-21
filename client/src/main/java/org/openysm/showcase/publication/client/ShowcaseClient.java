@@ -57,6 +57,13 @@ public final class ShowcaseClient {
     private ShowcaseClient() {}
 
     public static void register() {
+        ClientPlayNetworking.registerGlobalReceiver(BotPolicy.TYPE, (packet, context) -> {
+            Session session = current;
+            if (session != null && session.sender == context.responseSender() && session.live()
+                    && session.accepts(Dialect.CURRENT) && session.usablePolicy() != null) {
+                session.defaultBotMode = packet.mode();
+            }
+        });
         ClientPlayNetworking.registerGlobalReceiver(BotTarget.TYPE, (target, context) -> {
             Session session = current;
             if (session == null || session.sender != context.responseSender() || !session.live()
@@ -163,6 +170,10 @@ public final class ShowcaseClient {
 
     public static Policy policy() { return current == null ? null : current.usablePolicy(); }
     public static ManagerPage manager() { return current == null ? null : current.manager; }
+    public static @Nullable Mode managerBotMode() { return current == null ? null : current.managerBotMode; }
+    static Mode defaultBotMode() {
+        return current == null || current.defaultBotMode == null ? Mode.VANILLA : current.defaultBotMode;
+    }
 
     public static long inspect(UUID target, long revision) {
         Session session = current;
@@ -270,16 +281,22 @@ public final class ShowcaseClient {
     }
 
     public static long changeLimits(ManagerPage expected, Limits limits, Mode defaultMode, Mode defaultMaidMode,
+                                    @Nullable Mode expectedBotMode, @Nullable Mode defaultBotMode,
                                     int publicLookExpiryDays, int maidDeathLookExpiryDays) {
         Session session = current;
         if (session == null || session.policy == null || !session.policy.operator() || expected == null
                 || limits == null || !limits.valid() || defaultMode == null || defaultMaidMode == null
                 || !validPublicLookExpiry(publicLookExpiryDays) || !validMaidDeathLookExpiry(maidDeathLookExpiryDays)) return 0;
         long requestId = session.beginManagerRequest();
-        return session.sendManagerRequest(requestId, new ChangeLimits(requestId, expected.page(), expected.limits(), limits,
+        var change = new ChangeLimits(requestId, expected.page(), expected.limits(), limits,
                 expected.defaultMode(), defaultMode, expected.defaultMaidMode(), defaultMaidMode,
                 expected.publicLookExpiryDays(), publicLookExpiryDays,
-                expected.maidDeathLookExpiryDays(), maidDeathLookExpiryDays));
+                expected.maidDeathLookExpiryDays(), maidDeathLookExpiryDays);
+        if (expectedBotMode == null) return session.sendManagerRequest(requestId, change);
+        if (requestId == 0 || defaultBotMode == null || !session.canSendOnTransport()
+                || !session.accepts(Dialect.CURRENT) || !ClientPlayNetworking.canSend(BotSettings.TYPE)) return 0;
+        session.sender.sendPacket(new BotSettings(expectedBotMode, defaultBotMode, change));
+        return session.trackManagerRequest(requestId);
     }
 
     public static long revoke(int page, UUID owner, long revision) {
@@ -506,6 +523,8 @@ public final class ShowcaseClient {
         private Mode mode = Mode.LOCAL;
         private Policy policy;
         private ManagerPage manager;
+        private @Nullable Mode defaultBotMode;
+        private @Nullable Mode managerBotMode;
         private Appearance own;
         private long intent;
         private Request pendingSelect;
@@ -728,6 +747,10 @@ public final class ShowcaseClient {
 
         private long sendManagerRequest(long requestId, Request request) {
             if (requestId == 0 || !send(request)) return 0;
+            return trackManagerRequest(requestId);
+        }
+
+        private long trackManagerRequest(long requestId) {
             outstandingManagerRequestId = requestId;
             manager = null;
             return requestId;
@@ -1161,6 +1184,8 @@ public final class ShowcaseClient {
                             && (policy.operator() || "denied".equals(page.status()))) {
                         outstandingManagerRequestId = 0;
                         manager = page;
+                        // Capture the ordered policy at page receipt, not the potentially newer one at save time.
+                        managerBotMode = defaultBotMode;
                     }
                 }
             }

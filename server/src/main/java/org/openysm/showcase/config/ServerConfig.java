@@ -32,6 +32,7 @@ public class ServerConfig {
     private static ModConfigSpec showcaseSpec;
     private static ModConfigSpec.EnumValue<Mode> showcaseDefaultMode;
     private static ModConfigSpec.EnumValue<Mode> showcaseDefaultMaidMode;
+    private static ModConfigSpec.EnumValue<Mode> showcaseDefaultBotMode;
     private static ModConfigSpec.BooleanValue showcaseUploads;
     private static ModConfigSpec.BooleanValue showcasePersistActions;
     private static ModConfigSpec.DoubleValue showcaseUploadMb;
@@ -50,6 +51,8 @@ public class ServerConfig {
                 .defineEnum("DefaultAppearanceMode", Mode.LOCAL);
         showcaseDefaultMaidMode = builder.comment("Initial appearance mode for Touhou maids without a saved choice")
                 .defineEnum("DefaultMaidAppearanceMode", Mode.VANILLA);
+        showcaseDefaultBotMode = builder.comment("Initial appearance mode for Carpet fake players without a saved choice")
+                .defineEnum("DefaultBotAppearanceMode", Mode.PUBLIC);
         showcaseUploads = builder.comment("Allow players to upload new public model packages")
                 .define("AllowUploads", DEFAULT_LIMITS.uploads());
         showcasePersistActions = builder.comment("Save and sync model animation state and configuration")
@@ -99,9 +102,13 @@ public class ServerConfig {
         return showcaseSpec == null || !showcaseSpec.isLoaded() ? Mode.VANILLA : showcaseDefaultMaidMode.get();
     }
 
-    public static void saveShowcaseSettings(LookProtocol.Limits limits, Mode defaultMode, Mode defaultMaidMode,
+    public static Mode getShowcaseDefaultBotMode() {
+        return showcaseSpec == null || !showcaseSpec.isLoaded() ? Mode.PUBLIC : showcaseDefaultBotMode.get();
+    }
+
+    public static void saveShowcaseSettings(LookProtocol.Limits limits, Mode defaultMode, Mode defaultMaidMode, Mode defaultBotMode,
                                             int publicLookExpiryDays, int maidDeathLookExpiryDays) {
-        if (!limits.valid() || defaultMode == null || defaultMaidMode == null
+        if (!limits.valid() || defaultMode == null || defaultMaidMode == null || defaultBotMode == null
                 || !LookProtocol.validPublicLookExpiry(publicLookExpiryDays)
                 || !LookProtocol.validMaidDeathLookExpiry(maidDeathLookExpiryDays)
                 || showcaseSpec == null || !showcaseSpec.isLoaded()) {
@@ -110,16 +117,17 @@ public class ServerConfig {
         LookProtocol.Limits previous = getShowcaseLimits();
         Mode previousMode = getShowcaseDefaultMode();
         Mode previousMaidMode = getShowcaseDefaultMaidMode();
+        Mode previousBotMode = getShowcaseDefaultBotMode();
         int previousExpiry = getPublicLookExpiryDays();
         int previousMaidExpiry = getMaidDeathLookExpiryDays();
         double previousMb = showcaseUploadMb.get();
         try {
             setShowcaseSettings(limits, (double) limits.maxUploadBytes() / BYTES_PER_MB, defaultMode,
-                    defaultMaidMode, publicLookExpiryDays, maidDeathLookExpiryDays);
+                    defaultMaidMode, defaultBotMode, publicLookExpiryDays, maidDeathLookExpiryDays);
             showcaseSpec.save();
         } catch (RuntimeException failure) {
             try {
-                setShowcaseSettings(previous, previousMb, previousMode, previousMaidMode, previousExpiry, previousMaidExpiry);
+                setShowcaseSettings(previous, previousMb, previousMode, previousMaidMode, previousBotMode, previousExpiry, previousMaidExpiry);
             } catch (RuntimeException rollbackFailure) {
                 failure.addSuppressed(rollbackFailure);
             }
@@ -128,9 +136,10 @@ public class ServerConfig {
     }
 
     private static void setShowcaseSettings(LookProtocol.Limits limits, double uploadMb, Mode defaultMode,
-                                             Mode defaultMaidMode, int publicLookExpiryDays, int maidDeathLookExpiryDays) {
+                                             Mode defaultMaidMode, Mode defaultBotMode, int publicLookExpiryDays, int maidDeathLookExpiryDays) {
         showcaseDefaultMode.set(defaultMode);
         showcaseDefaultMaidMode.set(defaultMaidMode);
+        showcaseDefaultBotMode.set(defaultBotMode);
         showcaseUploads.set(limits.uploads());
         showcaseUploadMb.set(uploadMb);
         showcaseUploadsGlobal.set(limits.uploadsGlobal());

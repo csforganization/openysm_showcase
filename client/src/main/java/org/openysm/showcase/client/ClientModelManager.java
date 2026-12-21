@@ -403,6 +403,11 @@ public class ClientModelManager {
         return catalog != null && catalog.modelIds().contains(id);
     }
 
+    /** Select by shared id, never by uploading a local source. The startup default has no catalog row. */
+    public static boolean isSharedModel(String id) {
+        return "default".equals(id) || BundledModels.contains(id) || isServerDirectoryModel(id);
+    }
+
     /** Read the exact picker source used to approve an outgoing LOOK package. */
     public static RawYsmModel readLocalShowcaseSource(String id, String expectedHash) throws java.io.IOException {
         var source = localShowcaseSource(id);

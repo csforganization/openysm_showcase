@@ -50,6 +50,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static org.openysm.showcase.publication.server.ShowcaseServer.send;
 
@@ -68,6 +69,7 @@ final class ShowcaseMaidServer {
     private final ShowcaseTransfers transfers;
     private final ShowcaseMotionStore motion;
     private final Function<UUID, Peer> peers;
+    private final Supplier<ShowcaseServer.Defaults> playerDefaults;
     private final Map<Peer, Editor> editors = new HashMap<>();
     // Only public saved looks can acquire playback. One binding per saved maid, including across reloads.
     private final Map<UUID, MaidPlayback> playback = new HashMap<>();
@@ -76,11 +78,13 @@ final class ShowcaseMaidServer {
 
     private record PendingRevival(UUID target, MaidDeath death, long retryAt, int attemptsLeft) {}
 
-    ShowcaseMaidServer(ShowcaseFiles files, ShowcaseTransfers transfers, ShowcaseMotionStore motion, Function<UUID, Peer> peers) {
+    ShowcaseMaidServer(ShowcaseFiles files, ShowcaseTransfers transfers, ShowcaseMotionStore motion,
+                       Function<UUID, Peer> peers, Supplier<ShowcaseServer.Defaults> playerDefaults) {
         this.files = files;
         this.transfers = transfers;
         this.motion = motion;
         this.peers = peers;
+        this.playerDefaults = playerDefaults;
     }
 
     void select(Peer peer, MaidSelect request) {
@@ -113,7 +117,7 @@ final class ShowcaseMaidServer {
         switch (request.action()) {
             case DIRECTORY -> directory(peer, maid, request, previous);
             case PLAYER_LOOK -> usePlayerLook(peer, editor, maid, request, previous);
-            case RESET -> save(peer, intent, maid, previous, blank(Mode.PUBLIC), "maid_restored");
+            case RESET -> result(peer, intent, false, "denied"); // Reserved legacy ordinal; never erase a publication.
             case VANILLA, LOCAL, PUBLIC -> {
                 Mode mode = switch (request.action()) {
                     case VANILLA -> Mode.VANILLA;
@@ -171,6 +175,17 @@ final class ShowcaseMaidServer {
             return;
         }
         Snapshot previous = files.saved.maidSnapshot(id);
+        if (request.revision() == 0) {
+            if (previous != null || defaultMode(maid) != Mode.PUBLIC) {
+                result(peer, intent, false, "stale");
+                return;
+            }
+            String model = playerDefaults.get().model();
+            String texture = directoryTexture(model, request.texture(), false);
+            if (texture == null) result(peer, intent, false, "invalid_texture");
+            else save(peer, intent, maid, null, new Entry(model, texture, null, null, null, Mode.PUBLIC), "maid_texture_changed");
+            return;
+        }
         if (!publicBody(previous)) {
             result(peer, intent, false, "unavailable");
             return;
@@ -184,7 +199,7 @@ final class ShowcaseMaidServer {
             result(peer, intent, false, "invalid_texture");
             return;
         }
-        Entry entry = previous.entry();
+        Entry entry = effectiveEntry(previous.entry());
         if (entry.body() == null) {
             String status = directoryTexture(entry.model(), request.texture(), false) == null ? "invalid_texture" : null;
             commitTexture(peer, editor, request, previous, state, maid, status);
@@ -218,7 +233,7 @@ final class ShowcaseMaidServer {
             result(peer, intent, false, status);
             return;
         }
-        if (!files.saved.putMaidTexture(id, previous, request.texture())) {
+        if (!files.saved.putMaidTexture(id, previous, effectiveEntry(previous.entry()).model(), request.texture())) {
             result(peer, intent, false, "appearance_save_failed");
             return;
         }
@@ -249,9 +264,9 @@ final class ShowcaseMaidServer {
             return;
         }
         if (previous != null && previous.entry().effectiveMaidMode() == Mode.PUBLIC && previous.entry().body() == null
-                && ServerModelManager.resolveLegacyDirectoryId(previous.entry().model()).equals(model)) {
+                && ServerModelManager.resolveLegacyDirectoryId(effectiveEntry(previous.entry()).model()).equals(model)) {
             binding(maid, previous);
-            if (!files.saved.putMaidTexture(maid.getUUID(), previous, texture)) {
+            if (!files.saved.putMaidTexture(maid.getUUID(), previous, model, texture)) {
                 result(peer, intent, false, "appearance_save_failed");
                 return;
             }
@@ -314,7 +329,7 @@ final class ShowcaseMaidServer {
     }
 
     private static Mode defaultMode(LivingEntity subject) {
-        return subject instanceof ServerPlayer ? Mode.VANILLA : ServerConfig.getShowcaseDefaultMaidMode();
+        return subject instanceof ServerPlayer ? ServerConfig.getShowcaseDefaultBotMode() : ServerConfig.getShowcaseDefaultMaidMode();
     }
 
     private static boolean publicMode(LivingEntity subject, @Nullable Snapshot current) {
@@ -325,17 +340,12 @@ final class ShowcaseMaidServer {
 
     private void save(Peer peer, long intent, LivingEntity maid, @Nullable Snapshot previous, Entry entry, String status) {
         UUID id = maid.getUUID();
-        // A temporary bot restored to its empty default must not permanently occupy a saved-look slot.
-        // Switching to vanilla with a saved body still preserves it, as for maids.
-        boolean emptyDefault = maid instanceof ServerPlayer && entry.model().isEmpty() && entry.effectiveMaidMode() == Mode.VANILLA;
-        boolean saved = emptyDefault ? previous == null || previous.entry().carpetBot() && files.saved.removeMaid(id)
-                : files.saved.putMaid(id, maid instanceof ServerPlayer ? entry.forBot() : entry);
-        if (!saved) {
+        // Even an explicit Vanilla choice without a body must survive later changes of server policy.
+        if (!files.saved.putMaid(id, maid instanceof ServerPlayer ? entry.forBot() : entry)) {
             result(peer, intent, false, "appearance_save_failed");
             return;
         }
         Snapshot current = files.saved.maidSnapshot(id);
-        if (current == null && previous != null) broadcast(maid, new MaidGone(id, liveRevision(id, previous)), peer, true);
         committed(id, previous, current);
         broadcast(maid, appearance(maid, current), peer, true);
         result(peer, intent, true, status);
@@ -395,14 +405,6 @@ final class ShowcaseMaidServer {
             // The saved entry retains the body. Transfers hold live content references.
             transfers.release(content);
         }
-    }
-
-    String restore(MinecraftServer server, UUID id) {
-        Snapshot previous = files.saved.maidSnapshot(id);
-        if (previous == null || previous.entry().carpetBot()) return "unavailable";
-        if (!files.saved.removeMaid(id)) return "appearance_save_failed";
-        finishRetirement(server, id, previous);
-        return "maid_restored";
     }
 
     private void expire(MinecraftServer server, MaidDeath death, long now, int days) {
@@ -513,10 +515,18 @@ final class ShowcaseMaidServer {
     }
 
     void catalogChanged(MinecraftServer server) {
+        refreshDirectory(server, false);
+    }
+
+    void defaultsChanged(MinecraftServer server) {
+        refreshDirectory(server, true);
+    }
+
+    private void refreshDirectory(MinecraftServer server, boolean defaultsOnly) {
         for (var saved : files.saved.maidSnapshots().entrySet()) {
             Snapshot snapshot = saved.getValue();
             Entry entry = snapshot.entry();
-            if (entry.effectiveMaidMode() != Mode.PUBLIC || entry.model().isEmpty() || entry.body() != null) continue;
+            if (entry.effectiveMaidMode() != Mode.PUBLIC || defaultsOnly && !entry.model().isEmpty() || entry.body() != null) continue;
             MaidPlayback current = playback.get(saved.getKey());
             if (current != null && (!publicBody(snapshot) || !Objects.equals(current.scope, scope(saved.getKey(), entry)))) {
                 motion.clearAction(current.scope);
@@ -768,9 +778,17 @@ final class ShowcaseMaidServer {
         return ShowcaseServer.directoryTexture(resolved, texture, allowDefault);
     }
 
+    // A mode-only record follows the player default until a model or a specific texture is chosen.
+    // Never substitute the default for a missing blob or an unavailable directory selection.
+    private Entry effectiveEntry(Entry saved) {
+        if (!saved.model().isEmpty() || saved.effectiveMaidMode() != Mode.PUBLIC) return saved;
+        var defaults = playerDefaults.get();
+        return new Entry(defaults.model(), defaults.texture(), null, null, null, Mode.PUBLIC, saved.carpetBot());
+    }
+
     private boolean publicBody(Snapshot snapshot) {
         if (snapshot == null || snapshot.awaitingMaidRevival()) return false;
-        Entry entry = snapshot.entry();
+        Entry entry = effectiveEntry(snapshot.entry());
         return entry.effectiveMaidMode() == Mode.PUBLIC && !entry.model().isEmpty()
                 && (entry.body() == null ? directoryTexture(entry.model(), entry.texture(), false) != null
                 : files.usableSavedPath(files.saved.packagePath(entry.blob())));
@@ -795,8 +813,8 @@ final class ShowcaseMaidServer {
         return current;
     }
 
-    private static @Nullable ShowcaseMotionStore.Scope scope(UUID id, Entry entry) {
-        var body = ShowcaseMotionStore.body(entry);
+    private @Nullable ShowcaseMotionStore.Scope scope(UUID id, Entry entry) {
+        var body = ShowcaseMotionStore.body(effectiveEntry(entry));
         return body == null ? null : new ShowcaseMotionStore.Scope(id, true, body);
     }
 
@@ -827,7 +845,7 @@ final class ShowcaseMaidServer {
                     entry.effectiveMaidMode(), Playback.EMPTY);
         }
         MaidPlayback state = binding(maid, snapshot);
-        return appearance(maid, entry, state.revision, state.snapshot());
+        return appearance(maid, effectiveEntry(entry), state.revision, state.snapshot());
     }
 
     private void publishTexture(LivingEntity maid, Snapshot snapshot, Peer actor) {

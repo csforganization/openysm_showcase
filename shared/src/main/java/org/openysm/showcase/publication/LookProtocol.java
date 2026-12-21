@@ -265,6 +265,34 @@ public final class LookProtocol {
         @Override public Type<BotTarget> type() { return TYPE; }
     }
 
+    // Optional extension. Never append to a Policy, ManagerPage or ChangeLimits on a frozen channel.
+    public record BotPolicy(Mode mode) implements CustomPacketPayload {
+        public static final Type<BotPolicy> TYPE = new Type<>(Identifier.fromNamespaceAndPath(
+                OpenYsmShowcase.MOD_ID, "carpet_policy_v1"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, BotPolicy> CODEC = StreamCodec.of(
+                (buf, policy) -> buf.writeEnum(policy.mode), buf -> {
+                    var policy = new BotPolicy(buf.readEnum(Mode.class));
+                    exact(buf);
+                    return policy;
+                });
+        @Override public Type<BotPolicy> type() { return TYPE; }
+    }
+
+    public record BotSettings(Mode expected, Mode mode, ChangeLimits change) implements CustomPacketPayload {
+        public static final Type<BotSettings> TYPE = new Type<>(Identifier.fromNamespaceAndPath(
+                OpenYsmShowcase.MOD_ID, "carpet_settings_v1"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, BotSettings> CODEC = StreamCodec.of((buf, settings) -> {
+            buf.writeEnum(settings.expected);
+            buf.writeEnum(settings.mode);
+            writeRequest(buf, settings.change);
+        }, buf -> {
+            Mode expected = buf.readEnum(Mode.class), mode = buf.readEnum(Mode.class);
+            if (!(readRequest(buf) instanceof ChangeLimits change)) throw new IllegalArgumentException("Expected settings");
+            return new BotSettings(expected, mode, change);
+        });
+        @Override public Type<BotSettings> type() { return TYPE; }
+    }
+
     public record ToClient(Reply message) implements CustomPacketPayload {
         public static final Type<ToClient> TYPE = new Type<>(Identifier.fromNamespaceAndPath(OpenYsmShowcase.MOD_ID, "appearance_v" + VERSION + "_s2c"));
         public static final StreamCodec<RegistryFriendlyByteBuf, ToClient> CODEC = StreamCodec.of(

@@ -1,11 +1,5 @@
 package org.openysm.showcase.publication.server;
 
-import com.mojang.brigadier.builder.LiteralArgumentBuilder;
-import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.commands.Commands;
-import net.minecraft.commands.SharedSuggestionProvider;
-import net.minecraft.commands.arguments.UuidArgument;
-import net.minecraft.network.chat.Component;
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.MaidIntegration;
 import org.openysm.showcase.capability.ModelInfoCapability;
@@ -73,6 +67,7 @@ public final class ShowcaseServer {
     private Limits limits = ServerConfig.getShowcaseLimits();
     private Mode defaultMode = ServerConfig.getShowcaseDefaultMode();
     private Mode defaultMaidMode = ServerConfig.getShowcaseDefaultMaidMode();
+    private Mode defaultBotMode = ServerConfig.getShowcaseDefaultBotMode();
     private int publicLookExpiryDays = ServerConfig.getPublicLookExpiryDays();
     private int maidDeathLookExpiryDays = ServerConfig.getMaidDeathLookExpiryDays();
     private Defaults defaults = currentDefaults();
@@ -87,13 +82,19 @@ public final class ShowcaseServer {
         this.files = files;
         this.transfers = new ShowcaseTransfers(new TransferHost(), files);
         this.motion = new ShowcaseMotionStore(files.saved.directory, limits.persistActions());
-        this.maids = new ShowcaseMaidServer(files, transfers, motion, this::peer);
+        this.maids = new ShowcaseMaidServer(files, transfers, motion, this::peer, () -> defaults);
     }
 
     public static void register() {
         ServerPlayNetworking.registerGlobalReceiver(ToServer.TYPE, (packet, context) -> {
             ShowcaseServer state = SERVERS.get(context.server());
             if (state != null) state.receive(context.player(), packet.message(), Dialect.CURRENT);
+        });
+        ServerPlayNetworking.registerGlobalReceiver(BotSettings.TYPE, (packet, context) -> {
+            ShowcaseServer state = SERVERS.get(context.server());
+            if (state != null && ServerPlayNetworking.canSend(context.player(), BotPolicy.TYPE)) {
+                state.receive(context.player(), packet.change(), Dialect.CURRENT, packet);
+            }
         });
         ServerPlayNetworking.registerGlobalReceiver(V19ToServer.TYPE, (packet, context) -> {
             ShowcaseServer state = SERVERS.get(context.server());
@@ -180,31 +181,6 @@ public final class ShowcaseServer {
         if (state != null) state.maids.revive(state.server, maid, subject, token, ServerConfig.getMaidDeathLookExpiryDays());
     }
 
-    /** Allows an operator to retire a saved look even after the maid has been permanently removed. */
-    public static void addMaidCommands(LiteralArgumentBuilder<CommandSourceStack> root) {
-        if (!MaidIntegration.supported()) return;
-        root.then(Commands.literal("maid").requires(source -> Commands.LEVEL_ADMINS.check(source.permissions()))
-                .then(Commands.literal("restore")
-                .then(Commands.argument("maid", UuidArgument.uuid()).suggests((context, builder) -> {
-                    ShowcaseServer state = SERVERS.get(context.getSource().getServer());
-                    if (state == null) return builder.buildFuture();
-                    return SharedSuggestionProvider.suggest(state.files.saved.maidSnapshots().entrySet().stream()
-                            .filter(saved -> !saved.getValue().entry().carpetBot())
-                            .map(saved -> saved.getKey().toString()), builder);
-                }).executes(context -> {
-                    var source = context.getSource();
-                    ShowcaseServer state = SERVERS.get(source.getServer());
-                    String result = state == null ? "unavailable" : state.maids.restore(source.getServer(), UuidArgument.getUuid(context, "maid"));
-                    Component feedback = Component.translatable("gui.openysm_showcase.showcase.status." + result);
-                    if (!result.equals("maid_restored")) {
-                        source.sendFailure(feedback);
-                        return 0;
-                    }
-                    source.sendSuccess(() -> feedback, true);
-                    return 1;
-                }))));
-    }
-
     /** Called by the existing server model commands after they mutate forced model state. */
     public static void legacyOverrideChanged(ServerPlayer player) {
         ShowcaseServer state = SERVERS.get(player.level().getServer());
@@ -262,6 +238,10 @@ public final class ShowcaseServer {
     }
 
     private void receive(ServerPlayer player, Request request, Dialect dialect) {
+        receive(player, request, dialect, null);
+    }
+
+    private void receive(ServerPlayer player, Request request, Dialect dialect, @Nullable BotSettings bots) {
         if (!available() || CarpetBots.fake(player) || !canSend(player, dialect) || player.connection.player != player
                 || server.getPlayerList().getPlayer(player.getUUID()) != player) return;
         Peer peer = peers.get(player.getUUID());
@@ -305,10 +285,10 @@ public final class ShowcaseServer {
             case Cosmetics cosmetics -> cosmetics(peer, cosmetics, now);
             case RunModelEvent event -> { if (peer.eventRate.take(now)) relayModelEvent(peer, event); }
             case RunFormAction action -> { if (peer.eventRate.take(now)) relayFormAction(peer, action); }
-            case Manager manager -> manage(peer, manager.page(), manager.requestId(), request, now);
+            case Manager manager -> manage(peer, manager.page(), manager.requestId(), request, now, null);
             case Inspect inspect -> inspect(peer, inspect, now);
-            case ChangeLimits change -> manage(peer, change.page(), change.requestId(), request, now);
-            case Revoke revoke -> manage(peer, revoke.page(), revoke.requestId(), request, now);
+            case ChangeLimits change -> manage(peer, change.page(), change.requestId(), request, now, bots);
+            case Revoke revoke -> manage(peer, revoke.page(), revoke.requestId(), request, now, null);
             case Hello ignored -> { }
         }
     }
@@ -888,6 +868,7 @@ public final class ShowcaseServer {
         Defaults currentDefaults = currentDefaults();
         if (!defaults.equals(currentDefaults)) {
             defaults = currentDefaults;
+            maids.defaultsChanged(server);
             for (Peer peer : peers.values()) {
                 sendPolicy(peer);
                 if (peer.kind == Kind.DEFAULT) {
@@ -902,15 +883,16 @@ public final class ShowcaseServer {
         Limits current = ServerConfig.getShowcaseLimits();
         Mode initial = ServerConfig.getShowcaseDefaultMode();
         Mode initialMaid = ServerConfig.getShowcaseDefaultMaidMode();
+        Mode initialBot = ServerConfig.getShowcaseDefaultBotMode();
         int expiry = ServerConfig.getPublicLookExpiryDays();
         int maidExpiry = ServerConfig.getMaidDeathLookExpiryDays();
-        if (!limits.equals(current) || defaultMode != initial || defaultMaidMode != initialMaid
+        if (!limits.equals(current) || defaultMode != initial || defaultMaidMode != initialMaid || defaultBotMode != initialBot
                 || publicLookExpiryDays != expiry || maidDeathLookExpiryDays != maidExpiry) {
-            applySettings(current, initial, initialMaid, expiry, maidExpiry);
+            applySettings(current, initial, initialMaid, initialBot, expiry, maidExpiry);
         }
     }
 
-    private void manage(Peer peer, int page, long requestId, Request request, long now) {
+    private void manage(Peer peer, int page, long requestId, Request request, long now, @Nullable BotSettings bots) {
         if (requestId <= 0 || !peer.managerRate.take(now)) return;
         if (!operator(peer)) {
             sendPolicy(peer);
@@ -920,14 +902,14 @@ public final class ShowcaseServer {
         }
         refreshSettings();
         String status = switch (request) {
-            case ChangeLimits change -> changeSettings(peer, change);
+            case ChangeLimits change -> changeSettings(peer, change, bots);
             case Revoke revoke -> revoke(peer, revoke);
             default -> "ok";
         };
         managerPage(peer, page, requestId, status);
     }
 
-    private String changeSettings(Peer actor, ChangeLimits change) {
+    private String changeSettings(Peer actor, ChangeLimits change, @Nullable BotSettings bots) {
         Limits requested = change.limits();
         int requestedExpiry = change.publicLookExpiryDays();
         int requestedMaidExpiry = change.maidDeathLookExpiryDays();
@@ -937,21 +919,25 @@ public final class ShowcaseServer {
             return "invalid_limits";
         }
         if (!limits.equals(change.expected()) || defaultMode != change.expectedMode()
+                || bots != null && defaultBotMode != bots.expected()
                 || defaultMaidMode != change.expectedMaidMode() || publicLookExpiryDays != change.expectedPublicLookExpiryDays()
                 || maidDeathLookExpiryDays != change.expectedMaidDeathLookExpiryDays()) return "limits_changed";
+        // Clients using the original settings frame cannot edit or reset the bot policy.
+        Mode requestedBot = bots == null ? defaultBotMode : bots.mode();
         try {
-            ServerConfig.saveShowcaseSettings(requested, change.defaultMode(), change.defaultMaidMode(), requestedExpiry, requestedMaidExpiry);
+            ServerConfig.saveShowcaseSettings(requested, change.defaultMode(), change.defaultMaidMode(), requestedBot,
+                    requestedExpiry, requestedMaidExpiry);
         } catch (RuntimeException e) {
             OpenYsmShowcase.LOGGER.warn("[Showcase] Operator {} could not save Showcase settings", actor.id, e);
             return "save_failed";
         }
-        OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} changed player default to {}, maid default to {}, player expiry to {} days, maid death expiry to {} days, and limits to {}",
-                actor.id, change.defaultMode(), change.defaultMaidMode(), requestedExpiry, requestedMaidExpiry, requested);
-        applySettings(requested, change.defaultMode(), change.defaultMaidMode(), requestedExpiry, requestedMaidExpiry);
+        OpenYsmShowcase.LOGGER.info("[Showcase] Operator {} changed player default to {}, maid default to {}, bot default to {}, player expiry to {} days, maid death expiry to {} days, and limits to {}",
+                actor.id, change.defaultMode(), change.defaultMaidMode(), requestedBot, requestedExpiry, requestedMaidExpiry, requested);
+        applySettings(requested, change.defaultMode(), change.defaultMaidMode(), requestedBot, requestedExpiry, requestedMaidExpiry);
         return "updated";
     }
 
-    private void applySettings(Limits next, Mode initial, Mode initialMaid, int expiryDays, int maidExpiryDays) {
+    private void applySettings(Limits next, Mode initial, Mode initialMaid, Mode initialBot, int expiryDays, int maidExpiryDays) {
         boolean limitsChanged = !limits.equals(next);
         limits = next;
         if (!next.persistActions() && motion.enabled()) {
@@ -962,6 +948,7 @@ public final class ShowcaseServer {
         motion.setEnabled(next.persistActions());
         defaultMode = initial;
         defaultMaidMode = initialMaid;
+        defaultBotMode = initialBot;
         maidDeathLookExpiryDays = maidExpiryDays;
         if (publicLookExpiryDays != expiryDays) {
             publicLookExpiryDays = expiryDays;
@@ -1109,7 +1096,11 @@ public final class ShowcaseServer {
     }
 
     private void sendPolicy(Peer peer) {
-        send(peer, new Policy(files.scope, limits, defaults.model, defaults.texture, operator(peer), defaultMode, peer.maidModels, defaultMaidMode));
+        if (send(peer, new Policy(files.scope, limits, defaults.model, defaults.texture, operator(peer), defaultMode,
+                peer.maidModels, defaultMaidMode)) && peer.dialect == Dialect.CURRENT
+                && ServerPlayNetworking.canSend(peer.player(), BotPolicy.TYPE)) {
+            ServerPlayNetworking.send(peer.player(), new BotPolicy(defaultBotMode));
+        }
     }
 
     private Appearance appearance(Peer peer) {
@@ -1247,7 +1238,7 @@ public final class ShowcaseServer {
                 ? new Defaults(config.getLeft(), config.getRight()) : new Defaults("default", "default");
     }
 
-    private record Defaults(String model, String texture) {}
+    record Defaults(String model, String texture) {}
 
     private record ActiveInspection(long id, UUID owner, ShowcaseSavedLooks.Snapshot saved) {}
 

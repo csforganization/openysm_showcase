@@ -39,6 +39,7 @@ public final class CarpetProbe implements ClientModInitializer {
     private ShowcaseMaidClient.Target target;
     private ShowcaseMaidClient.Target neighbor;
     private final CarpetAudience audience = new CarpetAudience();
+    private final CarpetDefaults defaults = new CarpetDefaults();
 
     public static void drawn(RemotePlayer bot, int outline) {
         if (outline == 0xFFFFCC55) outlined = bot;
@@ -78,6 +79,7 @@ public final class CarpetProbe implements ClientModInitializer {
             case 0 -> {
                 check(!CarpetTargets.isBot(client.player) && !ShowcaseMaidClient.canEdit(bot), "Non-OP allowed or real user targeted");
                 Signals.write("bot-protected", bot.getUUID().toString());
+                Signals.write("bot-neighbor", side.getUUID().toString());
             }
             case 1 -> {
                 if (!Signals.has("observed-op") || !ShowcaseMaidClient.canEdit(bot) || !ShowcaseMaidClient.canEdit(side) || screen != null) return;
@@ -87,16 +89,16 @@ public final class CarpetProbe implements ClientModInitializer {
             case 2 -> {
                 if (!(screen instanceof MaidModelScreen)) return;
                 target = pickerTarget(screen, bot);
-                check(target != null && target.isBot() && target.canShare() && target.mode() == Mode.VANILLA, "Wrong picker binding");
-                request = target.setMode(Mode.PUBLIC);
+                check(target.isBot() && target.canShare() && target.mode() == Mode.PUBLIC && target.inheritsDefaultMode(), "Wrong picker binding");
+                screen.onClose();
             }
             case 3 -> {
-                if (ShowcaseMaidClient.pending(request)) return;
-                check(target.mode() == Mode.PUBLIC, ShowcaseMaidClient.status(request));
+                aim(client, bot);
+                if (!defaults.exercise(bot, side, target)) return;
+                client.player.lookAt(EntityAnchorArgument.Anchor.EYES, client.player.position().add(0, 1, -5));
                 String source = ClientModelCatalog.localKey("probe-body");
                 String hash = ClientModelManager.localShowcaseSourceHash(source);
                 if (hash == null) return;
-                screen.onClose();
                 request = target.selectModel(source, "surface", hash);
             }
             case 4 -> {
@@ -117,7 +119,13 @@ public final class CarpetProbe implements ClientModInitializer {
                     if (wheelTicks == 60) { target.toggleLock(); wheelTicks++; }
                     return;
                 }
-                if (screen != null || !client.mouseHandler.isMouseGrabbed()) return;
+                if (screen != null) return;
+                if (!client.mouseHandler.isMouseGrabbed()) {
+                    // Closing a second window in Xvfb may not return mouse focus to the owner.
+                    glfwFocusWindow(client.getWindow().handle());
+                    client.mouseHandler.grabMouse();
+                    return;
+                }
                 aim(client, bot);
                 key(client, GLFW_KEY_LEFT_SHIFT, GLFW_PRESS);
             }
@@ -169,7 +177,7 @@ public final class CarpetProbe implements ClientModInitializer {
                 check(target.currentTexture().equals("accent") && target.locked()
                         && ShowcaseMaidClient.playback(bot).action().equals("extra2"), "Texture change lost playback");
                 neighbor = ShowcaseMaidClient.bind(side);
-                check(neighbor != null && neighbor.mode() == Mode.VANILLA, "Edited neighboring bot");
+                check(neighbor != null && neighbor.mode() == Mode.PUBLIC && neighbor.inheritsDefaultMode(), "Edited neighboring bot");
                 request = neighbor.setMode(Mode.LOCAL);
             }
             case 13 -> {
@@ -180,12 +188,12 @@ public final class CarpetProbe implements ClientModInitializer {
             case 14 -> {
                 check(ShowcaseMaidClient.status(request).equals("maid_local_applied"), ShowcaseMaidClient.status(request));
                 if (neighbor.currentLook() == null) return;
-                request = neighbor.restoreDefault();
+                request = neighbor.setMode(Mode.VANILLA);
             }
             case 15 -> {
                 if (ShowcaseMaidClient.pending(request)) return;
                 check(neighbor.mode() == Mode.VANILLA && neighbor.currentLook() == null && neighbor.hasLocalOverride(),
-                        "Empty default failed to retire or erased the private selection");
+                        "Vanilla erased the private selection");
                 check(wheel(screen, bot), "Neighbor update closed wheel");
                 Signals.write("bot-wheel", "ready");
             }
@@ -205,7 +213,7 @@ public final class CarpetProbe implements ClientModInitializer {
             case 19 -> {
                 if (ShowcaseMaidClient.peekLook(bot) == null) return;
                 check(bot != outlined && !target.active() && !ShowcaseMaidClient.canEdit(bot), "Rebound a stale target");
-                Signals.write("bot-pass", "Carpet: non-OP denied, OP skin/upload/off-camera wheel/extra2/lock/outline/Z, "
+                Signals.write("bot-pass", "Carpet: public default, OP changes/stale check, builtin draws, non-OP denied, OP skin/upload/off-camera wheel/extra2/lock/outline/Z, "
                         + "texture, adjacent local bot, restore, revocation, denied packet, re-track OK; GCA click="
                         + Signals.has("test-gca"));
             }

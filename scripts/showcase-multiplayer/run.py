@@ -403,6 +403,7 @@ def main():
     parser.add_argument("--free-camera-smoke", action="store_true",
                         help="With --release-smoke and --cfs-mods, replay Tweakeroo free camera and vanilla F5.")
     parser.add_argument("--carpet-mod", type=Path, help="With --release-smoke, test ordinary Carpet bots on a dedicated server.")
+    parser.add_argument("--carpet-model", type=Path, help="Also switch to a supplied local .ysm on a bot; do not distribute the file.")
     parser.add_argument("--gca-mod", type=Path, help="With --carpet-mod, also open and click the real GCA inventory.")
     parser.add_argument("--carpet-audience", nargs="?", const="default", choices=("default", "persist"),
                         help="With --carpet-mod, test observers, real login, shadow and restart (persist: save actions).")
@@ -476,6 +477,8 @@ def main():
         parser.error("--gca-mod requires --carpet-mod")
     if args.carpet_audience and not args.carpet_mod:
         parser.error("--carpet-audience requires --carpet-mod")
+    if args.carpet_model and (not args.carpet_mod or args.carpet_model.suffix.lower() != '.ysm'):
+        parser.error("--carpet-model requires --carpet-mod and a .ysm file")
     if args.compat_pair and (not args.release_smoke or args.cfs_mods):
         parser.error("--compat-pair requires a standalone --release-smoke")
     if args.free_camera_smoke and not (args.release_smoke and args.cfs_mods):
@@ -758,6 +761,11 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
     if args.carpet_mod:
         from scenario import make_model
         make_model(visitor, name='probe-body', with_action=True, alternate_texture=True, size=32)
+        if args.carpet_model:
+            source = args.carpet_model.resolve(strict=True)
+            shutil.copyfile(source, visitor / 'config/openysm_showcase_client/models/custom' / source.name)
+            marker(signals, 'carpet-model', source.name)
+            print('Reported bot model SHA-256:', hashlib.sha256(source.read_bytes()).hexdigest(), flush=True)
     if args.compat_pair:
         seed_compatibility(host, signals, args.compat_pair, java_options[0], javac, seed_core, work)
         from scenario import make_model
@@ -809,7 +817,7 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
                                  "--assetsDir", str(assets), "--graphicsBackend", "opengl", "--width", "640", "--height", "480",
                                  "--quickPlayMultiplayer", "127.0.0.1:25565"], directory, log, {**env, "DISPLAY": display})
 
-        def audience_client(name, observe=False, expect_idle=False):
+        def audience_client(name, observe=False, expect_idle=False, reported=False):
             directory = work / name
             setup_instance(directory, [client_mod, fixture, *client_extras])
             shutil.copyfile(visitor / "options.txt", directory / "options.txt")
@@ -817,6 +825,8 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
             channel.mkdir()
             if observe:
                 marker(channel, "observe", f"{bot} {model}")
+                if reported:
+                    marker(channel, 'reported')
                 if expect_idle:
                     marker(channel, "expect-idle")
             else:
@@ -866,6 +876,19 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
             if (signals / "observed-op").read_text() != str(profile) or not has_log(f"Made {account} a server operator"):
                 raise RuntimeError("The same connected player did not receive administrator commands")
             extra_report = ""
+            if args.carpet_model:
+                wait_for('owner drawing the supplied public bot body', (signals / 'bot-reported').is_file, watch, args.timeout)
+                bot = uuid.UUID((signals / 'bot-protected').read_text())
+                model = (signals / 'bot-reported').read_text()
+                if not re.fullmatch(r'showcase:[0-9a-f]{64}', model):
+                    raise RuntimeError('Expected a custom LOOK for the supplied file')
+                if args.carpet_audience:
+                    observer = audience_client('ModelViewer', observe=True, reported=True)
+                    console(f'execute at {account} run tp ModelViewer ~-2 ~ ~1')
+                    wait_for('observer drawing the supplied bot body', (observer / 'draw-reported').is_file, watch, args.timeout)
+                    finish_client(observer)
+                print(f'Reported bot submitted: {model}, separate observer={bool(args.carpet_audience)}', flush=True)
+                marker(signals, 'reported-ready')
             if args.carpet_audience:
                 wait_for("published locked bot", (signals / "bot-surface").is_file, watch, args.timeout)
                 bot = uuid.UUID((signals / "bot-protected").read_text())
@@ -921,7 +944,12 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
                 bot = uuid.UUID((signals / 'bot-protected').read_text())
                 record = records / f'maid-{bot}.json'
                 saved = json.loads(record.read_text())
-                expected = {record}
+                side = uuid.UUID((signals / 'bot-neighbor').read_text())
+                neighbor = records / f'maid-{side}.json'
+                other = json.loads(neighbor.read_text())
+                if other.get('carpetBot') is not True or other.get('maidMode') != 'VANILLA' or other.get('model') != '':
+                    raise RuntimeError('The explicit vanilla preference was not preserved independently')
+                expected = {record, neighbor}
                 if persist:
                     motion = records / 'motion.json'
                     expected.add(motion)
@@ -931,8 +959,8 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
                         raise RuntimeError('Saved loop was not bound to the correct controlled entity and LOOK')
                 if (set(records.glob('*.json')) != expected or saved.get('carpetBot') is not True
                         or saved.get('maidMode') != 'PUBLIC' or saved.get('texture') != 'accent'):
-                    raise RuntimeError('Unexpected saved bot appearance or stale record for the restored neighbor')
-                extra_report += 'Only the intended public bot record remained after shutdown.\n'
+                    raise RuntimeError('Unexpected saved bot appearance or extra records')
+                extra_report += 'Shutdown preserved one public bot and one explicit vanilla preference.\n'
             if args.carpet_audience:
                 server_log = work / "release-restarted.log"
                 server_process = start(stack, server_command, host, server_log, env, stdin=subprocess.PIPE)
