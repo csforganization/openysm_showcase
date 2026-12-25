@@ -22,7 +22,7 @@ import java.lang.reflect.Proxy;
 /** Optional binding to the native client API of the version checked by MaidIntegration. */
 public final class MaidPanel {
     private static final String NATIVE = "com.github.tartaricacid.touhoulittlemaid.";
-    private static final Identifier ATLAS = Identifier.fromNamespaceAndPath(MaidIntegration.MOD_ID,
+    private static final Identifier ATLAS = Identifier.fromNamespaceAndPath(MaidIntegration.NAMESPACE,
             "textures/gui/maid_gui_button.png");
     private static Constructor<? extends CustomPacketPayload> openGui;
 
@@ -44,7 +44,7 @@ public final class MaidPanel {
             Method add = init.getMethod("addButton", String.class, AbstractWidget.class);
             if (onInit.getReturnType() != void.class || add.getReturnType() != void.class
                     || left.getReturnType() != int.class || top.getReturnType() != int.class) {
-                throw new NoSuchMethodException("Unexpected Tsumugi maid GUI event signature");
+                throw new NoSuchMethodException("Unexpected Liequan maid GUI event signature");
             }
             var imageButton = Class.forName(NATIVE + "client.gui.widget.button.TouhouImageButton")
                     .asSubclass(Button.class).getConstructor(int.class, int.class, int.class, int.class,
@@ -82,7 +82,7 @@ public final class MaidPanel {
             ((Event<Object>) event.getField("INIT").get(null)).register(listener);
             openGui = packet;
         } catch (ReflectiveOperationException | ClassCastException | LinkageError e) {
-            OpenYsmShowcase.LOGGER.warn("Could not bind the Tsumugi maid GUI API", e);
+            OpenYsmShowcase.LOGGER.warn("Could not bind the Liequan maid GUI API", e);
         }
     }
 
@@ -106,7 +106,7 @@ public final class MaidPanel {
             ClientPlayNetworking.send(payload);
             return true;
         } catch (ReflectiveOperationException | LinkageError e) {
-            OpenYsmShowcase.LOGGER.warn("Could not reopen the Tsumugi maid menu", e);
+            OpenYsmShowcase.LOGGER.warn("Could not reopen the Liequan maid menu", e);
             return false;
         }
     }

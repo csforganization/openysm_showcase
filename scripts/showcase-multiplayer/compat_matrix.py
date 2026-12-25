@@ -2,6 +2,7 @@
 """Run the isolated release-smoke client/server compatibility matrix."""
 
 import argparse
+from hashlib import sha256
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 import subprocess
@@ -21,11 +22,31 @@ DEFAULT_SERVERS = {
 }
 
 
+# Formal releases since v17. The client and server changed dialects at different times.
+RELEASE_DIALECTS = {
+    "1.2.0": (17, 17), "1.2.1": (17, 17), "1.2.2": (17, 19),
+    "1.2.3": (19, 20), "1.2.4": (20, 20), "1.2.5": (20, 20),
+}
+
+
+def archived(side, version):
+    folder = "showcase-1.2.0" if (side, version) == ("client", "1.2.0") else f"showcase-{side}-{version}"
+    suffix = "-linux-x64" if side == "server" else ""
+    path = RELEASES / folder / f"openysm-showcase-{side}-fabric-{version}+mc26.2{suffix}.jar"
+    checksums = {name: digest for digest, name in (line.split(maxsplit=1)
+                 for line in (path.parent / "SHA256SUMS").read_text().splitlines() if line)}
+    if sha256(path.read_bytes()).hexdigest() != checksums[path.name]:
+        raise ValueError(f"Release checksum mismatch: {path}")
+    return path
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client-v20", type=Path, help="Showcase v20 client JAR")
     parser.add_argument("--server-v20", type=Path, help="Showcase v20 Linux x64 server JAR")
     subset = parser.add_mutually_exclusive_group()
+    subset.add_argument("--all-releases", action="store_true",
+                        help="Check both candidate sides against every v17+ formal release and each other")
     subset.add_argument("--legacy-only", action="store_true", help="Run only the four archived v17/v19 combinations")
     subset.add_argument("--candidate-only", action="store_true", help="Run the five pairs involving a new artifact")
     parser.add_argument("--max-workers", type=int, default=2, help="Parallel isolated JVM pairs (default: 2)")
@@ -50,6 +71,16 @@ def main():
 
     cases = [(client, server) for client in clients for server in servers
              if not args.candidate_only or 20 in (client, server)]
+    client_dialect = {key: key for key in clients}
+    server_dialect = {key: key for key in servers}
+    if args.all_releases:
+        cases = [(20, 20)]
+        for version, (reader, writer) in RELEASE_DIALECTS.items():
+            clients[version] = archived("client", version)
+            servers[version] = archived("server", version)
+            client_dialect[version], server_dialect[version] = reader, writer
+            cases.extend([(20, version), (version, 20)])
+
     shared = [sys.executable, '-B', str(RUNNER)]
     if args.gradle_home:
         shared += ["--gradle-home", str(args.gradle_home)]
@@ -63,7 +94,7 @@ def main():
         client, server = pair
         label = f"c{client}-s{server}"
         command = [*shared, "--mod", str(clients[client]), "--server-mod", str(servers[server]),
-                   "--release-smoke", "--compat-pair", label]
+                   "--release-smoke", "--compat-pair", f"c{client_dialect[client]}-s{server_dialect[server]}"]
         print(f"START {label}: client={clients[client].name}; server={servers[server].name}", flush=True)
         result = subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         return label, result.returncode, result.stdout

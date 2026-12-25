@@ -1,5 +1,6 @@
 package org.openysm.showcase.publication.server;
 
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.MaidDeathFilm;
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.MaidIntegration;
 import org.openysm.showcase.capability.ModelInfoCapability;
@@ -86,6 +87,7 @@ public final class ShowcaseServer {
     }
 
     public static void register() {
+        MaidDeathFilm.register();
         ServerPlayNetworking.registerGlobalReceiver(ToServer.TYPE, (packet, context) -> {
             ShowcaseServer state = SERVERS.get(context.server());
             if (state != null) state.receive(context.player(), packet.message(), Dialect.CURRENT);
@@ -167,12 +169,22 @@ public final class ShowcaseServer {
         });
     }
 
-    /** Called only for the film emitted by Tsumugi's actual death/tombstone path. */
+    /** Called only for the film emitted by Liequan's actual death/tombstone path. */
     public static UUID maidDeathFilmToken(TamableAnimal maid) {
         if (!(maid.level() instanceof ServerLevel level) || !MaidIntegration.isMaid(maid)) return null;
         ShowcaseServer state = SERVERS.get(level.getServer());
         var death = state == null ? null : state.maids.recordDeath(maid);
         return death == null ? null : death.token();
+    }
+
+    /** Only a verified operator recall may carry forward an existing, unexpired death record. */
+    public static UUID recalledMaidToken(TamableAnimal maid) {
+        if (!(maid.level() instanceof ServerLevel level) || !MaidIntegration.isMaid(maid) || maid.getOwnerReference() == null) return null;
+        var state = SERVERS.get(level.getServer());
+        var death = state == null ? null : state.files.saved.maidDeath(maid.getUUID());
+        if (death == null || !maid.getOwnerReference().getUUID().equals(death.owner())
+                || death.expired(System.currentTimeMillis(), ServerConfig.getMaidDeathLookExpiryDays())) return null;
+        return death.token();
     }
 
     public static void maidRevivedFromFilm(TamableAnimal maid, UUID subject, UUID token) {

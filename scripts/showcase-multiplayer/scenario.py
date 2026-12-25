@@ -2989,7 +2989,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
         def creative_item_synced():
             server("maid-creative-check " + str(time.monotonic_ns()))
             return slot.is_file() and slot.read_text() == "touhou_little_maid:smart_slab_empty=1"
-        wait("the dedicated server accepts the real Tsumugi item in hotbar slot 0", creative_item_synced)
+        wait("the dedicated server accepts the real Liequan item in hotbar slot 0", creative_item_synced)
         client(owner, "maid-creative-confirm")
         note("Creative hotbar update accepted touhou_little_maid:smart_slab_empty on the dedicated server; client remained in PLAY.")
         if args.maid_item_smoke:
@@ -3113,7 +3113,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     client(owner, "player-preferences layout")
     original = {role: tuple(get(role, f"draw{i}") for i in (0, 1)) for role in (owner, observer)}
     require(get(owner, "uuid0") != get(owner, "uuid1"), "Fixture reported the same maid twice")
-    note(f"Two actual Tsumugi maids {get(owner, 'uuid0')} and {get(owner, 'uuid1')} rendered their original bodies.")
+    note(f"Two actual Liequan maids {get(owner, 'uuid0')} and {get(owner, 'uuid1')} rendered their original bodies.")
     client(owner, "open 0 native-sound")
     # The next action waits for the genuine server-opened container and verifies both widgets before clicking Sound.
     if args.evidence_dir:
@@ -3123,7 +3123,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     client(owner, "picker 0 native-picker")
     client(owner, "picker-back native native-return")
     client(owner, "picker 0 after-return")
-    note("The original Sound button at (52,14) opened Tsumugi's sound-pack screen. The new adjacent (42,14) icon opened the real maid picker, and Back reopened the same maid container.")
+    note("The original Sound button at (52,14) opened Liequan's sound-pack screen. The new adjacent (42,14) icon opened the real maid picker, and Back reopened the same maid container.")
 
     wait("Vanilla mode is selected on the untouched maid picker", lambda:
          get(owner, "selectedMode") == "VANILLA" and get(owner, "textureButton") == "false")
@@ -3765,7 +3765,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     note("Real Shift and Z used the game hit test to open the owner's wheel. The renderer cleared the outline on look-away. The observer rendered the action and changed bone pose from the real gear checkbox. Only that maid kept the action while locked and returned to gait after unlock.")
 
     # Hold-on-last-frame: verify fresh mesh poses, elapsed game time, actual accepted sound,
-    # and Tsumugi's real sound eligibility during/after expiry.
+    # and Liequan's real sound eligibility during/after expiry.
     server("maid-refocus hold")
     client(owner, "overflow-values bounded")
     wait("accepted lock barrier follows a rejected over-cap merge", lambda: get(observer, "locked0") == "true")

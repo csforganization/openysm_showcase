@@ -347,15 +347,15 @@ def copy_maid_mods(source, dependency, work):
     if dependency is None:
         candidates = sorted(source.parent.glob("ForgeConfigAPIPort*-Fabric.jar"))
         if len(candidates) != 1:
-            raise RuntimeError("Supply --maid-config-api PATH for Tsumugi's required Forge Config API Port JAR")
+            raise RuntimeError("Supply --maid-config-api PATH for Liequan's required Forge Config API Port JAR")
         dependency = candidates[0]
     mods = []
-    for path, mod_id in ((source, "touhou_little_maid"), (dependency, "forgeconfigapiport")):
+    for path, mod_id in ((source, "touhoulittlemaid-liequan"), (dependency, "forgeconfigapiport")):
         path = path.resolve(strict=True)
         with zipfile.ZipFile(path) as archive:
             metadata = json.loads(archive.read("fabric.mod.json"))
-        if metadata.get("id") != mod_id or (path == source and metadata.get("version") != "1.0.24+mc26.2"):
-            raise RuntimeError(f"Unexpected mod ID or version in {path}")
+        if metadata.get("id") != mod_id:
+            raise RuntimeError(f"Unexpected mod ID in {path}")
         target = work / path.name
         shutil.copyfile(path, target)
         print(f"{mod_id} {metadata['version']} SHA-256: {hashlib.sha256(target.read_bytes()).hexdigest()}", flush=True)
@@ -427,7 +427,7 @@ def main():
     mode.add_argument("--migrate-policy", action="store_true",
                       help="Seed a legacy upload policy and verify cap migration, restart and the saved-player roster.")
     mode.add_argument("--maid-mod", type=Path, metavar="PATH",
-                      help="Verify real per-maid appearance with the Tsumugi 1.0.24+mc26.2 JAR.")
+                      help="Verify real per-maid appearance with the Liequan JAR.")
     parser.add_argument("--maid-model", type=Path, metavar="YSM", help="With --maid-mod, replay sitting and standing using a supplied .ysm in an isolated client.")
     parser.add_argument("--crowd-bench", choices=("off", "geometry"),
                         help="With --maid-mod or --cfs-mods, measure one fixed 24-maid scene in a fresh JVM.")
@@ -445,7 +445,7 @@ def main():
                         help="Verify submitted motion, timeline and bone expressions, and seat/rider offsets in the crowd scene.")
     parser.add_argument("--crowd-verify-policy", action="store_true",
                         help="After --crowd-bench geometry, replay live trigger/threshold changes in the same world.")
-    parser.add_argument("--maid-item-smoke", action="store_true", help="With --maid-mod or --cfs-mods, verify Tsumugi item sync and display rendering.")
+    parser.add_argument("--maid-item-smoke", action="store_true", help="With --maid-mod or --cfs-mods, verify Liequan item sync and display rendering.")
     parser.add_argument("--maid-libjf", type=Path, metavar="JAR", help="With --maid-mod --maid-item-smoke, add LibJF only to the publisher for a paired compatibility test.")
     parser.add_argument("--maid-resurrection", action="store_true",
                         help="With --cfs-mods --maid-item-smoke, verify native death-film altar revival with and without look expiry.")
@@ -456,7 +456,7 @@ def main():
     parser.add_argument("--cfs-mods", type=Path, metavar="DIR",
                         help="Stage the CFS source mods read-only for split --maid-item-smoke, --release-smoke, or --experience --bundled-models --model-motion.")
     parser.add_argument("--maid-config-api", type=Path, metavar="PATH",
-                        help="Tsumugi's Forge Config API Port JAR (defaults to the sole matching sibling JAR).")
+                        help="Liequan's Forge Config API Port JAR (defaults to the sole matching sibling JAR).")
     parser.add_argument("--action-source", type=Path, help="Use an exported MXC of the generated action fixture with --actions.")
     parser.add_argument("--player-cache", action="store_true", help="Verify per-player disk cache replacement in the main scenario.")
     parser.add_argument("--picker-refresh", action="store_true", help="Exercise rescanning the model picker with --experience.")
@@ -523,7 +523,7 @@ def main():
         if not args.server_mod or not (args.maid_item_smoke or args.release_smoke or bundled_motion or args.crowd_bench):
             parser.error("--cfs-mods requires split JARs and the maid-item, release, bundled motion or crowd benchmark scenario")
         if args.maid_mod or args.maid_config_api or args.minimum_fabric:
-            parser.error("--cfs-mods supplies Tsumugi and its dependencies; do not use --maid-mod, --maid-config-api or --minimum-fabric")
+            parser.error("--cfs-mods supplies Liequan and its dependencies; do not use --maid-mod, --maid-config-api or --minimum-fabric")
         if args.maid_item_smoke and any((args.bind_smoke, args.lan_split, args.appearance_handshake, args.old_peer,
                                        args.coinstall, args.actions, args.experience, args.local_model, args.staged_upload,
                                        args.stress_rounds, args.default_mode, args.restart_policy, args.migrate_policy)):
@@ -1099,7 +1099,7 @@ def run(args, work):
     client, server, api, gametest, natives, assets, asset_index, main_class = launch_inputs(
         args.gradle_home.resolve(), work, fabric_versions, api_override=cfs["client"]["fabric-api"] if cfs else None)
     if cfs:
-        maid_mods = [cfs["client"][mod_id] for mod_id in ("touhou_little_maid", "forgeconfigapiport")] if maid else []
+        maid_mods = [cfs["client"][mod_id] for mod_id in ("touhoulittlemaid-liequan", "forgeconfigapiport")] if maid else []
         client_extras, server_extras = (list(cfs[side].values()) for side in ("client", "server"))
     else:
         maid_mods = copy_maid_mods(args.maid_mod, args.maid_config_api, work) if maid else []

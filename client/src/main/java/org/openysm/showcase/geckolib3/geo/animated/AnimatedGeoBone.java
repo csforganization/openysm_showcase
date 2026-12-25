@@ -1,6 +1,5 @@
 package org.openysm.showcase.geckolib3.geo.animated;
 
-import org.openysm.showcase.internal.compat.touhoulittlemaid.TouhouMaidBoneProcessor;
 import org.openysm.showcase.geckolib3.core.processor.IBone;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoBone;
 import org.joml.Vector3f;
@@ -57,7 +56,6 @@ public class AnimatedGeoBone implements IBone {
 
     private final Vector3f initialRotation;
 
-    private Object touhouMaidBone = null;
 
     public AnimatedGeoBone(GeoBone geoBone, float[] matrixData, int matrixOffset, float[] stateBuffer, int stateOffset) {
         this.name = geoBone.getName();
@@ -243,12 +241,5 @@ public class AnimatedGeoBone implements IBone {
     @Override
     public void setTrackXform(boolean z) {
         this.matrixData[this.matrixOffset + TRACK_XFORM_OFFSET] = z ? 1.0f : 0.0f;
-    }
-
-    public <T> T getTouhouMaidBone() {
-        if (this.touhouMaidBone == null) {
-            this.touhouMaidBone = TouhouMaidBoneProcessor.createLocationBone(this);
-        }
-        return (T) this.touhouMaidBone;
     }
 }

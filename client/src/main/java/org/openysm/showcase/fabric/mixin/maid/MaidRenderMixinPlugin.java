@@ -16,9 +16,7 @@ public final class MaidRenderMixinPlugin implements IMixinConfigPlugin {
         var loader = FabricLoader.getInstance();
         if (loader.getEnvironmentType() != EnvType.CLIENT || !MaidIntegration.supported()) return false;
         if (mixinClassName.endsWith(".MaidLibJfInitializationMixin")) {
-            return loader.getModContainer("libjf-data-v0")
-                    .map(mod -> "26.2.2".equals(mod.getMetadata().getVersion().getFriendlyString()))
-                    .orElse(false);
+            return loader.isModLoaded("libjf-data-v0");
         }
         return true;
     }

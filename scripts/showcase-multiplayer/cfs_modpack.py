@@ -15,7 +15,7 @@ import zipfile
 MINECRAFT = "26.2"
 LOADER = "0.20.1"
 API = "0.161.2+26.2"
-MAID = "1.0.24+mc26.2"
+MAID = "touhoulittlemaid-liequan"
 SIDES = ("client", "server")
 MANIFEST = "cfs-modpack.json"
 SHOWCASE = {"openysm_showcase", "openysm_showcase_client", "openysm_showcase_server", "openysm_showcase_core"}
@@ -176,7 +176,7 @@ def stage(source, destination, showcase=None):
         selections[side], excluded_ids = select_side(inputs, side)
         excluded[side] = [{**inputs[mod_id].record(), "reason": reason}
                           for mod_id, reason in sorted(excluded_ids.items())]
-        for mod_id, expected_version in (("fabric-api", API), ("touhou_little_maid", MAID), ("forgeconfigapiport", None)):
+        for mod_id, expected_version in (("fabric-api", API), (MAID, None), ("forgeconfigapiport", None)):
             jar = selections[side].get(mod_id)
             if jar is None or (expected_version is not None and jar.metadata["version"] != expected_version):
                 raise RuntimeError(f"Expected CFS {mod_id} {expected_version or 'JAR'} on {side}")

@@ -44,9 +44,9 @@ public final class ShowcaseMaidRenderer {
     public static boolean submit(Object nativeRenderer, LivingEntityRenderState state, PoseStack poses,
                                  SubmitNodeCollector collector, RotationSetup setupRotations) {
         if (!RenderSystem.isOnRenderThread()) return false;
-        TsumugiMaidRenderAccess access = TsumugiMaidRenderAccess.get(state);
-        if (access == null) return false;
-        var maid = access.maid(state);
+        LiequanMaidRenderAccess access = LiequanMaidRenderAccess.get(state);
+        if (access == null || !(state instanceof MaidFrame frame)) return false;
+        var maid = frame.openysm_showcase$resolve();
         if (!(maid instanceof MaidRenderAttachment attachment) || !MaidIntegration.isMaid(maid)) return false;
         if (state.isInvisible || state.isInvisibleToPlayer || maid.isRemoved()
                 || maid.level() != Minecraft.getInstance().level) {
@@ -58,7 +58,7 @@ public final class ShowcaseMaidRenderer {
         var look = ShowcaseMaidClient.renderLook(maid);
         var animatable = prepare(maid, attachment, look);
         return animatable != null && submitBody(animatable, look, state, poses, collector, setupRotations,
-                access.partialTick(state), access, nativeRenderer);
+                frame.openysm_showcase$partialTick(), access, nativeRenderer);
     }
 
     /** Also used by the action command when the tracked bot hasn't entered the camera frustum. */
@@ -109,7 +109,7 @@ public final class ShowcaseMaidRenderer {
 
     private static boolean submitBody(ShowcaseMaidAnimatable animatable, RenderLook look, LivingEntityRenderState state,
                                       PoseStack poses, SubmitNodeCollector collector, RotationSetup setupRotations,
-                                      float partialTick, @Nullable TsumugiMaidRenderAccess access, @Nullable Object nativeRenderer) {
+                                      float partialTick, @Nullable LiequanMaidRenderAccess access, @Nullable Object nativeRenderer) {
         var entity = animatable.getEntity();
         var bundle = look.assembly().getAnimationBundle();
         var geometry = bundle.getMainModel();
@@ -171,7 +171,7 @@ public final class ShowcaseMaidRenderer {
 
     private static void submitGear(LivingEntity entity, LivingEntityRenderState state, PoseStack poses,
                                    SubmitNodeCollector collector, AnimatedGeoModel model, float partialTick,
-                                   @Nullable TsumugiMaidRenderAccess access, @Nullable Object nativeRenderer) {
+                                   @Nullable LiequanMaidRenderAccess access, @Nullable Object nativeRenderer) {
         if (access != null) {
             access.submitGear(nativeRenderer, state, poses, collector, model);
         } else if (entity instanceof RemotePlayer bot && state instanceof AvatarRenderState avatar) {

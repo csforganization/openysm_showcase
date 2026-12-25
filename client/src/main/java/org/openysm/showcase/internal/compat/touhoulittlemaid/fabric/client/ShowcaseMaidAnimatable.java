@@ -63,7 +63,7 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<LivingEntity>
                 && next.texture().equals(getCurrentTextureName()) && getCurrentModel() != null;
     }
 
-    void animate(LivingEntityRenderState state, @Nullable TsumugiMaidRenderAccess access, float partialTick) {
+    void animate(LivingEntityRenderState state, @Nullable LiequanMaidRenderAccess access, float partialTick) {
         RenderSystem.assertOnRenderThread();
         playback.bind(ShowcaseMaidClient.renderedPlayback(entity, look));
         // The attachment never changes owners. Player bodies keep neutral maid-specific values.
@@ -77,7 +77,7 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<LivingEntity>
         }
 
         // The entity's age and walkAnimation can stall on a non-ticking client replica.
-        // Tsumugi extracts the rendered stride, including its interpolation fallback.
+        // Liequan extracts the rendered stride, including its interpolation fallback.
         int tick = ClientTickEvent.getTickCount() - clockStart;
         float frameTime = partialTick == 1.0f
                 ? Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false) : partialTick;

@@ -23,7 +23,7 @@ public abstract class MaidAiVoiceMixin extends EntityBoundSoundInstance {
         super(sound, source, volume, pitch, entity, seed);
     }
 
-    @Inject(method = "<init>(Lcom/github/tartaricacid/touhoulittlemaid/entity/passive/EntityMaid;[B)V", at = @At("RETURN"))
+    @Inject(require = 0, method = "<init>(Lcom/github/tartaricacid/touhoulittlemaid/entity/passive/EntityMaid;[B)V", at = @At("RETURN"))
     private void openysm_showcase$captureMaid(@Coerce Object source, byte[] audio, CallbackInfo ci) {
         if (source instanceof TamableAnimal maid) openysm_showcase$maid = maid;
     }

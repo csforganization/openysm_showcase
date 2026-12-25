@@ -1,5 +1,6 @@
 package org.openysm.showcase.publication.test.mixin;
 
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.MaidFrame;
 import com.github.tartaricacid.touhoulittlemaid.client.renderer.entity.state.EntityMaidRenderState;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.renderer.SubmitNodeCollector;
@@ -52,7 +53,7 @@ abstract class CrowdBenchMaidMixin {
         // A cold download can submit a revision-zero default body. It isn't the benchmark model.
         if (CrowdBenchProbe.isMeasuring() && look.revision() > 0 && state instanceof EntityMaidRenderState maidState) {
             var animated = subject.getCurrentModel();
-            CrowdBenchProbe.submittedBody(maidState.maid.getId(), state.distanceToCameraSq, animated.getGeoModel(), mesh,
+            CrowdBenchProbe.submittedBody(MaidFrame.entity(maidState).getId(), state.distanceToCameraSq, animated.getGeoModel(), mesh,
                     animation, poses.last().pose().m31() - showcase$unadjustedY);
         }
     }

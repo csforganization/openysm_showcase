@@ -17,14 +17,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class MaidVoiceMixin {
     @Unique private TamableAnimal openysm_showcase$maid;
 
-    @Inject(method = "<init>(Lnet/minecraft/sounds/SoundEvent;Ljava/lang/String;"
+    @Inject(require = 0, method = "<init>(Lnet/minecraft/sounds/SoundEvent;Ljava/lang/String;"
             + "Lcom/github/tartaricacid/touhoulittlemaid/entity/passive/EntityMaid;Z)V", at = @At("RETURN"))
     private void openysm_showcase$captureMaid(SoundEvent sound, String id, @Coerce Object source, boolean testSound,
                                                CallbackInfo ci) {
         if (!testSound && source instanceof TamableAnimal maid) openysm_showcase$maid = maid;
     }
 
-    @Inject(method = "canPlaySound()Z", at = @At("RETURN"), cancellable = true)
+    @Inject(require = 0, method = "canPlaySound()Z", at = @At("RETURN"), cancellable = true)
     private void openysm_showcase$muteDuringMaidAction(CallbackInfoReturnable<Boolean> cir) {
         TamableAnimal maid = openysm_showcase$maid;
         if (cir.getReturnValueZ() && maid != null && ShowcaseMaidClient.suppressVoice(maid)) {

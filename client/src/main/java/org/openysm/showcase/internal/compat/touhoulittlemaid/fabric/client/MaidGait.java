@@ -67,7 +67,7 @@ final class MaidGait {
 
         if (measured < MIN_MOVEMENT && nonTickingReplica && maid.isInterpolating()
                 && Float.isFinite(state.walkAnimationSpeed)) {
-            // Tsumugi estimates a stalled replica's stride from the interpolation target in vanilla stride units.
+            // Liequan estimates a stalled replica's stride from the interpolation target in vanilla stride units.
             measured = Math.max(0.0f, state.walkAnimationSpeed / 4.0f);
         }
         speed = continuous ? Mth.lerp(Math.min(1.0f, 0.45f * elapsed), speed, measured) : measured;

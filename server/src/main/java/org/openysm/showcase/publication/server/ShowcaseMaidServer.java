@@ -61,7 +61,7 @@ final class ShowcaseMaidServer {
     private static final int MAX_PENDING_REVIVALS = 32;
     private static final int MAX_REVIVAL_RETRIES_PER_TICK = 4;
     private static final int REVIVAL_RETRIES = 3;
-    // Runtime-only: Fabric carries this across dimensions, but Tsumugi item storage does not serialize it.
+    // Runtime-only: Fabric carries this across dimensions, but Liequan item storage does not serialize it.
     private static final AttachmentType<MaidDeath> REVIVAL_RETRY = AttachmentRegistry.create(
             Identifier.fromNamespaceAndPath("openysm_showcase_server", "maid_revival_retry"));
 

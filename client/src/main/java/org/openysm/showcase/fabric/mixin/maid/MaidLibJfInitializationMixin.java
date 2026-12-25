@@ -20,7 +20,7 @@ abstract class MaidLibJfInitializationMixin extends TamableAnimal {
     // Entity calls this before LivingEntity creates equipment. LibJF's isInvulnerable hook
     // reads armor slots, so use the vanilla initial value only for this data definition.
     // Saved data and later invulnerability checks still go through the normal entity methods.
-    @WrapOperation(method = "defineSynchedData", at = @At(value = "INVOKE",
+    @WrapOperation(method = "defineSynchedData", require = 0, at = @At(value = "INVOKE",
             target = "Lcom/github/tartaricacid/touhoulittlemaid/entity/passive/EntityMaid;isInvulnerable()Z"))
     private boolean openysm_showcase$initialInvulnerability(@Coerce TamableAnimal maid, Operation<Boolean> original) {
         return this.equipment != null && original.call(maid);

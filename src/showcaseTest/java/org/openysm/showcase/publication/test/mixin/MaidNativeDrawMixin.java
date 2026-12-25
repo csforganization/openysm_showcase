@@ -1,5 +1,7 @@
 package org.openysm.showcase.publication.test.mixin;
 
+import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.MaidFrame;
 import com.github.tartaricacid.touhoulittlemaid.client.renderer.entity.EntityMaidRenderer;
 import com.github.tartaricacid.touhoulittlemaid.client.renderer.entity.state.EntityMaidRenderState;
 import com.mojang.blaze3d.vertex.PoseStack;
@@ -22,10 +24,10 @@ abstract class MaidNativeDrawMixin {
                     target = "Lcom/github/tartaricacid/touhoulittlemaid/client/renderer/entity/gecko/GeckoEntityMaidRenderer;submit(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V")}, require = 2)
     private void showcase$observed(EntityMaidRenderState state, PoseStack poses, SubmitNodeCollector collector,
                                    CameraRenderState camera, CallbackInfo info) {
-        if (net.minecraft.client.Minecraft.getInstance().gui.screen() == null && state.maid != null) {
-            MaidFixtureClient.observeOutline(state.maid, state.outlineColor);
+        if (net.minecraft.client.Minecraft.getInstance().gui.screen() == null && (EntityMaid) MaidFrame.entity(state) != null) {
+            MaidFixtureClient.observeOutline((EntityMaid) MaidFrame.entity(state), state.outlineColor);
         }
         var texture = ((EntityMaidRenderer) (Object) this).getTextureLocation(state);
-        MaidFixtureClient.observe(state.maid, "native:" + state.modelType + ":" + state.modelId + ":" + texture);
+        MaidFixtureClient.observe((EntityMaid) MaidFrame.entity(state), "native:" + state.modelType + ":" + state.modelId + ":" + texture);
     }
 }

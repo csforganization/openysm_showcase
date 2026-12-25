@@ -1,5 +1,7 @@
 package org.openysm.showcase.publication.test.mixin;
 
+import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.MaidFrame;
 import com.github.tartaricacid.touhoulittlemaid.client.renderer.entity.state.EntityMaidRenderState;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.renderer.SubmitNodeCollector;
@@ -43,7 +45,7 @@ abstract class MaidShowcaseDrawMixin {
                                           float partialTick, @Coerce Object access, Object renderer,
                                           CallbackInfoReturnable<Boolean> result) {
         if (!(state instanceof EntityMaidRenderState nativeState)
-                || !((Object) nativeState.maid instanceof MaidRenderAttachment attached)) return;
+                || !((Object) MaidFrame.entity(nativeState) instanceof MaidRenderAttachment attached)) return;
         var model = attached.openysm_showcase$getAnimatable();
         if (model == null || model.getCurrentModel() == null) return;
         var animated = model.getCurrentModel();
@@ -81,7 +83,7 @@ abstract class MaidShowcaseDrawMixin {
                 }
             }
         }
-        MaidFixtureClient.observeBodyGeometry(nativeState.maid, poses.last().pose().m31() - showcase$entityY,
+        MaidFixtureClient.observeBodyGeometry((EntityMaid) MaidFrame.entity(nativeState), poses.last().pose().m31() - showcase$entityY,
                 headY, finite, invalid, minimum, maximum);
         for (int i = 0; i < bones.size(); i++) {
             var bone = bones.get(i);
@@ -102,8 +104,8 @@ abstract class MaidShowcaseDrawMixin {
                                           CallbackInfoReturnable<Boolean> result) {
         if (net.minecraft.client.Minecraft.getInstance().gui.screen() == null && result.getReturnValueZ()
                 && state instanceof EntityMaidRenderState nativeState
-                && (Object) nativeState.maid instanceof MaidRenderAttachment attached) {
-            MaidFixtureClient.observeOutline(nativeState.maid, state.outlineColor);
+                && (Object) MaidFrame.entity(nativeState) instanceof MaidRenderAttachment attached) {
+            MaidFixtureClient.observeOutline((EntityMaid) MaidFrame.entity(nativeState), state.outlineColor);
             var model = attached.openysm_showcase$getAnimatable();
             if (model == null || model.getCurrentModel() == null) return;
             var animated = model.getCurrentModel();
@@ -125,8 +127,8 @@ abstract class MaidShowcaseDrawMixin {
             var controller = model.getAnimationData().getAnimationControllerByName("maid.main");
             if (controller == null) controller = model.getAnimationData().getAnimationControllerByName("player.main");
             String clip = controller == null ? "missing main controller" : controller.getCurrentAnimation();
-            MaidFixtureClient.observeProbes(nativeState.maid, probes, model.maidBegging());
-            MaidFixtureClient.observe(nativeState.maid, model.getModelId() + ":" + model.getCurrentTextureName(),
+            MaidFixtureClient.observeProbes((EntityMaid) MaidFrame.entity(nativeState), probes, model.maidBegging());
+            MaidFixtureClient.observe((EntityMaid) MaidFrame.entity(nativeState), model.getModelId() + ":" + model.getCurrentTextureName(),
                     cubeCount, model.getTextureLocation().toString(), roll, syncPitch, model.maidSitting(), state.walkAnimationSpeed,
                      showcase$footY, showcase$footLift, showcase$hipY, clip);
         }

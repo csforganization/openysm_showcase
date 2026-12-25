@@ -1,6 +1,5 @@
 package org.openysm.showcase.geckolib3.geo.animated;
 
-import org.openysm.showcase.internal.compat.touhoulittlemaid.TouhouMaidBoneProcessor;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.geckolib3.core.processor.IBone;
 import org.openysm.showcase.geckolib3.geo.render.built.GeoModel;
@@ -89,7 +88,6 @@ public class AnimatedGeoModel {
     private final List<List<IBone>> passengerGroupChains = new ReferenceArrayList<>();
 
     @Nullable
-    private Object touhouMaidData = null;
 
     public AnimatedGeoModel(GeoModel data) {
         this.geoModel = data;
@@ -233,12 +231,5 @@ public class AnimatedGeoModel {
 
     public List<IBone> headBones() {
         return this.headBones;
-    }
-
-    public <T> T getTouhouMaidData() {
-        if (this.touhouMaidData == null) {
-            this.touhouMaidData = TouhouMaidBoneProcessor.createLocationModel(this);
-        }
-        return (T) this.touhouMaidData;
     }
 }
