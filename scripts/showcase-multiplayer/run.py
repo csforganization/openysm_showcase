@@ -116,7 +116,8 @@ def classpath(paths):
 
 
 def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), compile_sides=(), requirements=None,
-                  regular_dedicated=False, maid_storage_probe=False, free_camera_smoke=False, carpet=False):
+                  regular_dedicated=False, maid_storage_probe=False, free_camera_smoke=False, carpet=False,
+                  carpet_disconnect=False):
     api_jars = []
     with zipfile.ZipFile(api) as archive:
         for entry in archive.namelist():
@@ -137,6 +138,7 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
                  and (mode == "maid" or not file.name.startswith("Maid")
                       or carpet and file.name in ("MaidPickingInvoker.java", "MaidKeyboardInvoker.java"))
                  and (carpet or not file.name.startswith("Carpet"))
+                 and (carpet_disconnect or file.name != "CarpetDisconnectMixin.java")
                  and (mode == "lod-player" or not file.name.startswith("LodPlayer"))
                  and (free_camera_smoke or not file.name.startswith("FreeCamera"))]
     if mode == "old-peer":
@@ -176,6 +178,9 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
             mixins.pop("mixins", None)
             mixins.pop("server", None)
             mixins["client"] = ["MaidKeyboardInvoker", "MaidPickingInvoker", "CarpetDrawProbe"]
+            if carpet_disconnect:
+                metadata["environment"] = "*"
+                mixins["server"] = ["CarpetDisconnectMixin"]
         elif free_camera_smoke:
             metadata["entrypoints"]["client"].append("org.openysm.showcase.publication.test.FreeCameraProbe")
             mixins.pop("mixins", None)
@@ -408,6 +413,8 @@ def main():
     parser.add_argument("--gca-mod", type=Path, help="With --carpet-mod, also open and click the real GCA inventory.")
     parser.add_argument("--carpet-audience", nargs="?", const="default", choices=("default", "persist"),
                         help="With --carpet-mod, test observers, real login, shadow and restart (persist: save actions).")
+    parser.add_argument("--carpet-disconnect", action="store_true",
+                        help="With --carpet-audience, install a server probe to disconnect the viewer during reconciliation.")
     mode.add_argument("--appearance-handshake", choices=("late-policy", "older-server"),
                       help="Verify automatic retry on a late policy or the message for an older appearance channel.")
     mode.add_argument("--old-peer", type=Path, help="Run ViewerA with the historical .2 JAR and verify isolation.")
@@ -478,6 +485,8 @@ def main():
         parser.error("--gca-mod requires --carpet-mod")
     if args.carpet_audience and not args.carpet_mod:
         parser.error("--carpet-audience requires --carpet-mod")
+    if args.carpet_disconnect and not args.carpet_audience:
+        parser.error("--carpet-disconnect requires --carpet-audience")
     if args.carpet_model and (not args.carpet_mod or args.carpet_model.suffix.lower() != '.ysm'):
         parser.error("--carpet-model requires --carpet-mod and a .ysm file")
     if args.compat_pair and (not args.release_smoke or args.cfs_mods):
@@ -752,6 +761,8 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
             marker(signals, 'test-gca')
         if args.carpet_audience:
             marker(signals, 'test-audience')
+        if args.carpet_disconnect:
+            server_extras.append(fixture)
     setup_instance(host, [server_mod, *server_extras], server_config)
     persist = args.carpet_audience == "persist"
     if persist:
@@ -902,12 +913,18 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
                 wait_for("late observer drawing locked extra2", (viewer / "draw-surface").is_file, watch, args.timeout)
                 marker(signals, "viewer-ready")
                 wait_for("observer drawing the texture update", (viewer / "draw-accent").is_file, watch, args.timeout)
+                if args.carpet_disconnect:
+                    marker(host, "disconnect-request")
+                    wait_for("first peer in Carpet reconciliation", (host / "disconnect-ready").is_file, watch, 10)
                 finish_client(viewer)
+                if args.carpet_disconnect:
+                    wait_for("observer cleanup after reconciliation", (host / "disconnect-complete").is_file, watch, 10)
+                    extra_report += "The viewer disconnected off-thread during reconciliation. A later pass saw only the owner.\n"
             if args.carpet_mod:
                 wait_for("bot model, command and aimed wheel", (signals / 'bot-wheel').is_file, watch, args.timeout)
                 console("carpet commandPlayer false")
                 wait_for("revocation while editing the bot", (signals / 'bot-pass').is_file, watch, args.timeout)
-                extra_report = (signals / 'bot-pass').read_text() + '\n'
+                extra_report += (signals / 'bot-pass').read_text() + '\n'
             if args.carpet_audience:
                 console("carpet commandPlayer ops")
                 marker(signals, "swap-identity")
@@ -978,7 +995,8 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
                     raise RuntimeError("Restarted server did not save and stop cleanly")
                 state = "resumed locked extra2" if persist else "idle with no lock (default)"
                 extra_report += f"Fresh server and observer JVMs restored the same bot, LOOK digest and accent: {state}.\n"
-            report = (f"Ordinary Fabric dedicated server (no server fixture) listened at {sockets[0].split()[3]}.\n"
+            probe = "Carpet disconnect probe" if args.carpet_disconnect else "no server fixture"
+            report = (f"Ordinary Fabric dedicated server ({probe}) listened at {sockets[0].split()[3]}.\n"
                       f"{account} entered PLAY and negotiated Showcase with offline UUID {profile}.\n"
                       "Owner commands were absent as non-OP. Console granted OP4; the same client saved and stopped the server.\n"
                       "ops.json level 4 matched the connected account; all JVMs exited 0 and all dimensions were saved.\n"
@@ -1170,7 +1188,8 @@ def run(args, work):
         raise RuntimeError("The CFS free camera smoke requires Tweakeroo")
     fixture = build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods, compile_sides, requirements,
                             regular_dedicated=regular_dedicated, maid_storage_probe=args.maid_storage_probe,
-                            free_camera_smoke=args.free_camera_smoke, carpet=bool(args.carpet_mod))
+                            free_camera_smoke=args.free_camera_smoke, carpet=bool(args.carpet_mod),
+                            carpet_disconnect=args.carpet_disconnect)
     if args.release_smoke:
         if not compile_sides:
             raise RuntimeError("--release-smoke requires split client and server JARs")

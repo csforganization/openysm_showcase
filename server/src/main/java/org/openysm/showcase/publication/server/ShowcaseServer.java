@@ -135,11 +135,14 @@ public final class ShowcaseServer {
             if (state != null && !CarpetBots.fake(handler.player)) state.recordJoin(handler.player.getUUID());
         });
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
-            ShowcaseServer state = SERVERS.get(server);
-            if (state != null) {
-                if (!CarpetBots.fake(handler.player)) state.recordDeparture(handler.player.getUUID());
+            // Fabric can fire DISCONNECT from Netty's channelInactive. Always queue the whole
+            // cleanup so even a synchronous disconnect cannot remove a peer during iteration.
+            server.schedule(server.wrapRunnable(() -> {
+                ShowcaseServer state = SERVERS.get(server);
+                if (state == null) return;
+                state.recordDeparture(handler);
                 state.disconnect(handler);
-            }
+            }));
         });
         ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
             if (!(entity.level() instanceof ServerLevel level)) return;
@@ -819,7 +822,12 @@ public final class ShowcaseServer {
         files.saved.touchPlayer(owner, now);
     }
 
-    private void recordDeparture(UUID owner) {
+    private void recordDeparture(ServerGamePacketListenerImpl handler) {
+        if (CarpetBots.fake(handler.player)) return;
+        UUID owner = handler.player.getUUID();
+        // A replacement connection may already have recorded its own join and expiry state.
+        ServerPlayer current = onlineOwner(owner);
+        if (current != null && current.connection != handler) return;
         if (!expiredRestoreBlocked.remove(owner)) files.saved.touchPlayer(owner, System.currentTimeMillis());
     }
 

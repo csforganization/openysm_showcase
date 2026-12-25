@@ -34,6 +34,8 @@ The initial bot must draw the server default, then a bundled model. Changing the
 
 Append `--carpet-audience` for a late non-OP observer, a real client replacing the published bot, a Carpet shadow of that account and a full dedicated restart. The observer must submit the same public model with locked `extra2` before and after a live texture change. The OP must be refused both commands for the human and shadow while retaining access to the neighboring bot. After restart the harness spawns the bot again; a fresh client with no model cache must draw the saved body and texture without resuming the action by default. Use `--carpet-audience persist` to enable `PersistAnimationState` solely in the temporary server and require the locked loop to resume as well.
 
+To reproduce a disconnect during bot tracking, append `--carpet-audience --carpet-disconnect` to either Carpet command. Only this option installs a test mixin on the isolated dedicated server. It pauses the first iteration of `CarpetBots.reconcile` while the observer quits over TCP and waits up to eight seconds for Fabric's off-thread disconnect callback. Both connections must remain in the collection until that pass finishes. A later pass must see just the owner, who continues the permission and tracking tests. Run without `--carpet-disconnect` to check the uninstrumented server.
+
 ### Cumulative release compatibility (Linux x64)
 
 Place archived client 1.2.2/1.2.3 and server 1.2.1/1.2.2 JARs under their `dist/releases/showcase-<side>-<version>/` directories. Verify their release checksums first. Run the full matrix with the exact two candidate files:
