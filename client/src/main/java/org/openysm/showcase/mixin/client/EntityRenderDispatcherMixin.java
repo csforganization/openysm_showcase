@@ -8,8 +8,6 @@ import org.openysm.showcase.client.renderer.CustomVehicleRenderer;
 import org.openysm.showcase.client.renderer.EntityRenderStateBindings;
 import org.openysm.showcase.client.renderer.ModelPreviewRenderer;
 import org.openysm.showcase.client.renderer.RenderContext;
-import org.openysm.showcase.client.renderer.RendererManager;
-import org.openysm.showcase.client.renderer.VehicleRenderer;
 import org.openysm.showcase.config.GeneralConfig;
 import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import com.mojang.blaze3d.vertex.PoseStack;
@@ -75,8 +73,8 @@ public abstract class EntityRenderDispatcherMixin implements IEntityRenderDispat
                 return true;
             }
             if (!GeneralConfig.DISABLE_VEHICLE_MODEL.get()) {
-                VehicleRenderer vehicleRenderer = RendererManager.getVehicleRenderer();
-                vehicleRenderer.extractRenderState(entity, state, partialTick);
+                // The dispatcher has already extracted this state. Extracting it again during
+                // submit replaces the per-entity context that ETF and EMF are still using.
                 ModelPreviewRenderer.renderVehicleModel(entity, poseStack, partialTick);
                 return CustomVehicleRenderer.renderVehicle(entity, state, entity.getRotationVector().x, partialTick, poseStack, collector, packedLight);
             }
