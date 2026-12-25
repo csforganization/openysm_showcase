@@ -598,6 +598,9 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
         client(private, "experience-pick directory apply")
         wait("the directory choice is confirmed on the first click", lambda: get(private, "viewerAKind") == "DIRECTORY"
              and get(private, "viewerAModel") == "directory-fixture" and bool(get(private, "viewerATexture")))
+        # The star button reads the applied player model, which can lag the directory acknowledgement.
+        wait("the selected directory model is ready to bookmark", lambda:
+             get(private, "ownModel") == "directory-fixture" and get(private, "ownModelReady") == "true")
         client(private, "model-menu directory-favorite")
         client(private, "toggle-favorite directory-add")
         wait("the real star button bookmarks the directory card", lambda: get(private, "favoriteDirectoryFixture") == "true")
