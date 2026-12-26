@@ -9,6 +9,7 @@ import org.openysm.showcase.model.BundledModels;
 import org.openysm.showcase.model.ServerModelManager;
 import org.openysm.showcase.publication.LookProtocol.*;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.EntityTrackingEvents;
@@ -88,32 +89,32 @@ public final class ShowcaseServer {
 
     public static void register() {
         MaidDeathFilm.register();
+        if (MaidIntegration.supported()) {
+            ServerEntityEvents.ENTITY_LOAD.register((entity, level) -> {
+                if (!(entity instanceof TamableAnimal maid)) return;
+                ShowcaseServer state = SERVERS.get(level.getServer());
+                if (state != null) state.maids.resumeFromRegion(maid, state.maidDeathLookExpiryDays);
+            });
+        }
         ServerPlayNetworking.registerGlobalReceiver(ToServer.TYPE, (packet, context) -> {
             ShowcaseServer state = SERVERS.get(context.server());
-            if (state != null) state.receive(context.player(), packet.message(), Dialect.CURRENT);
+            if (state != null) state.receive(context.player(), packet.message(), null);
         });
         ServerPlayNetworking.registerGlobalReceiver(BotSettings.TYPE, (packet, context) -> {
             ShowcaseServer state = SERVERS.get(context.server());
             if (state != null && ServerPlayNetworking.canSend(context.player(), BotPolicy.TYPE)) {
-                state.receive(context.player(), packet.change(), Dialect.CURRENT, packet);
+                state.receive(context.player(), packet.change(), packet);
             }
         });
-        ServerPlayNetworking.registerGlobalReceiver(V19ToServer.TYPE, (packet, context) -> {
-            ShowcaseServer state = SERVERS.get(context.server());
-            if (state != null) state.receive(context.player(), packet.message(), Dialect.V19);
-        });
-        ServerPlayNetworking.registerGlobalReceiver(V17ToServer.TYPE, (packet, context) -> {
-            ShowcaseServer state = SERVERS.get(context.server());
-            if (state != null) state.receive(context.player(), packet.message(), Dialect.V17);
-        });
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
-            if (!OpenYsmShowcase.isAvailable()) return;
+            if (!OpenYsmShowcase.isAvailable() || !ServerModelManager.isHosting()) return;
             try {
                 var state = new ShowcaseServer(server, ShowcaseFiles.open(server.getWorldPath(LevelResource.ROOT)));
                 SERVERS.put(server, state);
+                if (MaidIntegration.supported()) state.maids.resumeLoadedMaids(server, state.maidDeathLookExpiryDays);
                 CarpetBots.install(server, state::peer);
-            } catch (IOException e) {
-                OpenYsmShowcase.LOGGER.warn("[Showcase] Could not initialize cache for this world", e);
+            } catch (IOException | java.nio.file.DirectoryIteratorException e) {
+                OpenYsmShowcase.LOGGER.warn("[Showcase] Public appearances unavailable. Check this world's openysm_showcase_server files", e);
             }
         });
         ServerLifecycleEvents.END_DATA_PACK_RELOAD.register((server, resources, success) -> {
@@ -252,20 +253,15 @@ public final class ShowcaseServer {
         return server.isDedicatedServer() || server.isPublished();
     }
 
-    private void receive(ServerPlayer player, Request request, Dialect dialect) {
-        receive(player, request, dialect, null);
-    }
-
-    private void receive(ServerPlayer player, Request request, Dialect dialect, @Nullable BotSettings bots) {
-        if (!available() || CarpetBots.fake(player) || !canSend(player, dialect) || player.connection.player != player
+    private void receive(ServerPlayer player, Request request, @Nullable BotSettings bots) {
+        if (!available() || CarpetBots.fake(player) || !canSend(player) || player.connection.player != player
                 || server.getPlayerList().getPlayer(player.getUUID()) != player) return;
         Peer peer = peers.get(player.getUUID());
         if (request instanceof Hello hello) {
-            if (peer != null && peer.connection == player.connection && peer.dialect != dialect) return;
-            hello(player, peer, hello, dialect);
+            hello(player, peer, hello);
             return;
         }
-        if (peer == null || peer.dialect != dialect || peer.connection != player.connection || peer.player() != player) return;
+        if (peer == null || peer.connection != player.connection || peer.player() != player) return;
         if (request instanceof Cosmetics || request instanceof RunFormAction || request instanceof Restore || request instanceof Select
                 || request instanceof MaidAct || request instanceof MaidValues || request instanceof MaidForm || request instanceof MaidSelect) {
             refreshSettings();
@@ -308,7 +304,7 @@ public final class ShowcaseServer {
         }
     }
 
-    private void hello(ServerPlayer player, Peer previous, Hello hello, Dialect dialect) {
+    private void hello(ServerPlayer player, Peer previous, Hello hello) {
         if (previous != null && previous.connection == player.connection) {
             if (previous.helloRate.take(System.nanoTime())) sendPolicy(previous);
             return;
@@ -316,7 +312,6 @@ public final class ShowcaseServer {
         if (previous != null) disconnect(previous.connection);
         refreshSettings();
         Peer peer = new Peer(player, files.saved.nextRevision());
-        peer.dialect = dialect;
         peer.maidModels = hello.maidModels() && MaidIntegration.supported();
         // Keep Policy.maidModels specific to TLM, including on new clients without TLM.
         if (CarpetBots.supported(peer)) peer.bots = new CarpetBots(peer, maids);
@@ -330,8 +325,7 @@ public final class ShowcaseServer {
         // Some entities began tracking before the client negotiated the channel.
         for (Peer target : peers.values()) {
             if (target != peer && tracks(peer, target)) {
-                Reply visible = visibleTo(peer, target, appearance(target));
-                if (visible != null) send(peer, visible);
+                send(peer, appearance(target));
             }
         }
         maids.initial(peer);
@@ -466,7 +460,6 @@ public final class ShowcaseServer {
             if (snapshot != files.saved.snapshot(peer.id)) failRestore(peer, "restore_unavailable");
             else if (restored.content() == null) failRestore(peer, restored.failureStatus("restore_unavailable"));
             else if (!canChoose(peer)) failRestore(peer, "switch_denied");
-            else if (!restored.content().supports(peer)) failRestore(peer, "restore_unavailable");
             else {
                 var content = restored.content();
                 content.references++;
@@ -499,6 +492,7 @@ public final class ShowcaseServer {
     }
 
     private void flushSelects() {
+        if (pendingSelects.isEmpty()) return;
         for (Peer peer : pendingSelects) {
             broadcast(peer, appearance(peer));
             acknowledgeSelection(peer);
@@ -663,9 +657,11 @@ public final class ShowcaseServer {
                 || cosmetics.actionTicks() < 0 || cosmetics.actionTicks() > MAX_ACTION_TICKS
                 || cosmetics.action().isEmpty() && cosmetics.actionTicks() != 0
                 || cosmetics.hold() && cosmetics.actionTicks() == 0)) return;
-        Map<String, ?> values = ShowcaseMotionStore.merge(peer.playback.values(), cosmetics.values());
+        Map<String, ?> previous = peer.playback.values();
+        Map<String, ?> values = ShowcaseMotionStore.merge(previous, cosmetics.values());
         if (values == null) return;
-        if (!peer.texture.equals(cosmetics.texture())) {
+        boolean changedTexture = !peer.texture.equals(cosmetics.texture());
+        if (changedTexture) {
             if (!files.saved.putPlayerTexture(peer.id, peer.saved, cosmetics.texture())) {
                 send(peer, new UploadResult(peer.intent, false, "appearance_save_failed"));
                 return;
@@ -673,7 +669,7 @@ public final class ShowcaseServer {
             peer.saved = files.saved.snapshot(peer.id);
             peer.texture = cosmetics.texture();
         }
-        peer.playback = peer.playback.withValues(values);
+        boolean changedValues = values != previous;
         if (cosmetics.setAction()) {
             String action = cosmetics.action();
             long start = action.isEmpty() ? 0 : clock(peer.player());
@@ -681,9 +677,19 @@ public final class ShowcaseServer {
             peer.playback = new Playback(action, start, end, false, values, cosmetics.hold(), false);
             peer.checkpointAction = motion.enabled() && !action.isEmpty();
             motion.captureAction(peer.motionScope, peer.playback, clock(peer.player()));
+        } else if (changedValues) {
+            peer.playback = peer.playback.withValues(values);
         }
-        motion.captureValues(peer.motionScope, cosmetics.values());
-        broadcast(peer, appearanceState(peer, cosmetics.setAction()));
+        motion.captureValues(peer.motionScope, previous, values, cosmetics.values());
+        if (cosmetics.setAction() || changedTexture) {
+            broadcast(peer, appearanceState(peer, cosmetics.setAction()));
+        } else if (changedValues) {
+            var changes = ShowcaseMotionStore.changedValues(previous, values, cosmetics.values());
+            broadcast(peer, new ValueChanges(peer.id, peer.revision, false, changes));
+        } else if (cosmetics.values().isEmpty()) {
+            // A repeated texture selection still needs an acknowledgement for the picker.
+            send(peer, appearanceState(peer, false));
+        }
     }
 
     private static AppearanceState appearanceState(Peer peer, boolean setAction) {
@@ -721,20 +727,16 @@ public final class ShowcaseServer {
         ShowcaseServer state = SERVERS.get(viewer.level().getServer());
         if (state == null || !state.available()) return null;
         Peer watcher = state.pairingPeer(viewer);
-        if (watcher == null || watcher.dialect == null || !canSend(viewer, watcher.dialect)) return null;
+        if (watcher == null || !canSend(viewer)) return null;
         Reply appearance;
         if (entity instanceof ServerPlayer target) {
             Peer owner = state.pairingPeer(target);
-            appearance = owner == null ? null : visibleTo(watcher, owner, state.appearance(owner, owner.intent, target));
+            appearance = owner == null ? null : state.appearance(owner, owner.intent, target);
         } else if (watcher.maidModels && MaidIntegration.isMaid(entity)) {
             appearance = state.maids.pairing(entity, watcher);
         } else return null;
         if (appearance == null) return null;
-        return switch (watcher.dialect) {
-            case V17 -> ServerPlayNetworking.createClientboundPacket(new V17ToClient(appearance));
-            case V19 -> ServerPlayNetworking.createClientboundPacket(new V19ToClient(appearance));
-            case CURRENT -> ServerPlayNetworking.createClientboundPacket(new ToClient(appearance));
-        };
+        return ServerPlayNetworking.createClientboundPacket(new ToClient(appearance));
     }
 
     private Peer pairingPeer(ServerPlayer player) {
@@ -790,8 +792,10 @@ public final class ShowcaseServer {
             }
             flushSelects();
             if (server.getTickCount() % 10 == 0) CarpetBots.reconcile(server, peers.values());
-            for (Peer peer : peers.values()) {
-                if (peer.bots != null && connected(peer)) peer.bots.checkInventory();
+            if (CarpetBots.hasInventoryIntegration()) {
+                for (Peer peer : peers.values()) {
+                    if (peer.bots != null && connected(peer)) peer.bots.checkInventory();
+                }
             }
         }
         sweepOfflineLooks();
@@ -1061,21 +1065,11 @@ public final class ShowcaseServer {
                 body == null ? 0 : body.unpackedBytes(), "", 0, 0, Map.of());
         var pending = new ActiveInspection(requestId, owner, snapshot);
         inspections.put(actor, pending);
-        if (body != null && actor.dialect != Dialect.CURRENT) {
-            transfers.restoreSaved(saved, restored -> {
-                if (inspections.get(actor) != pending || !connected(actor)) return;
-                String reason = inspectionBlockReason(actor, pending);
-                if (reason != null) stopInspection(actor, reason);
-                else if (restored.content() == null) stopInspection(actor, restored.failureStatus("unavailable"));
-                else if (!restored.content().supports(actor)) stopInspection(actor, "incompatible");
-                else if (!send(actor, new Inspection(requestId, look, "ok"))) stopInspection(actor, null);
-            });
-        } else if (!send(actor, new Inspection(requestId, look, "ok"))) {
-            stopInspection(actor, null);
-        }
+        if (!send(actor, new Inspection(requestId, look, "ok"))) stopInspection(actor, null);
     }
 
     private void refreshInspections() {
+        if (inspections.isEmpty()) return;
         for (var entry : List.copyOf(inspections.entrySet())) {
             Peer actor = entry.getKey();
             if (!connected(actor)) stopInspection(actor, null);
@@ -1117,7 +1111,7 @@ public final class ShowcaseServer {
 
     private void sendPolicy(Peer peer) {
         if (send(peer, new Policy(files.scope, limits, defaults.model, defaults.texture, operator(peer), defaultMode,
-                peer.maidModels, defaultMaidMode)) && peer.dialect == Dialect.CURRENT
+                peer.maidModels, defaultMaidMode))
                 && ServerPlayNetworking.canSend(peer.player(), BotPolicy.TYPE)) {
             ServerPlayNetworking.send(peer.player(), new BotPolicy(defaultBotMode));
         }
@@ -1153,17 +1147,9 @@ public final class ShowcaseServer {
         for (ServerPlayer player : PlayerLookup.tracking(peer.player())) {
             Peer viewer = peers.get(player.getUUID());
             if (viewer != null && viewer != peer && viewer.player() == player && player.level() == peer.player().level()) {
-                Reply visible = visibleTo(viewer, peer, message);
-                if (visible != null) send(viewer, visible);
+                send(viewer, message);
             }
         }
-    }
-
-    static @Nullable Reply visibleTo(Peer viewer, Peer owner, Reply message) {
-        if (viewer.dialect == Dialect.CURRENT || message instanceof Gone) return message;
-        if (owner.kind != Kind.CUSTOM || owner.content != null && owner.content.supports(viewer)) return message;
-        // Clear an earlier compatible reference and suppress its replacement's incremental events.
-        return message instanceof Appearance look ? new Gone(look.player(), look.revision()) : null;
     }
 
     Peer peer(UUID uuid) {
@@ -1204,7 +1190,6 @@ public final class ShowcaseServer {
             else peer.offerAllowed = allowed;
         }
         @Override public String maidPullBlockReason(Peer actor, Pull pull) { return maids.pullBlockReason(actor, pull); }
-        @Override public ShowcaseSavedLooks.Entry maidEntry(Peer actor, Pull pull) { return maids.entry(actor, pull); }
         @Override public boolean send(Peer peer, Reply reply) { return ShowcaseServer.send(peer, reply); }
         @Override public Peer peer(UUID id) { return ShowcaseServer.this.peer(id); }
         @Override public boolean connected(Peer peer) { return ShowcaseServer.this.connected(peer); }
@@ -1233,22 +1218,13 @@ public final class ShowcaseServer {
         }
     }
 
-    private static boolean canSend(ServerPlayer player, Dialect dialect) {
-        if (player.connection == null || !player.connection.isAcceptingMessages()) return false;
-        return switch (dialect) {
-            case V17 -> ServerPlayNetworking.canSend(player, V17ToClient.TYPE);
-            case V19 -> ServerPlayNetworking.canSend(player, V19ToClient.TYPE);
-            case CURRENT -> ServerPlayNetworking.canSend(player, ToClient.TYPE);
-        };
+    private static boolean canSend(ServerPlayer player) {
+        return accepting(player) && ServerPlayNetworking.canSend(player, ToClient.TYPE);
     }
 
     static boolean send(Peer peer, Reply message) {
-        if (peer == null || peer.dialect == null || !canSend(peer.player(), peer.dialect)) return false;
-        switch (peer.dialect) {
-            case V17 -> ServerPlayNetworking.send(peer.player(), new V17ToClient(message));
-            case V19 -> ServerPlayNetworking.send(peer.player(), new V19ToClient(message));
-            case CURRENT -> ServerPlayNetworking.send(peer.player(), new ToClient(message));
-        }
+        if (peer == null || !canSend(peer.player())) return false;
+        ServerPlayNetworking.send(peer.player(), new ToClient(message));
         return true;
     }
 
@@ -1289,7 +1265,6 @@ public final class ShowcaseServer {
         long lastInspection;
         long intent;
         long revision;
-        @Nullable Dialect dialect;
         long lastPull;
         int activeDownloads;
         Mode mode = Mode.LOCAL;

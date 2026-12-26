@@ -7,7 +7,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** The coordinator only sends the cold public-model workload after ordinary Tsumugi rendering is warm. */
+/** The coordinator only sends the cold public-model workload after ordinary Liequan rendering is warm. */
 @Mixin(value = EntityMaidRenderer.class, remap = false)
 abstract class CrowdBenchWarmMixin {
     @Inject(method = "submit(Lcom/github/tartaricacid/touhoulittlemaid/client/renderer/entity/state/EntityMaidRenderState;"

@@ -14,8 +14,25 @@ final class DirectoryOutbound {
     private DirectoryOutbound() {}
 
     static final class Write {
-        volatile boolean done;
-        boolean successful;
+        private boolean done;
+        private boolean successful;
+
+        private synchronized void finish(boolean success) {
+            successful = success;
+            done = true;
+            notifyAll();
+        }
+
+        // Only worker threads wait. Wake on completion instead of polling every 5 ms per packet.
+        synchronized boolean await(BooleanSupplier live) {
+            try {
+                while (!done && live.getAsBoolean()) wait(100);
+                return done && successful;
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
     }
 
     static Write submit(Channel channel, BooleanSupplier live, Consumer<ChannelFutureListener> send) {
@@ -31,8 +48,7 @@ final class DirectoryOutbound {
             send.accept(future -> {
                 // Only the transport completion can release an accepted write, not the worker timeout.
                 slot.compareAndSet(write, null);
-                write.successful = future.isSuccess();
-                write.done = true;
+                write.finish(future.isSuccess());
             });
             return write;
         } catch (RuntimeException failure) {

@@ -2,6 +2,7 @@ package org.openysm.showcase.publication.server;
 
 import org.apache.logging.log4j.core.config.Configurator;
 import org.apache.logging.log4j.core.config.DefaultConfiguration;
+import org.openysm.showcase.model.format.ServerModelData;
 import org.openysm.showcase.publication.LookPackage;
 import org.openysm.showcase.publication.LookProtocol.*;
 import org.openysm.showcase.publication.server.ShowcaseServer.Peer;
@@ -46,6 +47,9 @@ public final class ShowcaseTransferPressureSmoke {
                 fixture.disconnectDuringDelivery();
                 fixture.disconnectDuringReadFailure();
             }
+            try (var fixture = new Fixture()) {
+                fixture.directoryMotion();
+            }
             runPressure();
         }
     }
@@ -55,7 +59,7 @@ public final class ShowcaseTransferPressureSmoke {
         var batch = new ArrayList<ShowcaseSavedLooks.MaidDeath>();
         var attempted = new ArrayList<ShowcaseSavedLooks.MaidDeath>();
         UUID owner = new UUID(6, 1);
-        for (int i = 0; i < 9; i++) batch.add(new ShowcaseSavedLooks.MaidDeath(new UUID(7, i), owner, new UUID(8, i), 1));
+        for (int i = 0; i < 9; i++) batch.add(new ShowcaseSavedLooks.MaidDeath(new UUID(7, i), owner, new UUID(8, i), 1, null));
         sweep.tick(0, 1, () -> batch, attempted::add);
         check(attempted.size() == 4, "Expiry scans attempt only four records per tick");
         for (int tick = 1; tick < 4; tick++) sweep.tick(tick, 1, () -> {
@@ -103,16 +107,20 @@ public final class ShowcaseTransferPressureSmoke {
                 fixture.cancelAndReopen();
                 fixture.storageAndUpload(cycle);
                 if (cycle == 0) {
-                    fixture.crossVersion();
+                    fixture.savedBodyLifecycle();
                     fixture.uploadThreshold();
                     fixture.concurrentAdmission();
                     fixture.uploadCredits();
                     fixture.partialSavedIndex();
+                    fixture.incompleteWorldUpgrade();
+                    fixture.damagedMotion();
+                    fixture.damagedFields();
                     fixture.savedDeleteDuringReopen();
                     fixture.sharedAfterRestart();
                     fixture.inactivePlayerLooks();
                     fixture.deadMaidLooks();
                     fixture.maidTextures();
+                    fixture.motionUpdates();
                 }
             }
         }
@@ -140,9 +148,83 @@ public final class ShowcaseTransferPressureSmoke {
             transfers = new ShowcaseTransfers(this, files);
         }
 
+        void directoryMotion() throws Exception {
+            var id = UUID.randomUUID();
+            var previous = new ShowcaseMotionStore.Body("catalog-shared", "a".repeat(64));
+            var now = new ShowcaseMotionStore.Body(previous.model(), "b".repeat(64));
+            var before = new ShowcaseMotionStore.Scope(id, false, previous);
+            var after = new ShowcaseMotionStore.Scope(id, false, now);
+            var oldMaid = new ShowcaseMotionStore.Scope(id, true, previous);
+            var newMaid = new ShowcaseMotionStore.Scope(id, true, now);
+            var other = new ShowcaseMotionStore.Scope(id, false, new ShowcaseMotionStore.Body("other", previous.hash()));
+            var approved = new ShowcaseMotionStore.Scope(id, false, new ShowcaseMotionStore.Body("", previous.hash()));
+            var model = new ServerModelData(now.model(), null, new String[][]{{"minecraft:arrow"}, {"minecraft:egg"}},
+                    new String[][]{{"minecraft:minecart"}}, null, false, now.hash());
+            check(model.getEntityTypes().size() == 2 && model.getEntityTypes().size() == 2
+                    && model.getExcludedEntityTypes().size() == 1 && model.getExcludedEntityTypes().size() == 1,
+                    "repeated projectile and vehicle lookups after releasing the source arrays");
+            var source = new ShowcaseMotionStore(world, true);
+            var values = Map.of("v.seed", "old");
+            for (var scope : List.of(before, oldMaid, other, approved)) {
+                source.captureValues(scope, Map.of(), values, values);
+                source.captureAction(scope, new Playback("extra2", 7, -1, true, values), 100);
+            }
+            var recent = Map.of("v.seed", "new");
+            source.captureValues(newMaid, Map.of(), recent, recent);
+            source.flush();
+            var path = world.resolve("motion.json");
+            var bytes = Files.readAllBytes(path);
+            var store = new ShowcaseMotionStore(world, true);
+            check(store.restore(after, 0, true).equals(Playback.EMPTY), "different source must not inherit a draft by name");
+            var restored = store.restore(before, 100, true);
+            check(restored.locked() && restored.action().equals("extra2") && restored.start() == 7 && restored.resumed()
+                    && restored.values().equals(values), "unchanged directory resumes its exact old action, lock and values");
+            check(store.restore(newMaid, 0, true).values().equals(recent) && store.restore(oldMaid, 0, true).values().equals(values),
+                    "maid drafts remain isolated by fingerprint");
+            check(store.restore(other, 0, true).values().equals(values) && store.restore(approved, 0, true).values().equals(values),
+                    "distinct directory and approved LOOK remain untouched");
+            store.flush();
+            check(Arrays.equals(bytes, Files.readAllBytes(path)), "recovering alone never rewrites the original file");
+            store.captureLock(before, false);
+            store.flush();
+            var reopened = new ShowcaseMotionStore(world, true);
+            check(!reopened.restore(before, 100, true).locked() && reopened.restore(before, 100, true).values().equals(values)
+                    && reopened.restore(after, 0, true).equals(Playback.EMPTY), "next explicit edit persists the current identity");
+            System.out.println("Directory motion isolation and repeated attachment lookups passed");
+        }
+
+        void motionUpdates() {
+            var scope = new ShowcaseMotionStore.Scope(UUID.randomUUID(), true,
+                    new ShowcaseMotionStore.Body("fixture", "a".repeat(64)));
+            var store = new ShowcaseMotionStore(world, true);
+            var initial = store.restore(scope, 0, true).values();
+            var change = Map.of("v.x", 1f, "v.label", "a", "v.keep", 2f);
+            var first = mergeValues(initial, change);
+            store.captureValues(scope, initial, first, change);
+            check(store.restore(scope, 0, true).values() == first, "share immutable snapshot on identical base");
+            var batch = Map.of("v.x", 1f, "v.label", "b", "v.z", 3f);
+            var next = mergeValues(first, batch);
+            var sent = ShowcaseMotionStore.changedValues(first, next, batch);
+            check(sent.equals(Map.of("v.label", "b", "v.z", 3f)) && mergeValues(first, sent).equals(next)
+                    && ShowcaseMotionStore.changedValues(next, next, batch).isEmpty()
+                    && ShowcaseMotionStore.changedValues(initial, first, change) == change,
+                    "mixed, repeated and initial variable batches");
+            store.captureValues(scope, first, next, batch);
+            store.setEnabled(false);
+            var temporary = Map.of("v.session", 4f);
+            var live = mergeValues(next, temporary);
+            store.captureValues(scope, next, live, temporary);
+            store.setEnabled(true);
+            var last = Map.of("v.x", 5f);
+            store.captureValues(scope, live, mergeValues(live, last), last);
+            store.flush();
+            var saved = new ShowcaseMotionStore(world, true).restore(scope, 0, true);
+            check(saved.values().equals(mergeValues(next, last)), "session-only values never enter a later draft");
+            System.out.println("Partial variable batches and independent draft retention passed");
+        }
+
         Peer addPeer() {
             Peer peer = new Peer(new UUID(0, ++id), null, id);
-            peer.dialect = Dialect.CURRENT;
             peers.put(peer.id, peer);
             replies.put(peer, new ArrayDeque<>());
             return peer;
@@ -171,10 +253,7 @@ public final class ShowcaseTransferPressureSmoke {
             if (!maidTracking) return "not_tracking";
             var snapshot = files.saved.maidSnapshot(pull.target());
             return snapshot != null && snapshot.revision() == pull.revision()
-                    && snapshot.entry().effectiveMaidMode() == Mode.PUBLIC ? null : "stale";
-        }
-        @Override public ShowcaseSavedLooks.Entry maidEntry(Peer actor, Pull pull) {
-            return files.saved.maidSnapshot(pull.target()).entry();
+                    && snapshot.entry().maidMode() == Mode.PUBLIC ? null : "stale";
         }
         @Override public boolean send(Peer peer, Reply reply) {
             replies.get(peer).add(reply);
@@ -760,6 +839,8 @@ public final class ShowcaseTransferPressureSmoke {
             check(!files.saved.complete() && files.saved.get(second) == null, "recovery observes an incomplete owner index");
             check(!files.saved.put(second, record) && Files.readString(secondIndex).equals("{"),
                     "an incomplete index cannot silently overwrite an unreadable appearance");
+            check(!files.saved.remove(second) && Files.readString(secondIndex).equals("{"),
+                    "a withdrawal cannot delete an unreadable record on startup");
             check(files.saved.remove(first), "first owner withdraws despite incomplete recovery");
             transfers.retireSaved(record);
             check(files.retained(savedBody) && Files.isRegularFile(savedBody), "unknown owner pins the existing shared body");
@@ -779,6 +860,144 @@ public final class ShowcaseTransferPressureSmoke {
             await(() -> files.reservedBytes() == 0);
             check(!Files.exists(savedBody), "complete index allows reclaiming the last body");
             System.out.println("Shared saved appearance survived incomplete index recovery and retired after both owners withdrew.");
+        }
+
+        void incompleteWorldUpgrade() throws Exception {
+            var model = pack(10_116, 16, 16);
+            Path staging = files.reservePackage(model.bytes().length);
+            Files.write(staging, model.bytes());
+            Path body = files.preservePackage(staging);
+            UUID player = UUID.randomUUID(), neighbour = UUID.randomUUID();
+            var record = new ShowcaseSavedLooks.Entry("fixture", "skin0", files.preservedId(body), model.descriptor());
+            var directory = new ShowcaseSavedLooks.Entry("server-model", "skin0", null, null);
+            check(files.saved.put(player, record) && files.saved.put(neighbour, directory), "two independent records");
+            var root = files.saved.directory.getParent();
+            var scope = root.resolve("server-scope");
+            String identity = files.scope.toString();
+            transfers.close();
+            check(files.close().get(5, TimeUnit.SECONDS), "before upgrade");
+            Files.delete(scope);
+            for (int pass = 0; pass < 2; pass++) {
+                if (pass == 1) Files.writeString(scope, "broken");
+                try {
+                    var unexpected = ShowcaseFiles.open(world);
+                    unexpected.close().get(5, TimeUnit.SECONDS);
+                    throw new AssertionError("An incomplete migration must never silently mint a different identity");
+                } catch (java.io.IOException expected) {
+                    check(pass == 0 ? Files.notExists(scope) : Files.readString(scope).equals("broken"), "preserved invalid scope");
+                    check(Arrays.equals(Files.readAllBytes(body), model.bytes()), "did not touch saved bodies");
+                }
+            }
+            Files.writeString(scope, identity + "\r\n");
+            for (int pass = 0; pass < 3; pass++) {
+                if (pass == 0) Files.delete(body);
+                else if (pass == 1) Files.write(body, Arrays.copyOf(model.bytes(), 11));
+                else Files.write(body, model.bytes());
+                reopen();
+                check(files.scope.toString().equals(identity) && files.saved.get(neighbour).equals(directory)
+                        && files.saved.get(player).equals(record), "reloaded scope, unaffected player and damaged reference");
+                var checked = new CompletableFuture<ShowcaseTransfers.SavedRestore>();
+                transfers.restoreSaved(record, checked::complete);
+                await(checked::isDone);
+                check((checked.get().content() != null) == (pass == 2), "only complete approved bodies are restored");
+                if (pass == 2) break;
+                transfers.close();
+                check(files.close().get(5, TimeUnit.SECONDS), "after failed restore");
+                check(pass == 0 ? Files.notExists(body) : Files.size(body) == 11, "failed restores leave files alone");
+            }
+            check(files.saved.remove(neighbour) && files.saved.remove(player), "remove test records");
+            transfers.retireSaved(record);
+            await(() -> files.reservedBytes() == 0);
+            System.out.println("World upgrade passed: missing and invalid scope protected, CRLF accepted, absent/truncated body isolated, repaired body restored.");
+        }
+
+        void damagedMotion() throws Exception {
+            var path = files.saved.directory.resolve("motion.json");
+            var key = new ShowcaseMotionStore.Scope(UUID.randomUUID(), false, new ShowcaseMotionStore.Body("", "a".repeat(64)));
+            var store = new ShowcaseMotionStore(files.saved.directory, true);
+            var values = Map.of("v.outfit", 4f);
+            store.captureValues(key, Map.of(), values, values);
+            store.flush();
+            var clean = Files.readString(path);
+            var partial = clean.replace("\"drafts\":[", "\"drafts\":[null,");
+            String row = clean.substring(clean.indexOf('[') + 1, clean.lastIndexOf(']'));
+            for (var damaged : List.of("{", "{\"version\":2,\"drafts\":[]}", partial,
+                    clean.replace("\"version\":1", "\"version\":1.5"),
+                    clean.replace("\"version\":1", "\"version\":4294967297"),
+                    clean.replace("\"locked\":false", "\"locked\":\"?\""),
+                    clean.replace(row, row + "," + row))) {
+                check(!damaged.equals(clean), "damaged motion test must change the fixture");
+                Files.writeString(path, damaged);
+                var reopened = new ShowcaseMotionStore(files.saved.directory, true);
+                check(!damaged.equals(partial) || reopened.restore(key, 1, true).values().equals(values),
+                        "a bad row must not hide valid motion drafts");
+                reopened.captureLock(key, true);
+                reopened.flush();
+                check(Files.readString(path).equals(damaged), "never overwrite unreadable or newer motion state " + damaged);
+            }
+            Files.writeString(path, clean);
+            var repaired = new ShowcaseMotionStore(files.saved.directory, true);
+            repaired.captureLock(key, true);
+            repaired.flush();
+            var actual = new ShowcaseMotionStore(files.saved.directory, true).restore(key, 1, true);
+            check(actual.locked() && actual.values().equals(values), "writes resume on a repaired motion file");
+            Files.delete(path);
+            System.out.println("Motion upgrade passed: bad JSON, unknown version and partial drafts preserved; repaired data writable.");
+        }
+
+        void damagedFields() throws Exception {
+            var folder = files.saved.directory;
+            UUID id = UUID.randomUUID();
+            var path = folder.resolve(id + ".json");
+            var neighbour = UUID.randomUUID();
+            var good = new ShowcaseSavedLooks.Entry("directory", "skin", null, null);
+            check(files.saved.put(neighbour, good), "valid neighbouring record");
+            var example = "{\"model\":\"directory\",\"texture\":\"skin\"}";
+            var badTypes = List.of(example.replace("\"directory\"", "true"), example.replace("\"skin\"", "0"),
+                    example.replace("}", ",\"carpetBot\":\"no\"}"),
+                    example.replace("}", ",\"blob\":\"" + UUID.randomUUID() + "\",\"body\":{\"sha256\":\""
+                            + "a".repeat(64) + "\",\"packedBytes\":4294967311,\"unpackedBytes\":30}}"));
+            for (String invalid : badTypes) {
+                Files.writeString(path, invalid);
+                var index = new ShowcaseSavedLooks(folder.getParent());
+                check(!index.complete() && index.get(id) == null && good.equals(index.get(neighbour)),
+                        "corrupt metadata must not be coerced into a valid appearance");
+                check(!index.put(id, good) && !index.remove(id) && Files.readString(path).equals(invalid),
+                        "withdrawal and editing cannot replace a damaged record");
+            }
+            Files.delete(path);
+            var maidPath = folder.resolve("maid-" + id + ".json");
+            check(!files.saved.putMaid(id, good) && !files.saved.putMaid(id, good.forBot()) && Files.notExists(maidPath),
+                    "controlled records require an explicit mode on write");
+            for (boolean bot : new boolean[]{false, true}) {
+                var controlled = bot ? good.forBot() : good;
+                for (String choice : List.of("", "\"PRIVATE\"", "null", "true", "1")) {
+                    String badMode = example.replace("}", (bot ? ",\"carpetBot\":true" : "")
+                            + (choice.isEmpty() ? "" : ",\"maidMode\":" + choice) + "}");
+                    Files.writeString(maidPath, badMode);
+                    var index = new ShowcaseSavedLooks(folder.getParent());
+                    check(!index.complete() && index.maidSnapshot(id) == null && good.equals(index.get(neighbour))
+                            && !index.putMaid(id, controlled.withMaidMode(Mode.PUBLIC)) && !index.removeMaid(id)
+                            && Files.readString(maidPath).equals(badMode), "unknown visibility must not default to public");
+                }
+                Files.delete(maidPath);
+                for (Mode mode : Mode.values()) {
+                    var chosen = controlled.withMaidMode(mode);
+                    check(files.saved.putMaid(id, chosen), "persist explicit controlled mode");
+                    var index = new ShowcaseSavedLooks(folder.getParent());
+                    check(index.complete() && index.maidSnapshot(id).entry().equals(chosen)
+                            && files.saved.removeMaid(id), "explicit controlled modes survive a reopen");
+                }
+            }
+            System.out.println("Controlled visibility passed: missing and invalid modes isolated, explicit maid and bot choices retained");
+            var backup = folder.resolve("backup.json");
+            Files.writeString(backup, "{}");
+            check(new ShowcaseSavedLooks(folder.getParent()).complete(), "unrelated metadata must not block body reclamation");
+            Files.writeString(backup, "{\"blob\":\"" + id + "\"}");
+            check(!new ShowcaseSavedLooks(folder.getParent()).complete(), "renamed JSON can own a body");
+            Files.delete(backup);
+            check(files.saved.remove(neighbour), "test record removed");
+            System.out.println("Saved record types passed: invalid strings, visibility, flag and body sizes isolated, neighbouring data preserved.");
         }
 
         void savedDeleteDuringReopen() throws Exception {
@@ -801,9 +1020,16 @@ public final class ShowcaseTransferPressureSmoke {
                 check(previous.close().get(5, TimeUnit.SECONDS), "old session cleanup completed");
                 check(Files.isRegularFile(savedBody) && files.reservedBytes() == 32,
                         "closing generation cannot delete a body retained by new recovery");
-                Files.delete(incompleteRecord);
+                Path renamed = incompleteRecord.resolveSibling(incompleteRecord.getFileName() + ".BACKUP.JSON");
+                Files.move(incompleteRecord, renamed);
                 transfers.close();
                 check(files.close().get(5, TimeUnit.SECONDS), "recovery session closed");
+                reopen();
+                check(!files.saved.complete() && files.retained(savedBody) && Files.isRegularFile(savedBody),
+                        "renamed JSON cannot silently orphan and delete a shared body");
+                Files.delete(renamed);
+                transfers.close();
+                check(files.close().get(5, TimeUnit.SECONDS), "renamed record session closed");
                 reopen();
                 await(() -> files.reservedBytes() == 0);
                 check(!Files.exists(savedBody), "complete recovery retires the unreferenced body");
@@ -812,56 +1038,39 @@ public final class ShowcaseTransferPressureSmoke {
             }
         }
 
-        void crossVersion() throws Exception {
-            Peer owner = addPeer(), old = addPeer(), middle = addPeer(), modern = addPeer();
-            owner.dialect = modern.dialect = Dialect.CURRENT;
-            middle.dialect = Dialect.V19;
-            old.dialect = Dialect.V17;
+        void savedBodyLifecycle() throws Exception {
+            Peer owner = addPeer(), viewer = addPeer();
             owner.kind = Kind.CUSTOM;
-            for (int width : new int[] { 2048, 2049 }) {
-                var model = pack(82, width, 1);
-                upload(owner, model);
-                var body = model.descriptor();
-                var look = new Appearance(owner.id, owner.revision, 1, Mode.PUBLIC, Kind.CUSTOM,
-                        "fixture", "skin0", body.sha256(), body.packedBytes(), body.unpackedBytes(), "", 0, 0, Map.of());
-                check(ShowcaseServer.visibleTo(modern, owner, look) == look
-                        && ShowcaseServer.visibleTo(middle, owner, look) == look, "v19 and v20 both see the full appearance");
-                Reply visible = ShowcaseServer.visibleTo(old, owner, look);
-                if (width == 2048) {
-                    check(visible == look, "v17 sees compatible content published by v19");
-                } else {
-                    check(visible.equals(new Gone(owner.id, owner.revision)), "v17 clears the previous reference");
-                    check(ShowcaseServer.visibleTo(old, owner, new ModelEvent(owner.id, owner.revision, new float[0])) == null,
-                            "no event for a hidden model");
-                    long reads = transfers.ioStats().physicalWindows();
-                    transfers.pull(old, new Pull(1, owner.id, owner.revision), now);
-                    check(replies.get(old).remove().equals(new PullFailed(1, "incompatible"))
-                            && old.activeDownloads == 0 && transfers.ioStats().physicalWindows() == reads,
-                            "an explicit legacy pull opens no read window and sends no bytes");
-                    offer(old, model);
-                    var inbox = replies.get(old);
-                    sendUploadParts(old, model, (UploadPermit) inbox.remove(), 0);
-                    await(() -> !inbox.isEmpty());
-                    check(inbox.remove().equals(new UploadResult(old.intent, false, "incompatible"))
-                            && old.content == null, "deduplicated uploads cannot bypass the old reader profile");
-                    owner.content.path = files.preservePackage(owner.content.path);
-                    var entry = new ShowcaseSavedLooks.Entry("fixture", "skin0", files.preservedId(owner.content.path), body);
-                    check(files.saved.putMaid(owner.id, entry), "persist a v19-only maid body");
-                    withdraw(owner);
-                    transfers.close();
-                    check(files.close().get(5, TimeUnit.SECONDS), "close before cold v17 pull");
-                    reopen();
-                    var snapshot = files.saved.maidSnapshot(owner.id);
-                    transfers.pull(old, new Pull(2, owner.id, snapshot.revision(), 0, true), now);
-                    await(() -> !inbox.isEmpty());
-                    check(inbox.remove().equals(new PullFailed(2, "incompatible")) && old.activeDownloads == 0
-                            && transfers.ioStats().physicalWindows() == 0, "cold saved maid cannot leak a v19-only body");
-                    check(files.saved.removeMaid(owner.id), "retire saved v19 fixture");
-                    transfers.retireSaved(snapshot.entry());
-                }
-                if (owner.content != null) withdraw(owner);
-                await(() -> files.reservedBytes() == 0);
-            }
+            var model = pack(82, 2049, 1);
+            upload(owner, model);
+            owner.content.path = files.preservePackage(owner.content.path);
+            var blob = files.preservedId(owner.content.path);
+            var entry = new ShowcaseSavedLooks.Entry("fixture", "skin0", blob, model.descriptor());
+            check(files.saved.put(owner.id, entry) && files.saved.putMaid(owner.id, entry.withMaidMode(Mode.PUBLIC).forBot()),
+                    "human and controlled records can share a body and UUID");
+            check(files.saved.putPlayerTexture(owner.id, files.saved.snapshot(owner.id), "new"), "change texture");
+            check(files.saved.put(owner.id, new ShowcaseSavedLooks.Entry("other", "skin0", null, null))
+                    && files.saved.references(blob), "switching one owner keeps the shared body");
+            check(files.saved.remove(owner.id), "remove directory look");
+            withdraw(owner);
+            transfers.close();
+            check(files.close().get(5, TimeUnit.SECONDS), "close before cold pull");
+            reopen();
+            var snapshot = files.saved.maidSnapshot(owner.id);
+            check(files.saved.references(blob), "saved references restored on reopen");
+            var inbox = replies.get(viewer);
+            transfers.pull(viewer, new Pull(1, owner.id, snapshot.revision(), 0, true), now);
+            await(() -> {
+                transfers.tick(now);
+                return !inbox.isEmpty();
+            });
+            check(inbox.remove() instanceof PullPart part && Arrays.equals(part.bytes(), model.bytes()),
+                    "cold saved body transmitted unchanged");
+            transfers.ack(viewer, new PullAck(1, model.bytes().length), now);
+            check(viewer.activeDownloads == 0 && files.saved.removeMaid(owner.id) && !files.saved.references(blob),
+                    "last saved reference retired");
+            transfers.retireSaved(snapshot.entry());
+            await(() -> files.reservedBytes() == 0);
             var dense = new RawYsmModel();
             dense.mainEntity.mainModel = new RawGeometry();
             var skin = new RawTexture();
@@ -881,21 +1090,12 @@ public final class ShowcaseTransferPressureSmoke {
             dense.mainEntity.animationFiles.put("main", file);
             var current = packModel(dense);
             upload(owner, current);
-            var d = current.descriptor();
-            var look = new Appearance(owner.id, owner.revision, 1, Mode.PUBLIC, Kind.CUSTOM,
-                    "fixture", "skin0", d.sha256(), d.packedBytes(), d.unpackedBytes(), "", 0, 0, Map.of());
-            check(ShowcaseServer.visibleTo(modern, owner, look) == look, "v20 sees dense content");
-            for (Peer viewer : List.of(old, middle)) {
-                check(ShowcaseServer.visibleTo(viewer, owner, look) instanceof Gone, "old reader drops dense content");
-                long reads = transfers.ioStats().physicalWindows();
-                transfers.pull(viewer, new Pull(9, owner.id, owner.revision), now);
-                check(replies.get(viewer).remove().equals(new PullFailed(9, "incompatible"))
-                        && viewer.activeDownloads == 0 && transfers.ioStats().physicalWindows() == reads,
-                        "no dense body read or download for " + viewer.dialect);
-            }
+            upload(viewer, current);
+            check(owner.content == viewer.content && owner.content.references == 2, "dense uploads share verified content");
+            withdraw(viewer);
             withdraw(owner);
             await(() -> files.reservedBytes() == 0);
-            System.out.println("v17/v19/v20 visibility, stale removal, zero-read pull and reuse checks passed.");
+            System.out.println("Saved LOOK v5 cold pull, reference counts and dense upload reuse passed.");
         }
 
         void sharedAfterRestart() throws Exception {
@@ -939,13 +1139,14 @@ public final class ShowcaseTransferPressureSmoke {
         void inactivePlayerLooks() throws Exception {
             UUID owner = new UUID(3, 1);
             UUID maid = new UUID(3, 2);
-            UUID legacy = new UUID(3, 3);
+            UUID noActivity = new UUID(3, 3);
             var body = pack(10_201, 32, 32);
             Path staging = files.reservePackage(body.bytes().length);
             Files.write(staging, body.bytes());
             Path savedBody = files.preservePackage(staging);
             var entry = new ShowcaseSavedLooks.Entry("fixture", "skin0", files.preservedId(savedBody), body.descriptor());
-            check(files.saved.put(owner, entry) && files.saved.putMaid(maid, entry), "save player and shared maid appearance");
+            check(files.saved.put(owner, entry) && files.saved.putMaid(maid, entry.withMaidMode(Mode.PUBLIC)),
+                    "save player and shared maid appearance");
             var snapshot = files.saved.snapshot(owner);
             long initial = snapshot.lastOnlineMillis();
             long seen = initial + 1_000;
@@ -969,25 +1170,25 @@ public final class ShowcaseTransferPressureSmoke {
                     "known recent activity cannot be lost to expiry while persistence fails");
             Files.delete(ownerRecord);
             check(files.saved.flushPlayerActivity(owner), "activity persists after the obstruction is removed");
-            Files.writeString(files.saved.directory.resolve(legacy + ".json"), "{\"model\":\"fixture\",\"texture\":\"skin0\"}");
+            Files.writeString(files.saved.directory.resolve(noActivity + ".json"), "{\"model\":\"fixture\",\"texture\":\"skin0\"}");
             transfers.close();
             check(files.close().get(5, TimeUnit.SECONDS), "expiry fixture survives restart");
             reopen();
             check(files.saved.snapshot(owner).lastOnlineMillis() == latest, "latest activity timestamp survives restart");
-            check(files.saved.snapshot(legacy).lastOnlineMillis() == 0
-                    && !files.saved.snapshot(legacy).expired(Long.MAX_VALUE, 1), "legacy records are not expired on first read");
-            check(files.saved.touchPlayer(legacy, seen) && !files.saved.snapshot(legacy).expired(seen + interval - 1, 14),
-                    "legacy record receives full grace interval");
+            check(files.saved.snapshot(noActivity).lastOnlineMillis() == 0
+                    && !files.saved.snapshot(noActivity).expired(Long.MAX_VALUE, 1), "missing activity is not evidence of expiry");
+            check(files.saved.touchPlayer(noActivity, seen) && !files.saved.snapshot(noActivity).expired(seen + interval - 1, 14),
+                    "first observed activity starts a full grace interval");
             check(files.saved.maidSnapshot(maid).lastOnlineMillis() == 0, "maid records do not inherit player expiry");
             var playerLook = files.saved.get(owner);
             check(files.saved.remove(owner), "expire just the player record");
             transfers.retireSaved(playerLook);
             check(files.retained(savedBody) && Files.isRegularFile(savedBody), "shared body is retained for the maid");
-            check(files.saved.remove(legacy) && files.saved.removeMaid(maid), "clean up test fixture records");
+            check(files.saved.remove(noActivity) && files.saved.removeMaid(maid), "clean up test fixture records");
             transfers.retireSaved(entry);
             await(() -> files.reservedBytes() == 0);
             check(Files.notExists(savedBody), "unreferenced body retires through existing transfer cleanup");
-            System.out.println("Showcase offline expiry passed: rollout grace, exact boundary, restart, permanent and maid sharing");
+            System.out.println("Showcase offline expiry passed: missing timestamp, exact boundary, restart, permanent and maid sharing");
         }
 
         void deadMaidLooks() throws Exception {
@@ -997,7 +1198,8 @@ public final class ShowcaseTransferPressureSmoke {
             Files.write(staging, model.bytes());
             Path body = files.preservePackage(staging);
             var entry = new ShowcaseSavedLooks.Entry("fixture", "skin0", files.preservedId(body), model.descriptor());
-            check(files.saved.put(owner, entry) && files.saved.putMaid(dead, entry) && files.saved.putMaid(alive, entry),
+            var shared = entry.withMaidMode(Mode.PUBLIC);
+            check(files.saved.put(owner, entry) && files.saved.putMaid(dead, shared) && files.saved.putMaid(alive, shared),
                     "player and both maids share a saved body");
             long deathTime = 1_800_000_000_000L, due = deathTime + TimeUnit.DAYS.toMillis(1);
             var death = files.saved.recordMaidDeath(dead, owner, deathTime);
@@ -1012,6 +1214,14 @@ public final class ShowcaseTransferPressureSmoke {
             reopen();
             var loaded = files.saved.maidDeath(dead);
             check(death.equals(loaded) && files.saved.maidDeath(alive) == null, "death proof and clock survived restart");
+            check(loaded.acceptsRecovery(dead, owner, death.recovery())
+                            && !loaded.acceptsRecovery(alive, owner, death.recovery())
+                            && !loaded.acceptsRecovery(dead, alive, death.recovery())
+                            && !loaded.acceptsRecovery(dead, owner, death.token())
+                            && !loaded.acceptsRecovery(dead, owner, null)
+                            && !new ShowcaseSavedLooks.MaidDeath(dead, owner, death.token(), deathTime, null)
+                                    .acceptsRecovery(dead, owner, death.recovery()),
+                    "a region retry needs the same maid, owner and a separate current world proof");
             var pending = files.saved.maidSnapshot(dead);
             check(pending.awaitingMaidRevival() && !files.saved.maidSnapshot(alive).awaitingMaidRevival(),
                     "only the death-marked appearance is pending");
@@ -1035,7 +1245,7 @@ public final class ShowcaseTransferPressureSmoke {
             }
             Files.move(record, heldRecord);
             try {
-                String replacement = "{\"model\":\"replacement\",\"texture\":\"skin0\"}";
+                String replacement = "{\"model\":\"replacement\",\"texture\":\"skin0\",\"maidMode\":\"PUBLIC\"}";
                 Files.writeString(record, replacement);
                 check(!files.saved.reviveMaid(loaded, revived) && !files.saved.expireMaid(loaded, due, 1)
                                 && files.saved.maidSnapshot(dead) == pending && files.saved.maidSnapshot(revived) == null
@@ -1057,12 +1267,12 @@ public final class ShowcaseTransferPressureSmoke {
             }
             check(!files.saved.reviveMaid(loaded, alive) && files.saved.reviveMaid(loaded, revived)
                             && !files.saved.reviveMaid(loaded, dead), "revival cannot overwrite or replay");
-            check(entry.equals(files.saved.maidSnapshot(revived).entry()) && files.saved.maidDeath(revived) == null,
+            check(shared.equals(files.saved.maidSnapshot(revived).entry()) && files.saved.maidDeath(revived) == null,
                     "revival keeps the original look but clears the death clock");
             transfers.close();
             check(files.close().get(5, TimeUnit.SECONDS), "persist rebound appearance before restart");
             reopen();
-            check(files.saved.maidSnapshot(dead) == null && entry.equals(files.saved.maidSnapshot(revived).entry())
+            check(files.saved.maidSnapshot(dead) == null && shared.equals(files.saved.maidSnapshot(revived).entry())
                             && files.saved.maidDeath(revived) == null, "rebound record remains live and single after restart");
             var secondDeath = files.saved.recordMaidDeath(revived, owner, due);
             var awaiting = files.saved.maidSnapshot(revived);
@@ -1080,7 +1290,7 @@ public final class ShowcaseTransferPressureSmoke {
             transfers.retireSaved(entry);
             check(Files.isRegularFile(body) && files.saved.references(entry.blob()), "expiry leaves shared player and maid model usable");
             UUID withdrawn = new UUID(4, 5), unclaimed = new UUID(4, 6);
-            check(files.saved.putMaid(withdrawn, entry), "save a maid appearance for explicit withdrawal");
+            check(files.saved.putMaid(withdrawn, shared), "save a maid appearance for explicit withdrawal");
             var withdrawnDeath = files.saved.recordMaidDeath(withdrawn, owner, due);
             check(withdrawnDeath != null && files.saved.removeMaid(withdrawn), "explicitly withdraw the pending source");
             transfers.close();
@@ -1103,11 +1313,11 @@ public final class ShowcaseTransferPressureSmoke {
             var scanned = new ShowcaseSavedLooks(files.saved.directory.getParent());
             check(!scanned.complete() && scanned.maidSnapshot(dead) == null,
                     "a death marker cannot make a malformed appearance index entry valid or crash reload");
-            String unreadable = "{\"model\":\"fixture\",\"texture\":\"skin0\",\"maidDeath\":{\"millis\":1}}";
+            String unreadable = "{\"model\":\"fixture\",\"texture\":\"skin0\",\"maidMode\":\"PUBLIC\",\"maidDeath\":{\"millis\":1}}";
             Files.writeString(invalid, unreadable);
             scanned = new ShowcaseSavedLooks(files.saved.directory.getParent());
             check(!scanned.complete() && scanned.maidSnapshot(dead) == null
-                            && !scanned.putMaid(dead, new ShowcaseSavedLooks.Entry("fixture", "skin0", null, null))
+                            && !scanned.putMaid(dead, new ShowcaseSavedLooks.Entry("fixture", "skin0", null, null, null, Mode.PUBLIC))
                             && unreadable.equals(Files.readString(invalid)),
                     "Malformed death metadata cannot activate an otherwise valid appearance or be silently overwritten");
             Files.delete(invalid);
@@ -1120,9 +1330,15 @@ public final class ShowcaseTransferPressureSmoke {
             Files.write(staging, model.bytes());
             Path savedBody = files.preservePackage(staging);
             UUID maid = new UUID(2, 1);
-            var entry = new ShowcaseSavedLooks.Entry("fixture", "skin0", files.preservedId(savedBody), model.descriptor());
-            check(files.saved.putMaid(maid, entry), "confirmed legacy public maid record");
+            var entry = new ShowcaseSavedLooks.Entry("fixture", "skin0", files.preservedId(savedBody), model.descriptor(), null, Mode.PUBLIC);
+            check(files.saved.putMaid(maid, entry), "confirmed public maid record");
             var saved = files.saved.maidSnapshot(maid);
+            long original = saved.revision();
+            long first = files.saved.beginMaidPlayback(maid, saved);
+            long rebound = files.saved.beginMaidPlayback(maid, saved);
+            check(original < first && first < rebound && saved.revision() == rebound
+                            && saved == files.saved.maidSnapshot(maid),
+                    "reloaded maid rejects old commands even after its playback object is discarded");
             Peer viewer = addPeer();
             var inbox = replies.get(viewer);
 
@@ -1222,6 +1438,7 @@ public final class ShowcaseTransferPressureSmoke {
             Files.delete(files.saved.directory);
             Files.delete(cache.resolve("server-scope"));
             Files.delete(cache);
+            Files.deleteIfExists(world.resolve("motion.json"));
             Files.delete(world);
         }
     }

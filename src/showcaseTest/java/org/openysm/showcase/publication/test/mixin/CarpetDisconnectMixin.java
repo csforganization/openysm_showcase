@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit;
 @Mixin(targets = "org.openysm.showcase.publication.server.CarpetBots")
 abstract class CarpetDisconnectMixin {
     @Unique private static int showcase$lastTick = -1;
-    @Unique private static boolean showcase$awaitingCleanup;
+    @Unique private static int showcase$beforeDisconnect;
 
     @Inject(method = "reconcile", at = @At(value = "INVOKE",
             target = "Lorg/openysm/showcase/publication/server/CarpetBots;mayUse(Lnet/minecraft/server/level/ServerPlayer;)Z"))
@@ -27,12 +27,15 @@ abstract class CarpetDisconnectMixin {
             throws IOException, InterruptedException {
         if (showcase$lastTick == server.getTickCount()) return;
         showcase$lastTick = server.getTickCount();
-        if (showcase$awaitingCleanup && peers.size() == 1) {
-            Files.createFile(Path.of("disconnect-complete"));
-            showcase$awaitingCleanup = false;
-        }
-        if (peers.size() != 2 || !Files.deleteIfExists(Path.of("disconnect-request"))) return;
-        var viewer = server.getPlayerList().getPlayerByName("ProbeViewer").connection;
+        Path request = Path.of("disconnect-request");
+        if (!Files.isRegularFile(request)) return;
+        String name = Files.readString(request);
+        if (peers.size() != (name.isEmpty() ? 2 : 1) || !Files.deleteIfExists(request)) return;
+        var viewer = server.getPlayerList().getPlayerByName(name.isEmpty() ? "ProbeViewer" : name).connection;
+        // With a single client the actual for-loop is already on its final element. Keep a
+        // second iterator at its first element to exercise the same fail-fast check.
+        var active = peers.iterator();
+        showcase$beforeDisconnect = peers.size();
         var closed = new CountDownLatch(1);
         // Registered after Showcase, so its disconnect callback has returned when the latch opens.
         ServerPlayConnectionEvents.DISCONNECT.register((handler, owner) -> {
@@ -40,13 +43,22 @@ abstract class CarpetDisconnectMixin {
         });
         Files.createFile(Path.of("disconnect-ready"));
         if (!closed.await(8, TimeUnit.SECONDS)) throw new AssertionError("No off-thread viewer disconnect");
-        showcase$awaitingCleanup = true;
+        active.next();
     }
 
     @Inject(method = "reconcile", at = @At("RETURN"))
     private static void showcase$stablePeers(MinecraftServer server, Collection<?> peers, CallbackInfo ci) {
-        if (showcase$awaitingCleanup && peers.size() != 2) {
+        if (showcase$beforeDisconnect != 0 && server.getTickCount() == showcase$lastTick && peers.size() != showcase$beforeDisconnect) {
             throw new AssertionError("Disconnect changed the peer collection during reconciliation");
+        }
+    }
+
+    @Inject(method = "reconcile", at = @At("HEAD"))
+    private static void showcase$cleanup(MinecraftServer server, Collection<?> peers, CallbackInfo ci) throws IOException {
+        if (showcase$beforeDisconnect != 0 && server.getTickCount() != showcase$lastTick
+                && peers.size() == showcase$beforeDisconnect - 1) {
+            Files.createFile(Path.of("disconnect-complete"));
+            showcase$beforeDisconnect = 0;
         }
     }
 }

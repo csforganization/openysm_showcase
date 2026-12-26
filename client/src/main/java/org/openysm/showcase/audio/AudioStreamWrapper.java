@@ -21,15 +21,10 @@ public class AudioStreamWrapper implements IAudioStreamSupport {
 
     private volatile boolean closed;
 
-    public AudioStreamWrapper(IAudioStreamFactory streamFactory2) throws UnsupportedAudioFileException, IOException {
-        this.streamFactory = streamFactory2;
-        try {
-            this.currentStream = streamFactory2.openStream();
-            this.audioFormat = this.currentStream.getFormat();
-        } catch (IOException | UnsupportedAudioFileException e) {
-            e.printStackTrace();
-            throw e;
-        }
+    public AudioStreamWrapper(IAudioStreamFactory streamFactory) throws UnsupportedAudioFileException, IOException {
+        this.streamFactory = streamFactory;
+        this.currentStream = streamFactory.openStream();
+        this.audioFormat = this.currentStream.getFormat();
     }
 
     @NotNull
@@ -38,30 +33,23 @@ public class AudioStreamWrapper implements IAudioStreamSupport {
     }
 
     @NotNull
-    public ByteBuffer read(int i) throws IOException {
-        if (this.currentStream != null) {
-            ByteBuffer byteBuffer = this.currentStream.read(i);
-            if (byteBuffer.remaining() == 0) {
-                this.currentStream = null;
-                try {
-                    reset();
-                    this.currentStream = this.streamFactory.openStream();
-                    byteBuffer = this.currentStream.read(i);
-                    if (byteBuffer.remaining() == 0) {
-                        reset();
-                        return EMPTY_BUFFER;
-                    }
-                } catch (Throwable th) {
-                    th.printStackTrace();
-                    return EMPTY_BUFFER;
-                }
-            }
-            return byteBuffer;
+    public synchronized ByteBuffer read(int requestedBytes) throws IOException {
+        if (closed || currentStream == null || requestedBytes < 2) return EMPTY_BUFFER;
+        ByteBuffer chunk = currentStream.read(requestedBytes);
+        if (chunk.hasRemaining()) return chunk;
+        reset();
+        try {
+            currentStream = streamFactory.openStream();
+            chunk = currentStream.read(requestedBytes);
+            if (!chunk.hasRemaining()) reset();
+            return chunk;
+        } catch (UnsupportedAudioFileException | IOException e) {
+            reset();
+            return EMPTY_BUFFER;
         }
-        return EMPTY_BUFFER;
     }
 
-    public void close() throws IOException {
+    public synchronized void close() throws IOException {
         this.closed = true;
         reset();
     }
@@ -71,10 +59,9 @@ public class AudioStreamWrapper implements IAudioStreamSupport {
         return this.closed;
     }
 
-    public void reset() throws IOException {
-        if (this.currentStream != null) {
-            this.currentStream.close();
-            this.currentStream = null;
-        }
+    private void reset() throws IOException {
+        AudioStream previous = currentStream;
+        currentStream = null;
+        if (previous != null) previous.close();
     }
 }

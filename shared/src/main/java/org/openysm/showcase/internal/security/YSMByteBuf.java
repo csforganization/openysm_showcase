@@ -94,8 +94,16 @@ public class YSMByteBuf implements AutoCloseable {
         buf.writeByte((int) value);
     }
 
+    private int readLength() {
+        int length = readVarInt();
+        if (length < 0 || length > buf.readableBytes()) {
+            throw new IndexOutOfBoundsException("Invalid YSM field length " + length + " for " + buf.readableBytes() + " remaining bytes");
+        }
+        return length;
+    }
+
     public byte[] readByteArray() {
-        int len = readVarInt();
+        int len = readLength();
         if (len == 0) return new byte[0];
         byte[] bytes = new byte[len];
         buf.readBytes(bytes);
@@ -103,11 +111,8 @@ public class YSMByteBuf implements AutoCloseable {
     }
 
     public String readString() {
-        int len = readVarInt();
-        if (len == 0) return "";
-        byte[] bytes = new byte[len];
-        buf.readBytes(bytes);
-        return new String(bytes, StandardCharsets.UTF_8);
+        int len = readLength();
+        return len == 0 ? "" : buf.readCharSequence(len, StandardCharsets.UTF_8).toString();
     }
 
     public byte[] toArray() {

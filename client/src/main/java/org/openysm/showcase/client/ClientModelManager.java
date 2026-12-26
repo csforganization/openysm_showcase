@@ -21,9 +21,9 @@ import org.openysm.showcase.internal.api.network.fabric.client.YSMChannelClientI
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.network.message.C2SModelSyncPayload;
 import org.openysm.showcase.network.message.S2CCatalogPart;
+import org.openysm.showcase.network.message.S2CModelSyncPayload;
 import org.openysm.showcase.publication.LookProtocol.Mode;
 import org.openysm.showcase.publication.client.ShowcaseClient;
-import org.openysm.showcase.resource.ModelInfoMapper;
 import org.openysm.showcase.resource.YSMBinaryDeserializer;
 import org.openysm.showcase.resource.YSMClientMapper;
 import org.openysm.showcase.resource.YSMFolderDeserializer;
@@ -31,7 +31,6 @@ import org.openysm.showcase.resource.models.ModelPackData;
 import org.openysm.showcase.resource.pojo.RawYsmModel;
 import org.openysm.showcase.util.FileTypeUtil;
 import org.openysm.showcase.util.YSMThreadPool;
-import org.openysm.showcase.util.data.OrderedStringMap;
 import com.mojang.blaze3d.systems.RenderSystem;
 import io.netty.buffer.Unpooled;
 import it.unimi.dsi.fastutil.objects.Object2ReferenceMaps;
@@ -50,14 +49,11 @@ import org.apache.commons.lang3.tuple.Pair;
 import org.apache.logging.log4j.message.StringFormattedMessage;
 import org.jetbrains.annotations.Nullable;
 import org.openysm.showcase.internal.security.YSMByteBuf;
-import org.openysm.showcase.internal.security.YSMClientCache;
 import org.openysm.showcase.internal.security.YsmCrypt;
 import org.openysm.showcase.internal.security.YsmCrypt.CachePayload;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.channels.SeekableByteChannel;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -67,13 +63,10 @@ import java.util.function.Consumer;
 
 @Environment(EnvType.CLIENT)
 public class ClientModelManager {
-    private static int syncStep = 1;
-    private static byte[] key1;
-    private static byte[] lastKey;
-    private static byte[] serverKey;
+    private static long directoryExchange;
+    private static byte[] pendingListingKey;
     private static byte[] clientKey;
     private static String currentCacheFolderName;
-    private static final AtomicInteger pendingModelsCount = new AtomicInteger(0);
 
     private static final ThreadPoolExecutor modelPhraseExecutor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>(),
             r -> {
@@ -91,8 +84,6 @@ public class ClientModelManager {
     );
     private static final Semaphore preparedModelSlots = new Semaphore(2);
     private static final AtomicInteger modelLoadGeneration = new AtomicInteger();
-
-    private static final Map<UUID, ServerModelContext> serverModels = new ConcurrentHashMap<>();
 
     private static final java.security.SecureRandom SECURE_RANDOM = new java.security.SecureRandom();
     private static volatile ModelAssembly localModelContext;
@@ -152,28 +143,17 @@ public class ClientModelManager {
         WAITING, LOADING, IDLE, PREPARING, SYNCING
     }
 
-    public static class ServerModelContext {
-        public final UUID uuid;
-        public final long hash1;
-        public final long hash2;
-        public final String modelId;
-        public final int isCustomSkinModel;
-        public final int version;
+    static final class ServerModelContext {
+        final UUID uuid;
+        final long hash1;
+        final long hash2;
+        final String modelId;
 
-        public Path downloadFile;
-        public int totalSize;
-        public int bytesReceived;
-        public boolean downloadComplete;
-        public final int generation;
-
-        public ServerModelContext(long hash1, long hash2, String modelId, int isCustomSkinModel, int version, int generation) {
+        ServerModelContext(long hash1, long hash2, String modelId) {
             this.uuid = new UUID(hash1, hash2);
             this.hash1 = hash1;
             this.hash2 = hash2;
             this.modelId = modelId;
-            this.isCustomSkinModel = isCustomSkinModel;
-            this.version = version;
-            this.generation = generation;
         }
     }
 
@@ -465,45 +445,34 @@ public class ClientModelManager {
         });
     }
 
-    private static void processServerData(ByteBuffer data) {
-        if (data == null) {
-            resetClientState();
-            return;
-        }
+    /** Only the current connection and its most recent offer can install a directory. */
+    public static void startSync(Connection connection, S2CModelSyncPayload message) {
+        var listener = Minecraft.getInstance().getConnection();
+        if (listener == null || listener.getConnection() != connection || !NetworkHandler.isConnectionValid(connection)) return;
         try {
-            if (!data.hasRemaining() && data.position() > 0) {
-                data.flip();
-            }
-            if (!data.hasRemaining()) return;
-
-            byte[] packetBytes = new byte[data.remaining()];
-            data.get(packetBytes);
-
-            byte[] decrypted;
-            if (syncStep == 1) {
-                decrypted = YsmCrypt.decrypt(packetBytes, YsmCrypt.publicKey);
-                if (decrypted != null) handlePacket01(decrypted);
-            } else if (syncStep == 2) {
-                decrypted = YsmCrypt.decrypt(packetBytes, lastKey);
-                if (decrypted != null) {
-                    try (YSMByteBuf buf = new YSMByteBuf(Unpooled.wrappedBuffer(decrypted))) {
-                        handlePacket03(buf);
-                    }
+            if (message.offer()) {
+                if (serverConnection == connection && message.exchange() <= directoryExchange) return;
+                byte[] decrypted = YsmCrypt.decrypt(message.data(), YsmCrypt.publicKey);
+                if (decrypted != null) acceptOffer(connection, message.exchange(), decrypted);
+            } else {
+                if (serverConnection != connection || message.exchange() != directoryExchange || pendingListingKey == null) return;
+                byte[] decrypted = YsmCrypt.decrypt(message.data(), pendingListingKey);
+                pendingListingKey = null;
+                if (decrypted == null) {
+                    onSyncError();
+                    return;
                 }
-            } else if (syncStep == 3 && serverConnection.isMemoryConnection()) {
-                decrypted = YsmCrypt.decrypt(packetBytes, key1);
-                if (decrypted != null) {
-                    try (YSMByteBuf buf = new YSMByteBuf(Unpooled.wrappedBuffer(decrypted))) {
-                        handlePacket05(buf);
-                    }
+                try (YSMByteBuf buf = new YSMByteBuf(Unpooled.wrappedBuffer(decrypted))) {
+                    if (!acceptListing(buf)) onSyncError();
                 }
             }
         } catch (Exception e) {
-            OpenYsmShowcase.LOGGER.error("[YSM] Sync Error at step " + syncStep, e);
+            OpenYsmShowcase.LOGGER.warn("[YSM] Could not synchronize the directory", e);
+            onSyncError();
         }
     }
 
-    private static void handlePacket01(byte[] decryptedBuffer) throws Exception {
+    private static void acceptOffer(Connection connection, long exchange, byte[] decryptedBuffer) throws Exception {
         if (decryptedBuffer.length <= 56) return;
         try (YSMByteBuf offer = new YSMByteBuf(Unpooled.wrappedBuffer(decryptedBuffer, 0, decryptedBuffer.length - 56))) {
             offer.skipGarbageHeader();
@@ -511,12 +480,11 @@ public class ClientModelManager {
             if (raw.readableBytes() != 1 || raw.readByte() != 0x01) return;
         }
         clearDirectoryCatalog();
-        key1 = new byte[56];
-        System.arraycopy(decryptedBuffer, decryptedBuffer.length - 56, key1, 0, 56);
-        syncStep = 2;
-
-        OpenYsmShowcase.LOGGER.info("[YSM] Exchanged Key1. Preparing to send Packet 02.");
-        onSyncProgress(-1); // Preparing GUI stage
+        serverConnection = connection;
+        directoryExchange = exchange;
+        pendingListingKey = null;
+        byte[] key1 = Arrays.copyOfRange(decryptedBuffer, decryptedBuffer.length - 56, decryptedBuffer.length);
+        syncState.setState(SyncState.PREPARING);
 
         int garbageLen = 16 + SECURE_RANDOM.nextInt(48);
         byte[] garbage = new byte[garbageLen];
@@ -528,121 +496,46 @@ public class ClientModelManager {
             outBuf.getRawBuf().writeByte(0x00);
 
             YsmCrypt.EncryptedPacket result = YsmCrypt.encrypt(outBuf.toArray(), key1, true);
-            lastKey = result.nextKey();
-
-            sendModelFile(ByteBuffer.wrap(result.data()));
+            pendingListingKey = result.nextKey();
+            YSMChannelClientImpl.sendToServer(connection, new C2SModelSyncPayload(exchange, result.data()));
         }
     }
 
-    private record ModelHash(long hash1, long hash2) {
-    }
-
-    private static final List<ModelHash> cachedModelHashes = new ArrayList<>();
-
-    private static void handlePacket03(YSMByteBuf buf) throws Exception {
-        int generation = modelLoadGeneration.get();
+    private static boolean acceptListing(YSMByteBuf buf) throws Exception {
         buf.skipGarbageHeader();
-        int type = buf.readVarInt();
-        if (type != 3) return;
-        long folderHash = buf.readVarLong();
-        currentCacheFolderName = Long.toHexString(folderHash);
-
-        serverKey = new byte[56];
+        if (buf.readVarInt() != 3) return false;
+        String folder = Long.toHexString(buf.readVarLong());
+        byte[] serverKey = new byte[56];
         buf.getRawBuf().readBytes(serverKey);
-
-        clientKey = new byte[56];
-        buf.getRawBuf().readBytes(clientKey);
-
-        int unkSize = buf.readVarInt();
-        boolean deferredDirectory = unkSize == -1;
-        if (unkSize < -1) return;
-        long catalogToken = 0;
-        if (deferredDirectory) {
-            catalogToken = buf.getRawBuf().readLong();
-            unkSize = buf.readVarInt();
-            if (catalogToken == 0 || unkSize < 0 || unkSize > buf.getRawBuf().readableBytes() / 6) return;
-        }
-        File cacheDir = ModelStoragePaths.CLIENT_BODIES.resolve(currentCacheFolderName).toFile();
-        Map<UUID, File> localCacheMap = Map.of();
-        if (!deferredDirectory) {
-            localCacheMap = YSMClientCache.buildCacheIndex(cacheDir, clientKey);
-            onSyncProgress(unkSize);
-        }
-        Map<String, ServerModelContext> deferredModels = new LinkedHashMap<>();
-        List<ModelHash> modelsToRequest = new ArrayList<>();
-
-        Set<String> validServerModelIds = new HashSet<>();
-
-        for (int i = 0; i < unkSize; i++) {
+        byte[] cacheKey = new byte[56];
+        buf.getRawBuf().readBytes(cacheKey);
+        if (buf.readVarInt() != -1) return false;
+        long token = buf.getRawBuf().readLong();
+        int count = buf.readVarInt();
+        if (token == 0 || count < 0 || count > buf.getRawBuf().readableBytes() / 6) return false;
+        Map<String, ServerModelContext> entries = new LinkedHashMap<>();
+        for (int i = 0; i < count; i++) {
             long hash1 = buf.readVarLong();
             long hash2 = buf.readVarLong();
-            ModelHash mHash = new ModelHash(hash1, hash2);
-            if (!deferredDirectory) cachedModelHashes.add(mHash);
-
             String modelId = buf.readString();
-            buf.readVarInt(); // Reserved former authorization marker; keep the directory field order.
-            int isCustomSkinModel = buf.readVarInt();// is misc/2_steve misc/1_alex
-            int version = buf.readVarInt(); // 对于文件夹未加密的模型，为65535
-
-            ServerModelContext ctx = new ServerModelContext(hash1, hash2, modelId, isCustomSkinModel, version, generation);
-            if (!ClientModelCatalog.isDirectoryKey(modelId) || BundledModels.reserved(modelId)) continue;
-            if (deferredDirectory) {
-                if (!"default".equals(modelId)) deferredModels.put(modelId, ctx);
-                continue;
-            }
-            serverModels.put(ctx.uuid, ctx);
-            validServerModelIds.add(modelId);
-
-            if (ClientOnlyMode.isForced() && localOnlyModelIds.contains(modelId)) {
-                OpenYsmShowcase.LOGGER.info("[YSM] Model id '{}' exists locally, keeping the local copy and ignoring the server one.", modelId);
-                continue;
-            }
-
-            if (modelAssemblyMap != null && modelAssemblyMap.containsKey(modelId)) continue;
-
-            File cachedFile = localCacheMap.get(ctx.uuid);
-            boolean isFileValid = YSMClientCache.verifyFileContent(cachedFile, hash1, hash2);
-
-            if (isFileValid) {
-                OpenYsmShowcase.LOGGER.info("[YSM] Cache HIT & Validated: " + ctx.uuid);
-                    byte[] cacheKey = clientKey.clone();
-                    modelPhraseExecutor.execute(() -> {
-                        if (generation != modelLoadGeneration.get()) return;
-                        try {
-                            byte[] fileBytes = Files.readAllBytes(cachedFile.toPath());
-                            if (generation != modelLoadGeneration.get()) return;
-                            CachePayload cachePayload = YsmCrypt.readInPlace(fileBytes, cacheKey);
-                            registerRemoteLazyModel(cachePayload, cachedFile.toPath(), cacheKey, ctx);
-                        } catch (Exception e) {
-                            OpenYsmShowcase.LOGGER.error("[YSM] Failed to prepare cached model: " + modelId, e);
-                        }
-                    });
-            } else {
-                OpenYsmShowcase.LOGGER.info("[YSM] Cache MISS or Invalid: " + ctx.uuid + " -> Requesting...");
-                modelsToRequest.add(mHash);
+            buf.readVarInt(); // Reserved field
+            buf.readVarInt(); // Custom skin marker
+            buf.readVarInt(); // Format version
+            if (ClientModelCatalog.isDirectoryKey(modelId) && !BundledModels.reserved(modelId) && !"default".equals(modelId)) {
+                entries.put(modelId, new ServerModelContext(hash1, hash2, modelId));
             }
         }
 
-        int unkSize2 = buf.readVarInt();
+        int packCount = buf.readVarInt();
+        if (packCount < 0 || packCount > buf.getRawBuf().readableBytes() / 4) return false;
         List<ModelPackData> parsedPacks = new ArrayList<>();
-
-        for (int i = 0; i < unkSize2; i++) {
+        for (int i = 0; i < packCount; i++) {
             String folderPath = buf.readString();
-
-            OuterFileTexture iconTexture = null;
-            if (buf.readVarInt() != 0) {
-                byte[] textureData = buf.readByteArray();
-                int textureWidth = buf.readVarInt();
-                int textureHeight = buf.readVarInt();
-                int imageFormat = buf.readVarInt();
-                int unkImageData = buf.readVarInt();
-
-                iconTexture = YSMClientMapper.toTexture(textureData, imageFormat, textureWidth, textureHeight);
-            }
-
+            if (buf.readVarInt() != 0) return false; // Icons are local only.
             String folderName = "";
             String folderDesc = "";
             int hasYSMPackInfo = buf.readVarInt();
+            if (hasYSMPackInfo < 0 || hasYSMPackInfo > 1) return false;
             if (hasYSMPackInfo != 0) {
                 folderName = buf.readString();
                 folderDesc = buf.readString();
@@ -650,144 +543,27 @@ public class ClientModelManager {
 
             Map<String, Map<String, String>> languageData = new HashMap<>();
             int languageSize = buf.readVarInt();
+            if (languageSize < 0 || languageSize > buf.getRawBuf().readableBytes() / 2) return false;
             for (int j = 0; j < languageSize; j++) {
                 String languageType = buf.readString();
                 int translateKeySize = buf.readVarInt();
+                if (translateKeySize < 0 || translateKeySize > buf.getRawBuf().readableBytes() / 2) return false;
                 Map<String, String> translationMap = new HashMap<>();
                 for (int k = 0; k < translateKeySize; k++) {
                     translationMap.put(buf.readString(), buf.readString());
                 }
                 languageData.put(languageType, translationMap);
             }
-            parsedPacks.add(new ModelPackData(folderPath, folderName, folderDesc, iconTexture, languageData));
+            parsedPacks.add(new ModelPackData(folderPath, folderName, folderDesc, null, languageData));
         }
-
-        if (deferredDirectory) {
-            if (buf.readVarInt() != 0 || buf.getRawBuf().isReadable()) return;
-            onModelPacksReceived(parsedPacks.toArray(new ModelPackData[0]));
-            registerDirectoryCatalog(catalogToken, cacheDir.toPath(), deferredModels);
-            onSyncComplete();
-            return;
-        }
-        if (!parsedPacks.isEmpty()) {
-            onModelPacksReceived(parsedPacks.toArray(new ModelPackData[0]));
-        }
-
-        List<String> modelsToRemove = new ArrayList<>();
-        if (modelAssemblyMap != null) {
-            for (String loadedId : modelAssemblyMap.keySet()) {
-                if ("default".equals(loadedId) || ClientModelCatalog.isLocalKey(loadedId) || BundledModels.contains(loadedId)) continue;
-                if (ClientOnlyMode.isForced() && localOnlyModelIds.contains(loadedId)) continue;
-
-                if (!validServerModelIds.contains(loadedId)) {
-                    modelsToRemove.add(loadedId);
-                } else if (modelsToRequest.stream().anyMatch(h -> serverModels.containsKey(new UUID(h.hash1, h.hash2)) && serverModels.get(new UUID(h.hash1, h.hash2)).modelId.equals(loadedId))) {
-                    modelsToRemove.add(loadedId);
-                }
-            }
-        }
-
-        if (!modelsToRemove.isEmpty()) {
-            removeOutdatedModels(modelsToRemove);
-            OpenYsmShowcase.LOGGER.info("[YSM] Cleaned up {} outdated models during sync.", modelsToRemove.size());
-        }
-
-        syncStep = 3;
-        pendingModelsCount.set(modelsToRequest.size());
-
-        int garbageLen = 16 + SECURE_RANDOM.nextInt(48);
-        byte[] garbage = new byte[garbageLen];
-        SECURE_RANDOM.nextBytes(garbage);
-
-        try (YSMByteBuf outBuf = new YSMByteBuf(Unpooled.buffer())) {
-            outBuf.writeGarbageHeader(garbageLen, garbage);
-            outBuf.getRawBuf().writeByte(0x04);
-
-            outBuf.writeVarInt(modelsToRequest.size());
-            for (ModelHash h : modelsToRequest) {
-                outBuf.writeVarLong(h.hash1);
-                outBuf.writeVarLong(h.hash2);
-            }
-
-            YsmCrypt.EncryptedPacket result = YsmCrypt.encrypt(outBuf.toArray(), key1, false);
-            sendModelFile(ByteBuffer.wrap(result.data()));
-        }
-
-        if (pendingModelsCount.get() == 0) {
-            modelPhraseExecutor.submit(() -> {
-                OpenYsmShowcase.LOGGER.info("[YSM] All models loaded from local cache. Handshake complete!");
-                onSyncComplete();
-            });
-        }
+        if (buf.readVarInt() != 0 || buf.getRawBuf().isReadable()) return false;
+        currentCacheFolderName = folder;
+        clientKey = cacheKey;
+        onModelPacksReceived(parsedPacks.toArray(ModelPackData[]::new));
+        registerDirectoryCatalog(token, ModelStoragePaths.CLIENT_BODIES.resolve(folder), serverKey, entries);
+        onSyncComplete();
+        return true;
     }
-
-    private static void handlePacket05(YSMByteBuf buf) throws Exception {
-        buf.skipGarbageHeader();
-        int type = buf.readVarInt();
-        if (type != 5) return;
-
-        long hash1 = buf.readVarLong();
-        long hash2 = buf.readVarLong();
-        UUID uuid = new UUID(hash1, hash2);
-
-        ServerModelContext ctx = serverModels.get(uuid);
-        if (ctx == null || ctx.generation != modelLoadGeneration.get()) {
-            OpenYsmShowcase.LOGGER.warn("[YSM] Received unexpected file chunk for model: " + uuid);
-            return;
-        }
-
-        int totalSize = buf.readVarInt();
-        int chunkOffset = buf.readVarInt();
-        int chunkLength = buf.readVarInt();
-
-        if (totalSize <= 0 || chunkOffset < 0 || chunkLength < 0 || chunkOffset > totalSize - chunkLength || chunkLength > buf.getRawBuf().readableBytes()) {
-            throw new IllegalArgumentException("Invalid model chunk bounds for " + uuid);
-        }
-
-        Path completedFile;
-        synchronized (ctx) {
-            if (ctx.downloadComplete) {
-                buf.getRawBuf().skipBytes(chunkLength);
-                return;
-            }
-
-            if (ctx.downloadFile == null) {
-                String folder = currentCacheFolderName != null ? currentCacheFolderName : "default_cache";
-                Path cacheDir = ModelStoragePaths.CLIENT_BODIES.resolve(folder);
-                Files.createDirectories(cacheDir);
-                ctx.downloadFile = Files.createTempFile(cacheDir, ".ysm-download-", ".part");
-                ctx.totalSize = totalSize;
-                ctx.bytesReceived = 0;
-            } else if (ctx.totalSize != totalSize) {
-                throw new IllegalArgumentException("Model size changed during transfer for " + uuid);
-            }
-
-            byte[] chunk = new byte[chunkLength];
-            buf.getRawBuf().readBytes(chunk);
-            try (SeekableByteChannel channel = Files.newByteChannel(ctx.downloadFile, StandardOpenOption.WRITE)) {
-                channel.position(chunkOffset);
-                ByteBuffer chunkBuffer = ByteBuffer.wrap(chunk);
-                while (chunkBuffer.hasRemaining()) {
-                    channel.write(chunkBuffer);
-                }
-            }
-            ctx.bytesReceived += chunkLength;
-
-            if (ctx.bytesReceived < totalSize) return;
-
-            completedFile = ctx.downloadFile;
-            ctx.downloadFile = null;
-            ctx.totalSize = 0;
-            ctx.bytesReceived = 0;
-            ctx.downloadComplete = true;
-        }
-
-        byte[] serverKeySnapshot = serverKey.clone();
-        byte[] clientKeySnapshot = clientKey.clone();
-        String cacheFolderSnapshot = currentCacheFolderName != null ? currentCacheFolderName : "default_cache";
-        modelPhraseExecutor.execute(new RemoteModelTask(completedFile, ctx, serverKeySnapshot, clientKeySnapshot, cacheFolderSnapshot));
-    }
-
 
     static ClientModelInfo parseCachedModel(CachePayload cachePayload, String modelId) throws Exception {
         try (YSMBinaryDeserializer deserializer = new YSMBinaryDeserializer(cachePayload.data(), cachePayload.formatVersion())) {
@@ -805,7 +581,7 @@ public class ClientModelManager {
         }
     }
 
-    private static void registerDirectoryCatalog(long token, Path cache, Map<String, ServerModelContext> entries) {
+    private static void registerDirectoryCatalog(long token, Path cache, byte[] serverKey, Map<String, ServerModelContext> entries) {
         runPendingModelCallback();
         var fallback = localModelContext;
         if (fallback == null) return;
@@ -878,40 +654,12 @@ public class ClientModelManager {
         if (catalog != null) catalog.receive(connection, part);
     }
 
-    private static void registerRemoteLazyModel(CachePayload cachePayload, Path cacheFile, byte[] cacheKey, ServerModelContext context) {
-        if (context.generation != modelLoadGeneration.get()) return;
-        try (YSMBinaryDeserializer deserializer = new YSMBinaryDeserializer(cachePayload.data(), cachePayload.formatVersion())) {
-            RawYsmModel rawModel = deserializer.deserializeKeepOpen();
-            ServerModelInfo modelInfo = ModelInfoMapper.buildModelInfo(rawModel);
-            if (context.generation != modelLoadGeneration.get()) return;
-
-            LazyModelSource source = new LazyModelSource(cacheFile, cacheKey, modelInfo, true);
-            lazyModelSources.put(context.modelId, source);
-            pendingModelQueue.add(new PendingModel(new LazyModelAssembly(context.modelId, source), context.modelId, source));
-            processModelData(null, context.modelId, false);
-        } catch (Exception e) {
-            OpenYsmShowcase.LOGGER.error("[YSM] Failed to prepare lazy model: " + context.modelId, e);
-        }
-    }
-
-    private static OrderedStringMap<String, OuterFileTexture> toOrderedTextureMap(Map<String, OuterFileTexture> textures) {
-        if (textures == null || textures.isEmpty()) {
-            return new OrderedStringMap<>(new String[0], new OuterFileTexture[0]);
-        }
-        return new OrderedStringMap<>(
-                textures.keySet().toArray(new String[0]),
-                textures.values().toArray(new OuterFileTexture[0])
-        );
-    }
-
     private static void resetClientState() {
         clearDirectoryCatalog();
         serverConnection = null;
         modelLoadGeneration.incrementAndGet();
-        syncStep = 1;
-        key1 = null;
-        lastKey = null;
-        serverKey = null;
+        directoryExchange = 0;
+        pendingListingKey = null;
         clientKey = null;
 
         ArrayList<Runnable> discardedModelTasks = new ArrayList<>();
@@ -922,8 +670,6 @@ public class ClientModelManager {
         modelPrepareExecutor.getQueue().clear();
 
         currentCacheFolderName = null;
-        pendingModelsCount.set(0);
-        cachedModelHashes.clear();
         removeLazyLocalModels();
         lazyModelSources.clear();
         localOnlyModelIds.clear();
@@ -941,11 +687,6 @@ public class ClientModelManager {
         synchronized (loadedLocalModelAccessLock) {
             loadedLocalModelAccess.clear();
         }
-
-        for (ServerModelContext ctx : serverModels.values()) {
-            deleteQuietly(ctx.downloadFile);
-        }
-        serverModels.clear();
 
         Map<String, ModelAssembly> oldModels = modelAssemblyMap;
         Object2ReferenceOpenHashMap<String, ModelAssembly> retainedModels = new Object2ReferenceOpenHashMap<>();
@@ -1076,25 +817,10 @@ public class ClientModelManager {
 
     public static void resetSync() {
         ClientOnlyMode.reset();
-        processServerData(null);
+        resetClientState();
         Minecraft.getInstance().execute(() -> {
             syncState.setState(SyncState.WAITING);
         });
-    }
-
-    private static void sendModelFile(ByteBuffer byteBuffer) {
-        try {
-            YSMChannelClientImpl.sendToServer(serverConnection, new C2SModelSyncPayload(byteBuffer));
-        } catch (Exception e) {
-            OpenYsmShowcase.LOGGER.warn("Could not send model request", e);
-        }
-    }
-
-    public static void startSync(Connection connection, ByteBuffer byteBuffer) {
-        var listener = Minecraft.getInstance().getConnection();
-        if (!NetworkHandler.isConnectionValid(connection) || (listener != null && listener.getConnection() != connection)) return;
-        serverConnection = connection;
-        processServerData(byteBuffer);
     }
 
     public static void onSyncConnected() {
@@ -1104,24 +830,6 @@ public class ClientModelManager {
             syncState.setState(SyncState.IDLE);
         }
         forEachGuiWidget(IGuiWidget::onSyncBegin);
-    }
-
-    private static void onSyncProgress(int totalModels) {
-        if (totalModels == -1) {
-            Minecraft.getInstance().execute(() -> {
-                syncState.setState(SyncState.PREPARING);
-                forEachGuiWidget(IGuiWidget::onSyncError);
-            });
-        } else {
-            Minecraft.getInstance().execute(() -> {
-                if (totalModels > 0) {
-                    syncState.startSyncing(totalModels);
-                } else {
-                    syncState.setState(SyncState.IDLE);
-                }
-                forEachGuiWidget(guiWidget -> guiWidget.onSyncProgress(totalModels, 0));
-            });
-        }
     }
 
     private static List<ModelPackData> parseModelPacks(Map<String, ServerPackInfo> packs) {
@@ -1265,45 +973,17 @@ public class ClientModelManager {
                 return;
             }
         }
-        int generation = modelLoadGeneration.get();
-        Minecraft.getInstance().execute(() -> {
-            if (generation == modelLoadGeneration.get() && syncState.currentState == SyncState.SYNCING) {
-                syncState.syncedModels = Math.min(syncState.syncedModels + 1, syncState.totalModels);
-                int loaded = syncState.syncedModels;
-                if (loaded >= syncState.totalModels) {
-                    syncState.setState(SyncState.IDLE);
-                }
-                forEachGuiWidget(guiWidget -> {
-                    guiWidget.onSyncProgress(syncState.getTotalModels(), loaded);
-                });
-            }
-        });
     }
 
     private static void onSyncComplete() {
-        syncStep = 1;
-        serverModels.clear();
-        cachedModelHashes.clear();
-
-        Minecraft.getInstance().execute(() -> {
-            syncState.setState(SyncState.IDLE);
-            forEachGuiWidget(IGuiWidget::onSyncComplete);
-        });
+        syncState.setState(SyncState.IDLE);
+        forEachGuiWidget(IGuiWidget::onSyncComplete);
     }
 
-    private static void onSyncError(@Nullable Object obj) {
-        Minecraft.getInstance().execute(() -> {
-            syncState.setState(SyncState.IDLE);
-            forEachGuiWidget(guiWidget -> {
-                guiWidget.onSyncMessage(obj == null ? null : (Component) obj);
-            });
-            if (obj instanceof Component component) {
-                if (Minecraft.getInstance().player != null) {
-                    Minecraft.getInstance().player.sendSystemMessage(component);
-                }
-                OpenYsmShowcase.LOGGER.error(component.getString(256));
-            }
-        });
+    private static void onSyncError() {
+        pendingListingKey = null;
+        syncState.setState(SyncState.IDLE);
+        forEachGuiWidget(IGuiWidget::onSyncError);
     }
 
     public static void flushPendingModels() {
@@ -1484,67 +1164,6 @@ public class ClientModelManager {
         void cancel();
     }
 
-    private static void deleteQuietly(@Nullable Path path) {
-        if (path == null) return;
-        try {
-            Files.deleteIfExists(path);
-        } catch (Exception e) {
-            OpenYsmShowcase.LOGGER.warn("[YSM] Failed to remove temporary model download: " + path, e);
-        }
-    }
-
-    private static final class RemoteModelTask implements CancellableModelTask {
-        private final Path downloadFile;
-        private final ServerModelContext context;
-        private final byte[] serverKey;
-        private final byte[] clientKey;
-        private final String cacheFolder;
-        private final AtomicBoolean claimed = new AtomicBoolean();
-
-        private RemoteModelTask(Path downloadFile, ServerModelContext context, byte[] serverKey, byte[] clientKey, String cacheFolder) {
-            this.downloadFile = downloadFile;
-            this.context = context;
-            this.serverKey = serverKey;
-            this.clientKey = clientKey;
-            this.cacheFolder = cacheFolder;
-        }
-
-        @Override
-        public void run() {
-            if (!claimed.compareAndSet(false, true)) return;
-            try {
-                if (context.generation != modelLoadGeneration.get()) return;
-                byte[] fileBuffer = Files.readAllBytes(downloadFile);
-                if (context.generation != modelLoadGeneration.get()) return;
-                byte[] cachedFileData = YsmCrypt.transcodeServerDataToClientCache(fileBuffer, serverKey, clientKey, context.hash1, context.hash2);
-                if (context.generation != modelLoadGeneration.get()) return;
-
-                Path cacheDir = ModelStoragePaths.CLIENT_BODIES.resolve(cacheFolder);
-                Files.createDirectories(cacheDir);
-                String cacheName = YSMClientCache.generateCacheFileName(context.hash1, context.hash2, clientKey);
-                Path cacheFile = cacheDir.resolve(cacheName);
-                Files.write(cacheFile, cachedFileData);
-
-                OpenYsmShowcase.LOGGER.info("[YSM] Downloaded & Cached: " + cacheFile.toAbsolutePath());
-                CachePayload cachePayload = YsmCrypt.readInPlace(cachedFileData, clientKey);
-                registerRemoteLazyModel(cachePayload, cacheFile, clientKey, context);
-            } catch (Exception e) {
-                OpenYsmShowcase.LOGGER.error("[YSM] Failed to save/parse downloaded model: " + context.modelId, e);
-            } finally {
-                deleteQuietly(downloadFile);
-                if (context.generation == modelLoadGeneration.get() && pendingModelsCount.decrementAndGet() <= 0) {
-                    OpenYsmShowcase.LOGGER.info("[YSM] All missing models downloaded and loaded successfully!");
-                    onSyncComplete();
-                }
-            }
-        }
-
-        @Override
-        public void cancel() {
-            if (claimed.compareAndSet(false, true)) deleteQuietly(downloadFile);
-        }
-    }
-
     private static final class PreparedModelTask implements CancellableModelTask {
         private final CachePayload cachePayload;
         private final String modelId;
@@ -1704,7 +1323,7 @@ public class ClientModelManager {
         }
 
         public void setState(SyncState syncState) {
-            System.out.println("Sync state: " + syncState);
+            OpenYsmShowcase.LOGGER.debug("[YSM] Sync state: {}", syncState);
             this.currentState = syncState;
             this.totalModels = -1;
             this.syncedModels = -1;

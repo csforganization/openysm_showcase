@@ -37,9 +37,9 @@ public final class ShowcaseFabricClientMain implements ModInitializer {
         ConfigRegistration.register(ownerId, ModConfig.Type.CLIENT, GeneralConfig.buildSpec(),
                 OpenYsmShowcase.CLIENT_CONFIG_ID + "-client.toml");
         ShowcaseFabricCore.initialize();
+        if (!CommonEvent.prepareClientStorage(ModelStoragePaths::bootstrapClient)) return;
         ModSoundEvents.register();
         YSMChannelClientImpl.registerReceiver();
-        CommonEvent.registerStorageSetup(ModelStoragePaths::bootstrapClient);
         ClientCommandRegistry.registerClient();
         EntityJoinCallbackEvent.register();
         ClientSetupEvent.register();

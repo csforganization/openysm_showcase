@@ -26,41 +26,41 @@ public class OggOpusAudioStream implements IAudioStreamSupport {
 
     private boolean endOfStream;
 
-    private final NativeAudioDecoder decoder = ObjectPool.acquire();
+    private final NativeAudioDecoder decoder;
 
-    private final ByteBuf outputBuffer = PooledByteBufAllocator.DEFAULT.buffer(((int) AUDIO_FORMAT.getSampleRate()) * 2);
+    private final ByteBuf outputBuffer;
 
-    public OggOpusAudioStream(ByteBuffer byteBuffer, @Nullable AudioCacheBuilder cacheBuilder2) throws UnsupportedAudioFileException {
-        this.cacheBuilder = cacheBuilder2;
-        this.outputBuffer.retain();
-        this.decoder.openStream(byteBuffer);
+    public OggOpusAudioStream(ByteBuffer data, @Nullable AudioCacheBuilder cacheBuilder) throws UnsupportedAudioFileException {
+        this.cacheBuilder = cacheBuilder;
+        this.decoder = ObjectPool.acquire();
+        boolean opened = false;
+        try {
+            if (!decoder.openStream(data)) throw new UnsupportedAudioFileException("Could not open model Opus track");
+            this.outputBuffer = PooledByteBufAllocator.DEFAULT.directBuffer(0);
+            opened = true;
+        } finally {
+            if (!opened) ObjectPool.release(decoder);
+        }
     }
 
     @NotNull
-    public ByteBuffer read(int i) throws IOException {
-        if (i == 0 || this.endOfStream || this.closed) {
+    public synchronized ByteBuffer read(int requestedBytes) throws IOException {
+        if (requestedBytes < 2 || endOfStream || closed) return EMPTY_BUFFER;
+        if (outputBuffer.capacity() < requestedBytes) outputBuffer.capacity(requestedBytes);
+        ByteBuffer output = outputBuffer.nioBuffer(0, requestedBytes);
+        int decoded = decoder.decodeFrame(output);
+        if (decoded <= 0) {
+            if (cacheBuilder != null) {
+                if (decoded == 0) cacheBuilder.flushToCache();
+                else cacheBuilder.cancel();
+            }
+            if (decoded < 0) OpenYsmShowcase.LOGGER.error("Decoder error: {}", decoded);
+            endOfStream = true;
             return EMPTY_BUFFER;
         }
-        if (this.outputBuffer.capacity() < i) {
-            this.outputBuffer.capacity(i);
-        }
-        ByteBuffer byteBufferNioBuffer = this.outputBuffer.nioBuffer(0, i);
-        int i2 = this.decoder.decodeFrame(byteBufferNioBuffer.duplicate());
-        if (i2 <= 0) {
-            if (i2 == 0 && this.cacheBuilder != null) {
-                this.cacheBuilder.flushToCache();
-            }
-            if (i2 < 0) {
-                OpenYsmShowcase.LOGGER.error("Decoder error: {}", Integer.valueOf(i2));
-            }
-            this.endOfStream = true;
-            return EMPTY_BUFFER;
-        }
-        ByteBuffer byteBufferSlice = byteBufferNioBuffer.slice(0, i2);
-        if (this.cacheBuilder != null) {
-            this.cacheBuilder.appendAudio(byteBufferSlice.slice());
-        }
-        return byteBufferSlice;
+        output.flip();
+        if (cacheBuilder != null) cacheBuilder.appendAudio(output);
+        return output;
     }
 
     @NotNull
@@ -68,11 +68,12 @@ public class OggOpusAudioStream implements IAudioStreamSupport {
         return AUDIO_FORMAT;
     }
 
-    public void close() throws IOException {
+    public synchronized void close() throws IOException {
         if (!this.closed) {
+            this.closed = true;
+            if (this.cacheBuilder != null) this.cacheBuilder.cancel();
             this.outputBuffer.release();
             ObjectPool.release(this.decoder);
-            this.closed = true;
         }
     }
 

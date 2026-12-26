@@ -54,7 +54,6 @@ final class ShowcaseTransfers {
         default boolean offerAllowed(Peer peer, long intent) { return peer.offerAllowed; }
         default void offerAllowed(Peer peer, long intent, boolean allowed) { peer.offerAllowed = allowed; }
         default String maidPullBlockReason(Peer actor, Pull pull) { return "denied"; }
-        default ShowcaseSavedLooks.Entry maidEntry(Peer actor, Pull pull) { return null; }
         boolean send(Peer peer, Reply reply);
         Peer peer(UUID id);
         boolean connected(Peer peer);
@@ -242,18 +241,17 @@ final class ShowcaseTransfers {
                 if (!last) return null;
                 String digest = HexFormat.of().formatHex(upload.digest.digest());
                 return digest.equals(upload.reuse.descriptor.sha256())
-                        ? new ShowcaseFiles.Validation(upload.reuse.descriptor, "published", "", null,
-                        upload.reuse.readers)
+                        ? new ShowcaseFiles.Validation(upload.reuse.descriptor, "published", "", null)
                         : new ShowcaseFiles.Validation(null, "hash_mismatch");
             }
             if (upload.memoryBytes != 0) {
-                var result = ShowcaseFiles.validate(chunks, upload.offer, upload.owner.dialect.profile);
+                var result = ShowcaseFiles.validate(chunks, upload.offer);
                 if (result.descriptor() != null && !upload.cancelled) ShowcaseFiles.writeWindow(upload.path, 0, chunks);
                 return result;
             }
             ShowcaseFiles.writeWindow(upload.path, start, chunks);
             if (!last || upload.cancelled) return null;
-            return ShowcaseFiles.validate(upload.path, upload.offer, upload.owner.dialect.profile);
+            return ShowcaseFiles.validate(upload.path, upload.offer);
         } catch (IOException | RuntimeException e) {
             return new ShowcaseFiles.Validation(null, "io_error");
         }
@@ -288,9 +286,6 @@ final class ShowcaseTransfers {
             String route = upload.reuse != null ? "shared" : upload.memoryBytes != 0 ? "memory" : "file";
             logRejection(upload.offer, result.status(), route + ": " + result.detail(), server.now());
             stopUpload(peer, result.status());
-        } else if (!result.readers().contains(peer.dialect.profile)) {
-            // Deduplication proves byte ownership, not that the publisher can read those bytes.
-            stopUpload(peer, "incompatible");
         } else {
             // Only bytes received and verified for this connection can acquire a publication reference.
             Content content = contents.get(result.descriptor().sha256());
@@ -300,7 +295,7 @@ final class ShowcaseTransfers {
                 content = upload.reuse;
             } else {
                 if (content == null) {
-                    content = new Content(upload.path, result.descriptor(), result.readers());
+                    content = new Content(upload.path, result.descriptor());
                     contents.put(result.descriptor().sha256(), content);
                     retireUpload(upload);
                 } else {
@@ -369,7 +364,6 @@ final class ShowcaseTransfers {
         Peer target = server.peer(request.target());
         String block = pullBlockReason(viewer, target, request, true);
         if (block == null && (target.content == null || server.hasLegacyOverride(target))) block = "unavailable";
-        if (block == null && !target.content.supports(viewer)) block = "incompatible";
         if (block == null && pullLimitReached(viewer, target.content.descriptor)) block = "busy";
         if (block != null) {
             server.send(viewer, new PullFailed(request.id(), block));
@@ -385,7 +379,11 @@ final class ShowcaseTransfers {
     }
 
     private ShowcaseSavedLooks.Entry savedPullEntry(Peer actor, Pull request) {
-        return request.maid() ? server.maidEntry(actor, request) : server.inspectionEntry(actor, request);
+        // Called synchronously after savedPullBlockReason on the server thread. Each subsequent
+        // read/send still rechecks the viewer, visibility, tracking, publication and live revision.
+        if (!request.maid()) return server.inspectionEntry(actor, request);
+        var snapshot = files.saved.maidSnapshot(request.target());
+        return snapshot == null ? null : snapshot.entry();
     }
 
     private void pullSaved(Peer actor, Pull request, long now) {
@@ -404,7 +402,6 @@ final class ShowcaseTransfers {
             String failure = activeBlockReason(download, true);
             if (failure != null) finish(download, failure);
             else if (restored.content() == null) finish(download, restored.failureStatus("unavailable"));
-            else if (!restored.content().supports(actor)) finish(download, "incompatible");
             else startDownload(download, restored.content());
         });
     }
@@ -683,12 +680,6 @@ final class ShowcaseTransfers {
         }
     }
 
-    Content verifiedContent(ShowcaseSavedLooks.Entry entry) {
-        Content known = contents.get(entry.body().sha256());
-        return known != null && known.descriptor.equals(entry.body())
-                && known.path.equals(files.saved.packagePath(entry.blob())) ? known : null;
-    }
-
     void restoreSaved(ShowcaseSavedLooks.Entry entry, Consumer<SavedRestore> completion) {
         Path path = files.saved.packagePath(entry.blob());
         if (!files.usableSavedPath(path)) {
@@ -703,7 +694,7 @@ final class ShowcaseTransfers {
         verifySaved(entry, checked -> {
             var body = entry.body();
             Content content = checked.verified() == null ? null
-                    : contents.computeIfAbsent(body.sha256(), ignored -> new Content(path, body, checked.readers()));
+                    : contents.computeIfAbsent(body.sha256(), ignored -> new Content(path, body));
             completeRestore(new SavedRestore(content != null && content.descriptor.equals(body) ? content : null,
                     checked.status().equals("server_codec_unavailable")), completion);
         });
@@ -989,17 +980,11 @@ final class ShowcaseTransfers {
         // A new verified staging file is promoted before the first publication uses it.
         Path path;
         final LookPackage.Descriptor descriptor;
-        final Set<LookPackage.Profile> readers;
         int references;
 
-        Content(Path path, LookPackage.Descriptor descriptor, Set<LookPackage.Profile> readers) {
+        Content(Path path, LookPackage.Descriptor descriptor) {
             this.path = path;
             this.descriptor = descriptor;
-            this.readers = readers;
-        }
-
-        boolean supports(Peer viewer) {
-            return viewer.dialect != null && readers.contains(viewer.dialect.profile);
         }
     }
 

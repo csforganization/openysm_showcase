@@ -7,7 +7,7 @@ import org.openysm.showcase.util.ItemTagsConstants;
 import net.minecraft.world.item.*;
 
 import java.util.Locale;
-import java.util.Set;
+import java.util.Map;
 
 public class InnerClassify {
 
@@ -19,33 +19,19 @@ public class InnerClassify {
         return type.equals(getLegacyItemType(stack)) || type.equals(animation.name().toLowerCase(Locale.ROOT));
     }
 
-    static String testExtra(String prefix, ItemStack stack, Set<String> innerTests, Set<ItemUseAnimation> extraTests) {
-        if (innerTests.isEmpty() && extraTests.isEmpty()) {
-            return EMPTY;
-        }
-
+    static String testExtra(ItemStack stack, Map<String, String> types, Map<ItemUseAnimation, String> animations) {
+        if (types.isEmpty() && animations.isEmpty()) return EMPTY;
         ItemUseAnimation animation = stack.getUseAnimation();
-        if (isModernSpear(stack, animation)) {
-            String lance = prefix + "lance";
-            if (innerTests.contains(lance)) {
-                return lance;
-            }
-            // Vanilla SPEAR is a distinct weapon. Legacy :spear is the trident slot.
-            return EMPTY;
+        // Legacy :spear means trident. A modern SPEAR must never pick that fallback.
+        if (isModernSpear(stack, animation)) return types.getOrDefault("lance", EMPTY);
+        String type = getLegacyItemType(stack);
+        if ("spear".equals(type) || (type.isEmpty() && animation == ItemUseAnimation.TRIDENT)) {
+            String trident = types.get("trident");
+            if (trident != null) return trident;
+            type = "spear";
         }
-
-        String itemType = getLegacyItemType(stack);
-        if ("spear".equals(itemType) || (itemType.isEmpty() && animation == ItemUseAnimation.TRIDENT)) {
-            String trident = prefix + "trident";
-            if (innerTests.contains(trident)) {
-                return trident;
-            }
-            itemType = "spear";
-        }
-        if (!itemType.isEmpty() && innerTests.contains(prefix + itemType)) {
-            return prefix + itemType;
-        }
-        return extraTests.contains(animation) ? prefix + animation.name().toLowerCase(Locale.US) : EMPTY;
+        String clip = types.get(type);
+        return clip == null ? animations.getOrDefault(animation, EMPTY) : clip;
     }
 
     private static boolean isModernSpear(ItemStack stack, ItemUseAnimation animation) {

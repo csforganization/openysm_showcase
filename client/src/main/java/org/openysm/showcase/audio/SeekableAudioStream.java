@@ -1,64 +1,43 @@
 package org.openysm.showcase.audio;
 
-import it.unimi.dsi.fastutil.ints.IntArrayList;
 import org.jetbrains.annotations.NotNull;
-import org.lwjgl.BufferUtils;
 
 import javax.sound.sampled.AudioFormat;
-import javax.sound.sampled.UnsupportedAudioFileException;
-import java.io.IOException;
 import java.nio.ByteBuffer;
 
-public class SeekableAudioStream implements IAudioStreamSupport {
-
-    private static final ByteBuffer EMPTY_BUFFER = BufferUtils.createByteBuffer(0);
-
-    private final ByteBuffer audioData;
-
-    private final IntArrayList seekPoints;
-
-    private final AudioFormat audioFormat;
-
-    private int position;
-
-    private int readLimit;
-
+/** Each replay has a private cursor over the shared mono PCM bytes. */
+public final class SeekableAudioStream implements IAudioStreamSupport {
+    private static final ByteBuffer EMPTY_BUFFER = ByteBuffer.allocateDirect(0);
+    private final ByteBuffer data;
+    private final AudioFormat format;
     private volatile boolean closed;
 
-    public SeekableAudioStream(ByteBuffer byteBuffer, IntArrayList intArrayList, AudioFormat audioFormat) throws UnsupportedAudioFileException {
-        if (audioFormat.getChannels() != 1) {
-            throw new UnsupportedAudioFileException();
-        }
-        this.audioData = byteBuffer;
-        this.seekPoints = intArrayList;
-        this.audioFormat = audioFormat;
+    SeekableAudioStream(ByteBuffer data, AudioFormat format) {
+        this.data = data;
+        this.format = format;
     }
 
-    @NotNull
-    public AudioFormat getFormat() {
-        return this.audioFormat;
+    @Override
+    public @NotNull AudioFormat getFormat() {
+        return format;
     }
 
-    @NotNull
-    public ByteBuffer read(int i) throws IOException {
-        if (this.readLimit >= this.seekPoints.size() || this.closed) {
-            return EMPTY_BUFFER;
-        }
-        int i2 = this.seekPoints.getInt(this.readLimit);
-        ByteBuffer byteBufferSlice = this.audioData.slice(this.position, i2);
-        this.readLimit++;
-        this.position += i2;
-        return byteBufferSlice;
+    @Override
+    public @NotNull ByteBuffer read(int requestedBytes) {
+        if (closed || requestedBytes < 2 || !data.hasRemaining()) return EMPTY_BUFFER;
+        int count = Math.min(requestedBytes & ~1, data.remaining());
+        ByteBuffer chunk = data.slice(data.position(), count);
+        data.position(data.position() + count);
+        return chunk;
     }
 
-    public void close() throws IOException {
-        if (!this.closed) {
-            this.closed = true;
-        }
+    @Override
+    public void close() {
+        closed = true;
     }
 
     @Override
     public boolean isClosed() {
-        return this.closed;
+        return closed;
     }
 }

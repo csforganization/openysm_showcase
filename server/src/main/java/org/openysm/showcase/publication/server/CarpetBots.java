@@ -17,7 +17,6 @@ import org.jetbrains.annotations.Nullable;
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.publication.LookProtocol.BotPanel;
 import org.openysm.showcase.publication.LookProtocol.BotTarget;
-import org.openysm.showcase.publication.LookProtocol.Dialect;
 import org.openysm.showcase.publication.server.ShowcaseServer.Peer;
 
 import java.lang.reflect.Field;
@@ -78,7 +77,7 @@ final class CarpetBots {
     }
 
     static boolean supported(Peer peer) {
-        return SHADOW != null && peer.dialect == Dialect.CURRENT && peer.connection.isAcceptingMessages()
+        return SHADOW != null && peer.connection.isAcceptingMessages()
                 && ServerPlayNetworking.canSend(peer.player(), BotTarget.TYPE);
     }
 
@@ -163,9 +162,11 @@ final class CarpetBots {
 
     void initial() {
         var player = peer.player();
-        boolean editable = mayUse(player);
+        Boolean editable = null;
         for (var target : player.level().getServer().getPlayerList().getPlayers()) {
-            if (live(target) && tracking(player, target)) track(target, editable);
+            if (!live(target) || !tracking(player, target)) continue;
+            if (editable == null) editable = mayUse(player);
+            track(target, editable);
         }
     }
 
@@ -193,6 +194,10 @@ final class CarpetBots {
         var binding = tracked.get(target.getUUID());
         if (binding == null || binding.target != target) return;
         tracked.remove(target.getUUID());
+        untrack(target);
+    }
+
+    private void untrack(ServerPlayer target) {
         inventory = null;
         appearances.stopBotTracking(peer, target);
         if (supported(peer)) notify(target, BotPanel.REMOVE, false, -1);
@@ -202,25 +207,39 @@ final class CarpetBots {
     // PlayerLookup copies a whole tracker set, so obtain it once per bot, not once per pair.
     static void reconcile(MinecraftServer server, Collection<Peer> peers) {
         if (SHADOW == null || peers.isEmpty()) return;
-        Map<ServerPlayer, Collection<ServerPlayer>> watchers = new HashMap<>();
+        Map<ServerPlayer, Collection<ServerPlayer>> watchers = null;
         for (var target : server.getPlayerList().getPlayers()) {
-            if (live(target)) watchers.put(target, PlayerLookup.tracking(target));
+            if (!live(target)) continue;
+            if (watchers == null) watchers = new HashMap<>();
+            var tracking = PlayerLookup.tracking(target);
+            watchers.put(target, tracking.size() > 8 && !(tracking instanceof java.util.Set<?>)
+                    ? new java.util.HashSet<>(tracking) : tracking);
         }
         for (var peer : peers) {
-            if (peer.bots == null || !supported(peer) || server.getPlayerList().getPlayer(peer.id) != peer.player()) continue;
-            var player = peer.player();
             var bots = peer.bots;
-            for (var binding : List.copyOf(bots.tracked.values())) {
-                if (binding.target.level() != player.level() || !watchers.getOrDefault(binding.target, List.of()).contains(player)) {
-                    bots.stop(binding.target);
+            if (bots == null || watchers == null && bots.tracked.isEmpty()) continue;
+            var player = peer.player();
+            if (!supported(peer) || server.getPlayerList().getPlayer(peer.id) != player) continue;
+            for (var it = bots.tracked.values().iterator(); it.hasNext();) {
+                var target = it.next().target;
+                if (watchers == null || target.level() != player.level()
+                        || !watchers.getOrDefault(target, List.of()).contains(player)) {
+                    it.remove();
+                    bots.untrack(target);
                 }
             }
-            boolean editable = mayUse(player);
-            watchers.forEach((target, viewers) -> {
-                if (target.level() == player.level() && viewers.contains(player)) bots.track(target, editable);
-            });
+            if (watchers == null) continue;
+            Boolean editable = null;
+            for (var entry : watchers.entrySet()) {
+                var target = entry.getKey();
+                if (target.level() != player.level() || !entry.getValue().contains(player)) continue;
+                if (editable == null) editable = mayUse(player);
+                bots.track(target, editable);
+            }
         }
     }
+
+    static boolean hasInventoryIntegration() { return INVENTORY != null; }
 
     void checkInventory() {
         if (INVENTORY == null || !supported(peer)) return;

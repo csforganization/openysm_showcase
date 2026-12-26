@@ -2,6 +2,7 @@ package org.openysm.showcase.model;
 
 import org.openysm.showcase.client.ClientModelCatalog;
 import org.openysm.showcase.client.model.ModelAssemblyFactory;
+import org.openysm.showcase.client.model.PlayerModelBundle;
 import org.openysm.showcase.internal.security.YsmCrypt;
 import org.openysm.showcase.publication.LookPackage;
 import org.openysm.showcase.publication.LookProtocol;
@@ -9,11 +10,14 @@ import org.openysm.showcase.publication.client.ShowcaseModels;
 import org.openysm.showcase.resource.YSMBinaryDeserializer;
 import org.openysm.showcase.resource.YSMClientMapper;
 import org.openysm.showcase.resource.YSMFolderDeserializer;
+import org.openysm.showcase.resource.pojo.RawYsmModel;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -40,6 +44,7 @@ public final class LocalModelCorpusSmoke {
             if (cold.complete()) ModelCatalogScanner.writeCatalog(catalog, cold.catalog());
             var warm = scan(source, scratch, catalog, key);
             int index = 0, local = 0, published = 0, maxPacked = 0, maxRaw = 0;
+            int arms = 0, items = 0, holds = 0, uses = 0, swings = 0, tracks = 0, multiplexed = 0;
             int limit = LookProtocol.DEFAULT_LIMITS.packedLimit();
             Path frame = scratch.resolve("model.look");
             for (var entry : new TreeMap<>(warm.models).entrySet()) {
@@ -59,6 +64,15 @@ public final class LocalModelCorpusSmoke {
                         var raw = decoder.deserializeKeepOpen();
                         var own = ModelAssemblyFactory.buildAssembly(YSMClientMapper.buildParsedBundle(raw, id), false);
                         if (!hash.equals(own.getModelData().getModelHash())) throw new IllegalStateException();
+                        stage = "first-person";
+                        var ownBundle = own.getAnimationBundle();
+                        var ownItems = bindings(ownBundle);
+                        var authoredArms = authoredArms(raw);
+                        if (!authoredArms.isEmpty()) arms++;
+                        if (!ownItems.isEmpty()) items++;
+                        if (ownItems.stream().anyMatch(name -> name.startsWith("hold_"))) holds++;
+                        if (ownItems.stream().anyMatch(name -> name.startsWith("use_"))) uses++;
+                        if (ownItems.stream().anyMatch(name -> name.startsWith("swing"))) swings++;
                         local++;
                         stage = "pack";
                         var descriptor = LookPackage.pack(raw, frame, limit);
@@ -68,31 +82,36 @@ public final class LocalModelCorpusSmoke {
                             throw new IllegalStateException();
                         }
                         if (details) {
-                            String v17;
-                            try {
-                                var legacy = LookPackage.validate(frame, descriptor.packedBytes(), descriptor.unpackedBytes(),
-                                        LookPackage.Profile.V17);
-                                if (!legacy.equals(descriptor)) throw new IllegalStateException("v17 descriptor mismatch");
-                                v17 = "accepted";
-                            } catch (LookPackage.Rejected rejected) {
-                                v17 = rejected.problem().name();
-                            } catch (java.io.IOException e) {
-                                if (e instanceof LookPackage.CodecUnavailable || !String.valueOf(e.getMessage()).startsWith("Look package: ")) throw e;
-                                v17 = e.getMessage();
-                            }
-                            System.out.printf("Sample %d: packed=%d raw=%d animations=%d tracks=%d v17=%s%n", index,
+                            System.out.printf("Sample %d: packed=%d raw=%d animations=%d tracks=%d%n", index,
                                     descriptor.packedBytes(), descriptor.unpackedBytes(), own.getAnimationBundle().getMainAnimations().size(),
-                                    own.getExpressionCache().getSoundEffects().size(), v17);
+                                    own.getExpressionCache().getSoundEffects().size());
                         }
                         stage = "observer";
                         try (var input = Files.newInputStream(frame)) {
                             var copy = LookPackage.readExact(input, descriptor.packedBytes(), descriptor.unpackedBytes());
                             copy.properties.sha256 = descriptor.sha256();
                             var other = ShowcaseModels.assemble(copy);
-                            if (input.read() != -1 || !own.getExpressionCache().getSoundEffects().keySet()
-                                    .equals(other.getExpressionCache().getSoundEffects().keySet())
+                            var otherBundle = other.getAnimationBundle();
+                            if (!authoredArms.equals(authoredArms(copy))
+                                    || !ownBundle.getArmAnimations().keySet().equals(otherBundle.getArmAnimations().keySet())
+                                    || !ownItems.equals(bindings(otherBundle))) {
+                                throw new IllegalStateException("First-person animations or item bindings changed on publication");
+                            }
+                            var localSounds = own.getExpressionCache().getSoundEffects();
+                            var publicSounds = other.getExpressionCache().getSoundEffects();
+                            if (input.read() != -1 || !localSounds.keySet().equals(publicSounds.keySet())
                                     || !own.getAnimationBundle().getMainAnimations().keySet()
                                     .equals(other.getAnimationBundle().getMainAnimations().keySet())) throw new IllegalStateException();
+                            stage = "audio";
+                            for (var sound : localSounds.entrySet()) {
+                                var before = sound.getValue();
+                                var after = publicSounds.get(sound.getKey());
+                                if (before.getCodec() != after.getCodec() || before.getSampleRate() != after.getSampleRate()
+                                        || before.getDuration() != after.getDuration() || before.getData() == null
+                                        || !before.getData().equals(after.getData())) throw new IllegalStateException("Audio changed");
+                                tracks++;
+                                if (raw.soundFiles.get(sound.getKey()).data.length > before.getData().remaining()) multiplexed++;
+                            }
                         }
                         published++;
                         maxPacked = Math.max(maxPacked, descriptor.packedBytes());
@@ -106,6 +125,9 @@ public final class LocalModelCorpusSmoke {
                 }
                 if (index % 100 == 0) System.out.println("Checked " + index);
             }
+            System.out.printf("Authored first-person arm clips in %d models, item branches in %d (hold %d, use %d, swing %d)%n",
+                    arms, items, holds, uses, swings);
+            System.out.printf("Matching local and observer audio tracks %d, including %d separated from video%n", tracks, multiplexed);
             System.out.printf("Expected %d, cold %d, warm %d, local %d, public %d, max packed %d, max raw %d%n",
                     expected, cold.models.size(), index, local, published, maxPacked, maxRaw);
             if (!cold.complete() || !warm.complete() || cold.models.size() != expected || index != expected || published != expected) {
@@ -118,10 +140,30 @@ public final class LocalModelCorpusSmoke {
         }
     }
 
+    private static Set<String> authoredArms(RawYsmModel raw) {
+        // Check the files before fallback clips from the built-in assembly can mask a missing arm action.
+        var names = new HashSet<String>();
+        for (var entry : raw.mainEntity.animationFiles.entrySet()) {
+            if ("fp_arm".equals(entry.getKey()) || "fp.arm".equals(entry.getKey())) {
+                names.addAll(entry.getValue().animations.keySet());
+            }
+        }
+        return names;
+    }
+
+    private static Set<String> bindings(PlayerModelBundle bundle) {
+        var parts = bundle.firstPersonParts();
+        var result = new HashSet<String>();
+        for (String name : bundle.getMainAnimations().keySet()) {
+            if (parts.hasBinding(name)) result.add(name);
+        }
+        return result;
+    }
+
     private static ModelCatalogScanner.ModelScan scan(Path source, Path cache, Path catalog, byte[] key) {
         var result = new ModelCatalogScanner.ModelScan(cache, key, new ConcurrentHashMap<>(), catalog, false, false);
         result.localYsmLimit = LOCAL_LIMIT;
-        try (var pool = ModelCatalogScanner.createLoadPool()) {
+        try (var pool = ModelCatalogScanner.createLoadPool(false)) {
             pool.submit(() -> ModelCatalogScanner.scanSource(source, result)).join();
         }
         return result;

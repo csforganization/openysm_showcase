@@ -44,7 +44,7 @@ public final class ServerDirectoryPackets {
         if (ctx.isServerSide() && ctx.getSender() != null) {
             UUID playerId = ctx.getSender().getUUID();
             Connection connection = ctx.getConnection();
-            ServerModelManager.queueDirectoryReply(playerId, connection, message.data());
+            ServerModelManager.queueDirectoryReply(playerId, connection, message);
         }
     }
 
@@ -85,6 +85,7 @@ public final class ServerDirectoryPackets {
     }
 
     private static void playAnimation(C2SPlayAnimationPacket message, ServerPlayer sender) {
+        if (message.animationIndex() < -1) return;
         if (message.entityId() != -1) {
             Entity entity = sender.level().getEntity(message.entityId());
             if (TouhouMaidCompat.isMaidEntity(entity)) {

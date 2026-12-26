@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import ExitStack
+import fcntl
 import hashlib
 import json
 import os
@@ -129,12 +130,26 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
     classes = work / f"fixture-classes-{mode}"
     source = SOURCES / "oldPeer" if mode == "old-peer" else SOURCES
     files = sorted((source / "java").rglob("*.java"))
-    if mode == "crowd-bench":
+    if mode == "unmodded":
+        files = [file for file in files if file.name in ("Signals.java", "UnmoddedProbe.java", "ShowcaseTrafficMixin.java")]
+    elif mode == "maid-server":
+        names = {"Signals.java", "ShowcaseGameTest.java", "CfsResurrectionFixture.java", "CfsMaidStorageFixture.java"}
+        if maid_storage_probe:
+            names.update(("MaidRegionProofMixin.java", "MaidRegionReadMixin.java"))
+        files = [file for file in files if file.name in names]
+    elif mode == "restart-looks":
+        files = [file for file in files if file.name in ("Signals.java", "SavedLookProbe.java", "WireTap.java",
+                                                         "ConnectionMixin.java", "WorldAppearanceObservationMixin.java",
+                                                         "ShowcaseTrafficMixin.java", "PackObservationMixin.java")]
+    elif mode == "first-person":
+        files = [file for file in files if file.name.startswith("FirstPerson") or file.name == "Signals.java"]
+    elif mode == "crowd-bench":
         names = {"ShowcaseGameTest.java", "CfsResurrectionFixture.java", "CfsMaidStorageFixture.java",
                  "FixtureClient.java", "Signals.java"}
         files = [file for file in files if file.name in names or file.name.startswith(("CrowdBench", "CrowdCold", "CrowdPolicy"))]
     else:
-        files = [file for file in files if not file.name.startswith(("CrowdBench", "CrowdCold", "CrowdPolicy"))
+        files = [file for file in files if not file.name.startswith(("SavedLookProbe", "Unmodded", "FirstPerson", "CrowdBench", "CrowdCold", "CrowdPolicy"))
+                 and (mode == "handshake" or file.name != "ShowcaseTrafficMixin.java")
                  and (mode == "maid" or not file.name.startswith("Maid")
                       or carpet and file.name in ("MaidPickingInvoker.java", "MaidKeyboardInvoker.java"))
                  and (carpet or not file.name.startswith("Carpet"))
@@ -150,7 +165,7 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
         names = {"ShowcaseGameTest.java", "CfsResurrectionFixture.java", "CfsMaidStorageFixture.java",
                  "FixtureClient.java", "Signals.java", "GameTestServerMixin.java"}
         if mode == "handshake":
-            names.update(("HandshakeFixtureClient.java", "WireTap.java", "ConnectionMixin.java"))
+            names.update(("HandshakeFixtureClient.java", "WireTap.java", "ConnectionMixin.java", "ShowcaseTrafficMixin.java"))
         files = [file for file in files if file.name in names]
     result = subprocess.run([javac, "-proc:none", "--release", "25", "-encoding", "UTF-8",
                              "-classpath", classpath([*client, mod, *compile_sides, gametest, *api_jars, *maid_mods]),
@@ -170,6 +185,12 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
         mixins.pop("server")  # The normal dedicated player limit is set in server.properties.
         if maid_storage_probe:
             mixins["server"] = ["MaidRegionProofMixin", "MaidRegionReadMixin"]
+    if mode == "maid-server":
+        metadata["environment"] = "server"
+        metadata["entrypoints"].pop("client")
+        mixins.pop("client")
+        if not maid_storage_probe:
+            metadata.pop("mixins")
     if mode == "release-smoke":
         metadata["environment"] = "client"
         metadata["entrypoints"] = {"client": ["org.openysm.showcase.publication.test.ReleaseProbeClient"]}
@@ -188,6 +209,21 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
             mixins["client"] = ["FreeCameraRenderProbe"]
         else:
             metadata.pop("mixins")
+    if mode == "first-person":
+        metadata["environment"] = "client"
+        metadata["entrypoints"] = {"client": ["org.openysm.showcase.publication.test.FirstPersonProbe"]}
+        mixins.pop("server", None)
+        mixins["client"] = ["FirstPersonHandProbe", "FirstPersonMeshProbe", "FirstPersonVanillaProbe", "FirstPersonClockProbe"]
+    if mode == "unmodded":
+        metadata["environment"] = "client"
+        metadata["entrypoints"] = {"client": ["org.openysm.showcase.publication.test.UnmoddedProbe"]}
+        mixins.pop("server", None)
+        mixins["client"] = ["ShowcaseTrafficMixin"]
+    if mode == "restart-looks":
+        metadata["environment"] = "client"
+        metadata["entrypoints"] = {"client": ["org.openysm.showcase.publication.test.SavedLookProbe"]}
+        mixins.pop("server", None)
+        mixins["client"] = ["ConnectionMixin", "WorldAppearanceObservationMixin", "ShowcaseTrafficMixin", "PackObservationMixin"]
     if mode == "lan-split":
         metadata["entrypoints"] = {"client": ["org.openysm.showcase.publication.test.LanSplitFixture"]}
         mixins.pop("mixins", None)
@@ -203,6 +239,7 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
     if mode == "lod-player":
         mixins["client"].extend(("LodPlayerFrameMixin", "LodPlayerRendererMixin", "LodPlayerAnimationMixin", "LodPlayerMeshMixin"))
     if mode == "handshake":
+        mixins["client"].append("ShowcaseTrafficMixin")
         metadata["entrypoints"]["client"][-1] = "org.openysm.showcase.publication.test.HandshakeFixtureClient"
     if mode == "maid":
         metadata["entrypoints"]["client"][-1] = "org.openysm.showcase.publication.test.MaidFixtureClient"
@@ -247,6 +284,29 @@ def sanitized_env():
     return env
 
 
+def saved_on_shutdown(log):
+    """Minecraft can exit zero after a crash and also logs completed saves during startup."""
+    if any(message in log for message in ("Exception in server tick loop", "Encountered an unexpected exception",
+                                          "Exception stopping the server")):
+        return False
+    _, stopped, shutdown = log.rpartition("[Server thread/INFO]: Stopping server")
+    return bool(stopped) and "All dimensions are saved" in shutdown
+
+
+def modded_atlas_ready(log):
+    """Require Inventory Particles to finish actual modded item work before the client disconnects."""
+    for failure in ("[Inventory Particles/Client]: Failed to execute task",
+                    "Failed to link particle configs for MODDED items",
+                    "Canceled linking particle configs for MODDED items",
+                    "PreparedFrame already in use"):
+        if failure in log:
+            raise RuntimeError(f"Modded item atlas failure: {failure}")
+    # The vanilla and modded phases use the same progress messages. Only count work in the latter.
+    _, started, progress = log.rpartition("Started linking particle configs for MODDED items")
+    images, finished, _ = progress.partition("Finished linking particle configs for MODDED items!")
+    return bool(started and finished and "[Inventory Particles/Client]: Batching item images" in images)
+
+
 def terminate(process):
     if process.poll() is None:
         process.terminate()
@@ -257,12 +317,36 @@ def terminate(process):
             process.wait()
 
 
+def reserve_runner(stack, limited):
+    # A capped test must not overlap another command from the same checkout.
+    # Lock the existing script directory and leave no persistent lock file.
+    descriptor = os.open(Path(__file__).resolve().parent, os.O_DIRECTORY | os.O_RDONLY)
+    stack.callback(os.close, descriptor)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_NB | (fcntl.LOCK_EX if limited else fcntl.LOCK_SH))
+    except BlockingIOError as error:
+        raise RuntimeError("A capped run cannot overlap another Showcase run in this checkout") from error
+
+
 def start(stack, command, directory, log, env, **kwargs):
+    cap = 1 if env.get("OPENYSM_TEST_SERIAL") == "1" else 2 if env.get("OPENYSM_TEST_PAIR") == "1" else 0
+    limited_client = cap and "--username" in command
+    if limited_client:
+        active = [p for p in getattr(stack, "_showcase_clients", ()) if p.poll() is None]
+        if len(active) >= cap:
+            ordinal = "second" if cap == 1 else "third"
+            raise RuntimeError(f"Refusing a {ordinal} game client. The active limit is {cap}.")
+        options = directory / "options.txt"
+        text = options.read_text() if options.exists() else ""
+        lines = [line for line in text.splitlines() if not line.startswith("maxFps:")]
+        options.write_text("\n".join([*lines, "maxFps:10", ""]))
     output = stack.enter_context(log.open("wb"))
     kwargs.setdefault("stdin", subprocess.DEVNULL)
     process = subprocess.Popen(command, cwd=directory, stdout=output, stderr=subprocess.STDOUT,
                                env=env, **kwargs)
     stack.callback(terminate, process)
+    if limited_client:
+        stack._showcase_clients = [*active, process]
     return process
 
 
@@ -387,6 +471,16 @@ def run_coinstall(args, work, java_options, env, server, server_main, api, mod):
     print(f"Fabric Loader rejected co-installation before standalone initialization. Log: {log}", flush=True)
 
 
+def scenario_roles(args):
+    if args.crowd_bench or args.single_client and args.appearance_handshake:
+        return ("ViewerA",)
+    if args.lod_player_smoke or args.two_clients and args.appearance_handshake:
+        return ("Publisher", "ViewerA")
+    if args.stress_rounds:
+        return (*ROLES, *STRESS_PUBLISHERS[1:])
+    return ROLES
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     probe = ROOT / ".upstream-probe"
@@ -400,14 +494,29 @@ def main():
     parser.add_argument("--xvfb", default=shutil.which("Xvfb") or str(probe / "test-display/root/usr/bin/Xvfb"))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--bind-smoke", action="store_true", help="Only verify three real client joins and TCP isolation.")
+    mode.add_argument("--first-person", action="store_true",
+                      help="Exercise held-item replacement, attack effects and rapid hand changes in an isolated client.")
     mode.add_argument("--lan-split", action="store_true", help="Verify the client-only and co-installed integrated LAN host paths.")
+    mode.add_argument("--restart-looks", action="store_true",
+                      help="Publish in a fresh world, restart both sides and verify saved looks and preferences.")
+    parser.add_argument("--check-recovery", action="store_true",
+                        help="With --restart-looks, check a damaged body, missing identity and missing local source.")
+    parser.add_argument("--single-client", action="store_true",
+                        default=os.environ.get("OPENYSM_TEST_SERIAL") == "1",
+                        help="Limit rendering to 10 FPS, refuse overlapping clients and use offline inspection for restart checks.")
+    parser.add_argument("--two-clients", action="store_true",
+                        help="Permit a live observer but refuse a third client. Cap each at 10 FPS and one rendering worker.")
     mode.add_argument("--release-smoke", action="store_true",
                       help="Verify an offline-mode dedicated server's isolated TCP 25565, same-build client and OP4.")
-    compat_pairs = tuple(f"c{client}-s{server}" for client in (17, 19, 20) for server in (17, 19, 20))
-    parser.add_argument("--compat-pair", choices=("v17-server", "v17-client", "current", *compat_pairs),
+    parser.add_argument("--hmi-mod", type=Path, help="With --first-person, require and exercise Hold My Items.")
+    parser.add_argument("--limit-catch-up", action="store_true",
+                        help="With --first-person, advance at most two game ticks per frame while sampling poses.")
+    parser.add_argument("--compat-pair", choices=("current",),
                         help="With --release-smoke, verify protocol selection and synthetic saved LOOK previews.")
     parser.add_argument("--free-camera-smoke", action="store_true",
                         help="With --release-smoke and --cfs-mods, replay Tweakeroo free camera and vanilla F5.")
+    parser.add_argument("--item-atlas", action="store_true",
+                        help="With --release-smoke and --cfs-mods, wait for the Inventory Particles modded item atlas.")
     parser.add_argument("--carpet-mod", type=Path, help="With --release-smoke, test ordinary Carpet bots on a dedicated server.")
     parser.add_argument("--carpet-model", type=Path, help="Also switch to a supplied local .ysm on a bot; do not distribute the file.")
     parser.add_argument("--gca-mod", type=Path, help="With --carpet-mod, also open and click the real GCA inventory.")
@@ -415,8 +524,8 @@ def main():
                         help="With --carpet-mod, test observers, real login, shadow and restart (persist: save actions).")
     parser.add_argument("--carpet-disconnect", action="store_true",
                         help="With --carpet-audience, install a server probe to disconnect the viewer during reconciliation.")
-    mode.add_argument("--appearance-handshake", choices=("late-policy", "older-server"),
-                      help="Verify automatic retry on a late policy or the message for an older appearance channel.")
+    mode.add_argument("--appearance-handshake", choices=("late-policy", "reload-directory", "older-server", "newer-server"),
+                      help="Verify a delayed policy or a safe fallback when the peer has no common appearance channel.")
     mode.add_argument("--old-peer", type=Path, help="Run ViewerA with the historical .2 JAR and verify isolation.")
     mode.add_argument("--coinstall", type=Path, help="Require Fabric Loader to reject the supplied old JAR beside the standalone JAR.")
     mode.add_argument("--actions", action="store_true", help="Verify model playback, home permissions and reconnect appearance.")
@@ -432,8 +541,6 @@ def main():
     mode.add_argument("--default-mode", action="store_true", help="Verify the OP default mode, saved choices and restart.")
     mode.add_argument("--restart-policy", action="store_true",
                       help="Verify the upload cap across restart, restoration and management of a saved offline player.")
-    mode.add_argument("--migrate-policy", action="store_true",
-                      help="Seed a legacy upload policy and verify cap migration, restart and the saved-player roster.")
     mode.add_argument("--maid-mod", type=Path, metavar="PATH",
                       help="Verify real per-maid appearance with the Liequan JAR.")
     parser.add_argument("--maid-model", type=Path, metavar="YSM", help="With --maid-mod, replay sitting and standing using a supplied .ysm in an isolated client.")
@@ -479,6 +586,14 @@ def main():
     parser.add_argument("--evidence-dir", type=Path, help="Save the scenario, GameTest XML and I/O counters outside the temporary instance.")
     parser.add_argument("--keep-work", action="store_true", help="Retain the isolated instance and full logs for debugging.")
     args = parser.parse_args()
+    if args.single_client and args.two_clients:
+        parser.error("Cannot combine --two-clients with --single-client or OPENYSM_TEST_SERIAL=1")
+    if args.hmi_mod and not args.first_person:
+        parser.error("--hmi-mod requires --first-person")
+    if args.limit_catch_up and not args.first_person:
+        parser.error("--limit-catch-up requires --first-person")
+    if args.first_person and (args.crowd_bench or args.player_cache or args.wan):
+        parser.error("--first-person is an isolated single-player scenario")
     if args.carpet_mod and (not args.release_smoke or args.cfs_mods or args.compat_pair):
         parser.error("--carpet-mod requires a standalone --release-smoke")
     if args.gca_mod and not args.carpet_mod:
@@ -489,23 +604,40 @@ def main():
         parser.error("--carpet-disconnect requires --carpet-audience")
     if args.carpet_model and (not args.carpet_mod or args.carpet_model.suffix.lower() != '.ysm'):
         parser.error("--carpet-model requires --carpet-mod and a .ysm file")
+    if args.check_recovery and not args.restart_looks:
+        parser.error("--check-recovery requires --restart-looks")
+    if args.restart_looks and (not args.server_mod or args.cfs_mods or args.maid_mod or args.crowd_bench):
+        parser.error("--restart-looks requires standalone split JARs on both ends")
     if args.compat_pair and (not args.release_smoke or args.cfs_mods):
         parser.error("--compat-pair requires a standalone --release-smoke")
+    if args.restart_looks or args.compat_pair:
+        from compat_matrix import require_supported
+        if not args.server_mod:
+            parser.error("Current-pair checks require a split --server-mod")
+        try:
+            require_supported(args.mod, "client")
+            require_supported(args.server_mod, "server")
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
     if args.free_camera_smoke and not (args.release_smoke and args.cfs_mods):
         parser.error("--free-camera-smoke requires --release-smoke and --cfs-mods")
+    if args.item_atlas and not (args.release_smoke and args.cfs_mods):
+        parser.error("--item-atlas requires --release-smoke and --cfs-mods")
     if args.settings_only and not args.actions:
         parser.error("--settings-only requires --actions")
-    if (args.lan_split or args.release_smoke) and not args.server_mod:
-        parser.error("--lan-split and --release-smoke require split client and server JARs")
-    if args.appearance_handshake == "older-server" and not args.server_mod:
-        parser.error("--appearance-handshake older-server requires --server-mod with an older protocol")
+    if (args.first_person or args.lan_split or args.release_smoke) and not args.server_mod:
+        parser.error("--first-person, --lan-split and --release-smoke require split client and server JARs")
+    if args.appearance_handshake in ("older-server", "newer-server") and not args.server_mod:
+        parser.error("Testing unmatched channels requires --server-mod")
+    if args.appearance_handshake and args.player_cache:
+        parser.error("--player-cache needs a publication scenario, not a handshake")
     if args.maid_model and (not args.maid_mod or args.maid_model.suffix.lower() != ".ysm"):
         parser.error("--maid-model requires --maid-mod and a .ysm file")
     if args.crowd_bench and (not (args.maid_mod or args.cfs_mods) or not args.server_mod or not args.evidence_dir
                              or any((args.maid_model, args.maid_item_smoke, args.maid_resurrection, args.maid_storage_probe,
                                      args.bind_smoke, args.lan_split, args.appearance_handshake, args.old_peer, args.coinstall,
                                      args.release_smoke, args.actions, args.experience, args.lod_player_smoke, args.local_model, args.staged_upload,
-                                     args.stress_rounds, args.default_mode, args.restart_policy, args.migrate_policy,
+                                     args.stress_rounds, args.default_mode, args.restart_policy,
                                      args.player_cache, args.wan))):
         parser.error("--crowd-bench requires split JARs, --evidence-dir and a maid source; do not combine scenarios")
     if args.lod_player_smoke and (not args.server_mod or not args.evidence_dir or args.evidence_dir.exists()):
@@ -533,10 +665,10 @@ def main():
         if not args.server_mod or not (args.maid_item_smoke or args.release_smoke or bundled_motion or args.crowd_bench):
             parser.error("--cfs-mods requires split JARs and the maid-item, release, bundled motion or crowd benchmark scenario")
         if args.maid_mod or args.maid_config_api or args.minimum_fabric:
-            parser.error("--cfs-mods supplies Liequan and its dependencies; do not use --maid-mod, --maid-config-api or --minimum-fabric")
+            parser.error("--cfs-mods supplies all external mods; do not use --maid-mod, --maid-config-api or --minimum-fabric")
         if args.maid_item_smoke and any((args.bind_smoke, args.lan_split, args.appearance_handshake, args.old_peer,
                                        args.coinstall, args.actions, args.experience, args.local_model, args.staged_upload,
-                                       args.stress_rounds, args.default_mode, args.restart_policy, args.migrate_policy)):
+                                       args.stress_rounds, args.default_mode, args.restart_policy)):
             parser.error("CFS --maid-item-smoke cannot be combined with another scenario")
     if args.maid_storage_probe and not (args.cfs_mods and args.maid_item_smoke and not args.maid_resurrection):
         parser.error("--maid-storage-probe requires --cfs-mods --maid-item-smoke without --maid-resurrection")
@@ -546,6 +678,15 @@ def main():
         parser.error("--maid-resurrection requires --cfs-mods --maid-item-smoke")
     if args.maid_libjf and not (args.maid_mod and args.maid_item_smoke):
         parser.error("--maid-libjf requires --maid-mod and --maid-item-smoke")
+    if args.single_client and (args.maid_libjf or args.carpet_model and args.carpet_audience):
+        parser.error("Paired model or LibJF comparisons require two simultaneous clients")
+    supports_single = any((args.release_smoke, args.restart_looks, args.first_person, args.lan_split,
+                           args.appearance_handshake, args.maid_item_smoke, args.crowd_bench, args.coinstall))
+    if args.single_client and not supports_single:
+        parser.error("This scenario requires multiple simultaneous clients. Choose a single-client scenario such as "
+                     "--release-smoke, --restart-looks, --appearance-handshake or --first-person.")
+    if args.two_clients and not (supports_single or args.lod_player_smoke or args.maid_model):
+        parser.error("This scenario requires more than two simultaneous clients")
     if args.maid_config_api and not args.maid_mod:
         parser.error("--maid-config-api requires --maid-mod")
     if args.maid_item_smoke and (not (args.maid_mod or args.cfs_mods) or args.maid_model or args.release_smoke):
@@ -595,6 +736,7 @@ def main():
     if args.cfs_mods:
         outside_instance(temporary_root, args.cfs_mods)
     with ExitStack() as cleanup:
+        reserve_runner(cleanup, args.single_client or args.two_clients)
         if args.keep_work:
             location = tempfile.mkdtemp(prefix="openysm-showcase-", dir=temporary_root)
         else:
@@ -605,6 +747,8 @@ def main():
         print(f"Showcase run directory: {work}", flush=True)
         try:
             run(args, work)
+            check_crash_reports(work)
+            print("FABRIC SHOWCASE PASS.", flush=True)
         finally:
             if args.evidence_dir is not None:
                 export_evidence(work, args.evidence_dir)
@@ -635,9 +779,9 @@ def export_evidence(work, destination):
     print(f"Showcase evidence: {destination}", flush=True)
 
 
-def seed_v20_look(javac, java, core_jar, target, work):
-    source = work / "V20LookSeed.java"
-    classes = work / "v20-look-seed-classes"
+def seed_dense_look(javac, java, core_jar, target, work):
+    source = work / "DenseLookSeed.java"
+    classes = work / "dense-look-seed-classes"
     classes.mkdir()
     source.write_text(r'''import java.nio.file.Path;
 import org.openysm.showcase.publication.LookPackage;
@@ -649,7 +793,7 @@ import org.openysm.showcase.resource.pojo.RawYsmModel.RawBoneAnimation;
 import org.openysm.showcase.resource.pojo.RawYsmModel.RawGeometry;
 import org.openysm.showcase.resource.pojo.RawYsmModel.RawKeyframe;
 import org.openysm.showcase.resource.pojo.RawYsmModel.RawTexture;
-public final class V20LookSeed {
+public final class DenseLookSeed {
   public static void main(String[] args) throws Exception {
     var model = new RawYsmModel();
     model.properties.defaultTexture = "skin";
@@ -675,66 +819,37 @@ public final class V20LookSeed {
     subprocess.run([javac, "-proc:none", "--release", "25", "-encoding", "UTF-8",
                     "-classpath", str(core_jar), "-d", str(classes), str(source)], cwd=work, check=True)
     target.parent.mkdir(parents=True, exist_ok=True)
-    packed = subprocess.run([java, "-cp", classpath([classes, core_jar]), "V20LookSeed", str(target)],
+    packed = subprocess.run([java, "-cp", classpath([classes, core_jar]), "DenseLookSeed", str(target)],
                             cwd=work, check=True, capture_output=True, text=True).stdout.splitlines()
-    # Keep the actual frame below the v19 key-extension threshold, not just below the upload cap.
+    # Exercise a dense stream of real keyframes in a small packed frame.
     if len(packed) != 4 or int(packed[3]) != 530000 or int(packed[1]) >= 1 << 20:
-        raise RuntimeError("v20 synthetic LOOK generator returned an invalid descriptor")
+        raise RuntimeError("Dense synthetic LOOK generator returned an invalid descriptor")
     return dict(sha256=packed[0], packedBytes=int(packed[1]), unpackedBytes=int(packed[2]))
 
 
 def seed_compatibility(host, signals, pair, java, javac, seed_core, work):
-    # Release 1.2.2 and v19 LOOK v5 vectors: 2x2 with short/long clips, then a
+    # Saved LOOK v5 vectors: 2x2 with short/long clips, then a
     # 2049x1 white bitmap with no animation. No external models or user state.
-    frames = {17: '59534d4c0000000528b52ffd2467050200f4023f3333333f3333330764656661756c7400428003000104736b696e0202ff0001046d61696e010477616c6b013f80000600c1b64077c04140c26ef0002c01eb400952',
-              19: '59534d4c0000000528b52ffd24670d020004033f3333333f3333330764656661756c7400428003000104736b696e0202ff0001046d61696e010477616c6b0147afc800060040114027c16940ec6ef0002c017748b083',
-              2049: '59534d4c0000000528b52ffd64491fbd010074023f3333333f3333330764656661756c7400428003000104736b696e811001ff000000000000000005000000f0081c0424ec060fc012130d1d42'}
-    matrix = compatibility_pair(pair)
-    server_version = matrix[1] if matrix else None
-    saved = host / 'world/openysm_showcase_server/saved-looks'
-    saved.mkdir(parents=True)
-    for version, encoded in frames.items():
-        if server_version == 17 and version != 17:
-            continue
+    frames = {'short': '59534d4c0000000528b52ffd2467050200f4023f3333333f3333330764656661756c7400428003000104736b696e0202ff0001046d61696e010477616c6b013f80000600c1b64077c04140c26ef0002c01eb400952',
+              'long': '59534d4c0000000528b52ffd24670d020004033f3333333f3333330764656661756c7400428003000104736b696e0202ff0001046d61696e010477616c6b0147afc800060040114027c16940ec6ef0002c017748b083',
+              'wide': '59534d4c0000000528b52ffd64491fbd010074023f3333333f3333330764656661756c7400428003000104736b696e811001ff000000000000000005000000f0081c0424ec060fc012130d1d42'}
+    from scenario import seed_saved_looks
+    saved = seed_saved_looks(host)
+    for fixture, encoded in frames.items():
         body = bytes.fromhex(encoded)
         digest = hashlib.sha256(body).hexdigest()
         blob = str(uuid.uuid4())
         (saved / f'{blob}.look').write_bytes(body)
-        record = dict(model=f'fixture{version}', name=f'Probe{version}', texture='skin', blob=blob,
-                      body=dict(sha256=digest, packedBytes=len(body), unpackedBytes=8265 if version == 2049 else 103))
+        record = dict(model=f'fixture{fixture}', name=f'Probe{fixture}', texture='skin', blob=blob,
+                      body=dict(sha256=digest, packedBytes=len(body), unpackedBytes=8265 if fixture == 'wide' else 103))
         (saved / f'{uuid.uuid4()}.json').write_text(json.dumps(record), encoding='utf8')
-        (signals / f'hash-{version}').write_text(digest)
-    if server_version == 20:
-        body_path = saved / f'{uuid.uuid4()}.look'
-        body = seed_v20_look(javac, java, seed_core, body_path, work)
-        blob = body_path.stem
-        record = dict(model="fixture20", name="Probe20", texture="skin", blob=blob, body=body)
-        (saved / f'{uuid.uuid4()}.json').write_text(json.dumps(record), encoding='utf8')
-        (signals / 'hash-20').write_text(body['sha256'])
+        (signals / f'hash-{fixture}').write_text(digest)
+    body_path = saved / f'{uuid.uuid4()}.look'
+    body = seed_dense_look(javac, java, seed_core, body_path, work)
+    record = dict(model="fixturedense", name="Probedense", texture="skin", blob=body_path.stem, body=body)
+    (saved / f'{uuid.uuid4()}.json').write_text(json.dumps(record), encoding='utf8')
+    (signals / 'hash-dense').write_text(body['sha256'])
     (signals / 'compat-pair').write_text(pair)
-
-
-def compatibility_pair(pair):
-    """Return (client dialect, server dialect) for explicit matrix cases."""
-    if pair in ('v17-server', 'v17-client', 'current'):
-        # Preserve the original one-sided smoke aliases.
-        if pair == 'current':
-            source = ROOT / "shared/src/main/java/org/openysm/showcase/publication/LookProtocol.java"
-            match = re.search(r"public static final int VERSION = (\d+);", source.read_text(encoding="utf-8"))
-            if match is None:
-                raise RuntimeError("Could not determine the source LOOK protocol version for --compat-pair current")
-            version = int(match.group(1))
-            return version, version
-        return {'v17-server': (19, 17), 'v17-client': (17, 19)}[pair]
-    if pair.startswith('c') and '-s' in pair:
-        try:
-            client, server = pair[1:].split('-s', 1)
-            pair_versions = (int(client), int(server))
-        except ValueError:
-            return None
-        if pair_versions[0] in (17, 19, 20) and pair_versions[1] in (17, 19, 20):
-            return pair_versions
-    return None
 
 
 def offline_profile(name):
@@ -782,24 +897,22 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
     if args.compat_pair:
         seed_compatibility(host, signals, args.compat_pair, java_options[0], javac, seed_core, work)
         from scenario import make_model
-        widths = (2048,) if compatibility_pair(args.compat_pair)[0] == 17 else (2048, 2049)
-        for width in widths:
+        for width in (2048, 2049):
             make_model(visitor, name=f'width{width}', size=32, bitmap_width=width)
-        if compatibility_pair(args.compat_pair)[0] == 20:
-            # Every channel has real timestamps. The repeated wire data stays small enough
-            # to distinguish the released v19 key budget from v20's packed-only policy.
-            make_model(visitor, name='dense', size=32)
-            model = visitor / 'config/openysm_showcase_client/models/custom/dense'
-            rotation = {str(i / 20): [0, 0, 0] for i in range(1000)}
-            clip = {'animation_length': 50, 'bones': {'head': {'rotation': rotation}}}
-            (model / 'main.animation.json').write_text(json.dumps({
-                'format_version': '1.8.0', 'animations': {f'test{i}': clip for i in range(530)}
-            }, separators=(',', ':')), encoding='utf-8')
+        # 530 clips with 1000 samples each exercise the full publication path.
+        make_model(visitor, name='dense', size=32)
+        model = visitor / 'config/openysm_showcase_client/models/custom/dense'
+        rotation = {str(i / 20): [0, 0, 0] for i in range(1000)}
+        clip = {'animation_length': 50, 'bones': {'head': {'rotation': rotation}}}
+        (model / 'main.animation.json').write_text(json.dumps({
+            'format_version': '1.8.0', 'animations': {f'test{i}': clip for i in range(530)}
+        }, separators=(',', ':')), encoding='utf-8')
     (host / "eula.txt").write_text("eula=true\n")
     (host / "server.properties").write_text(
         "server-ip=127.0.0.1\nserver-port=25565\nonline-mode=false\nop-permission-level=4\n"
+        "enforce-secure-profile=false\nwhite-list=false\nenforce-whitelist=false\n"
         "enable-rcon=false\nenable-query=false\nlevel-type=minecraft:flat\nlevel-seed=249670925\n"
-        "generate-structures=false\nview-distance=3\nsimulation-distance=3\n")
+        "generate-structures=false\nview-distance=3\nsimulation-distance=3\ndifficulty=peaceful\npause-when-empty-seconds=0\n")
     (visitor / "options.txt").write_text("renderDistance:3\npauseOnLostFocus:false\nmaxFps:30\nsoundCategory_master:0.0\n")
     if args.free_camera_smoke:
         config = visitor / "config/openysm_showcase_client-client.toml"
@@ -908,10 +1021,12 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
                 model = (signals / "bot-surface").read_text()
                 if bot != offline_profile("ProbeBot") or not re.fullmatch(r"showcase:[0-9a-f]{64}", model):
                     raise RuntimeError(f"Expected an offline bot UUID and custom LOOK digest, got {bot} {model}")
-                viewer = audience_client("ProbeViewer", observe=True)
-                console(f"execute at {account} run tp ProbeViewer ~-2 ~ ~1")
-                wait_for("late observer drawing locked extra2", (viewer / "draw-surface").is_file, watch, args.timeout)
+                if not args.single_client:
+                    viewer = audience_client("ProbeViewer", observe=True)
+                    console(f"execute at {account} run tp ProbeViewer ~-2 ~ ~1")
+                    wait_for("late observer drawing locked extra2", (viewer / "draw-surface").is_file, watch, args.timeout)
                 marker(signals, "viewer-ready")
+            if args.carpet_audience and not args.single_client:
                 wait_for("observer drawing the texture update", (viewer / "draw-accent").is_file, watch, args.timeout)
                 if args.carpet_disconnect:
                     marker(host, "disconnect-request")
@@ -925,7 +1040,7 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
                 console("carpet commandPlayer false")
                 wait_for("revocation while editing the bot", (signals / 'bot-pass').is_file, watch, args.timeout)
                 extra_report += (signals / 'bot-pass').read_text() + '\n'
-            if args.carpet_audience:
+            if args.carpet_audience and not args.single_client:
                 console("carpet commandPlayer ops")
                 marker(signals, "swap-identity")
                 wait_for("old bot binding removed", (signals / "bot-removed").is_file, watch, args.timeout)
@@ -947,17 +1062,25 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
                 proof = signals / "free-camera-report"
                 wait_for("Tweakeroo free camera, world body and restored first person", proof.is_file, watch, args.timeout)
                 extra_report = proof.read_text(encoding="utf-8")
+            if args.item_atlas:
+                wait_for("Inventory Particles modded item atlas",
+                         lambda: modded_atlas_ready(client_log.read_text(errors="replace")), watch, args.timeout)
             if args.compat_pair:
                 wait_for("saved LOOK compatibility", (signals / 'compat-pass').is_file, watch, args.timeout)
                 if has_log('Upload rejected:'):
-                    raise RuntimeError('A locally incompatible fixture reached server-side upload validation')
+                    raise RuntimeError('An upload fixture failed server-side validation')
                 extra_report += (signals / 'compat-pass').read_text() + '\n'
             marker(signals, "permit-stop")
-            if server_process.wait(timeout=40) != 0 or not has_log(f"[{account}: Stopping the server]") or not has_log("All dimensions are saved"):
+            if (server_process.wait(timeout=args.timeout) != 0 or not has_log(f"[{account}: Stopping the server]")
+                    or not saved_on_shutdown(server_log.read_text(errors="replace"))):
                 raise RuntimeError("The OP client did not stop and save the isolated server normally")
             marker(signals, "quit")
             if client_process.wait(timeout=30) != 0:
                 raise RuntimeError("The release probe client did not exit normally")
+            if args.item_atlas:
+                if not modded_atlas_ready(client_log.read_text(errors="replace")):
+                    raise RuntimeError("Modded item atlas did not finish before shutdown")
+                extra_report += "Inventory Particles finished the modded item atlas with Liequan installed.\n"
             if args.carpet_mod:
                 records = host / 'world/openysm_showcase_server/saved-looks'
                 bot = uuid.UUID((signals / 'bot-protected').read_text())
@@ -989,9 +1112,15 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
                 cold = audience_client("ProbeCold", observe=True, expect_idle=not persist)
                 console("execute at ProbeCold positioned ~ ~ ~3 run player ProbeBot spawn")
                 wait_for("cold viewer drawing the restored bot", (cold / "draw-accent").is_file, watch, args.timeout)
+                if args.carpet_disconnect and args.single_client:
+                    marker(host, "disconnect-request", "ProbeCold")
+                    wait_for("cold viewer in Carpet reconciliation", (host / "disconnect-ready").is_file, watch, args.timeout)
                 finish_client(cold)
+                if args.carpet_disconnect and args.single_client:
+                    wait_for("last peer removed after reconciliation", (host / "disconnect-complete").is_file, watch, args.timeout)
+                    extra_report += "The last viewer disconnected off-thread during reconciliation. The active iterator stayed valid and the next pass was empty.\n"
                 console("stop")
-                if server_process.wait(timeout=40) != 0 or not has_log("All dimensions are saved"):
+                if server_process.wait(timeout=args.timeout) != 0 or not saved_on_shutdown(server_log.read_text(errors="replace")):
                     raise RuntimeError("Restarted server did not save and stop cleanly")
                 state = "resumed locked extra2" if persist else "idle with no lock (default)"
                 extra_report += f"Fresh server and observer JVMs restored the same bot, LOOK digest and accent: {state}.\n"
@@ -1071,15 +1200,21 @@ def run_lan_split(args, work, client, java_options, env, client_main, api, nativ
         see("closed-policy-gate", [("Publisher", host)])
         marker(signals, "publish-Publisher")
         see("published-Publisher", [("Publisher", host)])
-        guest = boot("Guest", "", "--quickPlayMultiplayer", f"127.0.0.1:{port}")
-        watch = [("Publisher", host), ("Guest", guest)]
+        watch = [("Publisher", host)]
+        if not args.single_client:
+            guest = boot("Guest", "", "--quickPlayMultiplayer", f"127.0.0.1:{port}")
+            watch.append(("Guest", guest))
         see("host-policy", watch)
         see("host-applied", watch)
-        see("guest-rendered-host", watch)
-        record("Client-only TCP guest submitted host's chosen public geometry: " + (signals / "guest-rendered-host").read_text())
+        if not args.single_client:
+            see("guest-rendered-host", watch)
+            record("Client-only TCP guest submitted host's chosen public geometry: " + (signals / "guest-rendered-host").read_text())
+        else:
+            record("Single-client LAN check covers the solo world and host only. No TCP guest was launched.")
         marker(signals, "unpublish")
         see("host-unpublished", [("Publisher", host)])
-        stop("Guest", guest)
+        if not args.single_client:
+            stop("Guest", guest)
         stop("Publisher", host)
         record("Co-installed closed world rejected Public; vanilla LAN enabled the memory-link policy, and unpublishing cleared it.")
         record("FABRIC LAN SPLIT PASS.")
@@ -1090,7 +1225,8 @@ def run(args, work):
     if args.cfs_mods:
         import cfs_modpack
         stage = work / "cfs-modpack"
-        cfs = cfs_modpack.stage(args.cfs_mods, stage, {"client": args.mod, "server": args.server_mod})
+        cfs = cfs_modpack.stage(args.cfs_mods, stage, {"client": args.mod, "server": args.server_mod},
+                                require_maid=bool(args.maid_item_smoke or args.crowd_bench))
         server_config = stage / "server/config"
         mod = cfs["client"].pop("openysm_showcase_client")
         server_mod = cfs["server"].pop("openysm_showcase_server")
@@ -1106,7 +1242,7 @@ def run(args, work):
     print(f"OpenYSM SHA-256: {hashlib.sha256(mod.read_bytes()).hexdigest()}", flush=True)
     if args.server_mod:
         print(f"Dedicated server OpenYSM SHA-256: {hashlib.sha256(server_mod.read_bytes()).hexdigest()}", flush=True)
-    restart_policy = args.restart_policy or args.migrate_policy
+    restart_policy = args.restart_policy
     java_home = args.jdk or os.environ.get("JAVA_HOME")
     java = str(Path(java_home).resolve() / "bin/java") if java_home else "java"
     javac = str(Path(java_home).resolve() / "bin/javac") if java_home else "javac"
@@ -1123,13 +1259,17 @@ def run(args, work):
     else:
         maid_mods = copy_maid_mods(args.maid_mod, args.maid_config_api, work) if maid else []
         client_extras = server_extras = [api, *maid_mods]
-    mode = ("crowd-bench" if args.crowd_bench else "release-smoke" if args.release_smoke else "lan-split" if args.lan_split else "maid" if maid
+    mode = ("restart-looks" if args.restart_looks else "first-person" if args.first_person else "crowd-bench" if args.crowd_bench
+            else "release-smoke" if args.release_smoke else "lan-split" if args.lan_split else "maid" if maid
             else "lod-player" if args.lod_player_smoke else "smoke" if args.bind_smoke else "actions" if args.actions else "experience" if args.experience
             else "handshake" if args.appearance_handshake else "model-motion" if args.model_motion
             else "restart-policy" if restart_policy or args.default_mode else "current")
     env = sanitized_env()
-    processors = 2 if args.stress_rounds else 4
-    if args.stress_rounds:
+    processors = 2 if args.stress_rounds or args.single_client or args.two_clients else 4
+    if args.single_client or args.two_clients:
+        env["OPENYSM_TEST_SERIAL" if args.single_client else "OPENYSM_TEST_PAIR"] = "1"
+        env["LP_NUM_THREADS"] = "1"
+    elif args.stress_rounds:
         env["LP_NUM_THREADS"] = "2"
     java_options = [java, "--enable-native-access=ALL-UNNAMED", f"-XX:ActiveProcessorCount={processors}",
                     "-Dfile.encoding=UTF-8",
@@ -1155,7 +1295,7 @@ def run(args, work):
                 core = client_jar.read(client_core)
                 if server_metadata["id"] == "openysm_showcase_server":
                     server_core, = (item["file"] for item in server_metadata["jars"])
-                    if args.compat_pair and compatibility_pair(args.compat_pair)[1] == 20:
+                    if args.compat_pair:
                         seed_core = work / 'fixture-server-core.jar'
                         seed_core.write_bytes(server_jar.read(server_core))
                     if (core != server_jar.read(server_core) and not args.appearance_handshake
@@ -1165,7 +1305,7 @@ def run(args, work):
                 embedded_core.write_bytes(core)
                 client_fixture_core = (embedded_core,)
                 compile_sides = (*client_fixture_core, server_mod)
-                if args.lod_player_smoke:
+                if args.lod_player_smoke or args.first_person:
                     # javac cannot look inside the dependencies used for config and typed mixin probes.
                     loader, = (path for path in client if path.name == f"fabric-loader-{fabric_versions[0]}.jar")
                     for outer, prefix in ((embedded_core, "forge-config-api-port-"), (loader, "mixinextras-fabric-")):
@@ -1186,16 +1326,60 @@ def run(args, work):
     regular_dedicated = (bool(cfs) and not args.release_smoke) or bool(args.crowd_bench) or args.lod_player_smoke
     if args.free_camera_smoke and "tweakeroo" not in cfs["client"]:
         raise RuntimeError("The CFS free camera smoke requires Tweakeroo")
+    if args.item_atlas:
+        for dependency in ("inventory_particles", "touhoulittlemaid-liequan"):
+            if dependency not in cfs["client"]:
+                raise RuntimeError(f"The modded item atlas check requires {dependency}")
+            print(f"{dependency} SHA-256: {hashlib.sha256(cfs['client'][dependency].read_bytes()).hexdigest()}", flush=True)
     fixture = build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods, compile_sides, requirements,
                             regular_dedicated=regular_dedicated, maid_storage_probe=args.maid_storage_probe,
                             free_camera_smoke=args.free_camera_smoke, carpet=bool(args.carpet_mod),
                             carpet_disconnect=args.carpet_disconnect)
+    if args.restart_looks:
+        if not compile_sides:
+            raise RuntimeError("--restart-looks requires split JARs")
+        from restart_looks import run_restart
+        run_restart(args, work, client, server, java_options, env, main_class, natives, assets, asset_index,
+                    mod, server_mod, fixture, api, gametest, javac)
+        return
     if args.release_smoke:
         if not compile_sides:
             raise RuntimeError("--release-smoke requires split client and server JARs")
         run_release_smoke(args, work, client, server, java_options, env, main_class, natives, assets, asset_index,
                           mod, server_mod, fixture, client_extras, server_extras, server_config,
                           javac, seed_core)
+        return
+    if args.first_person:
+        from first_person import make_rig
+        directory = work / "Hands"
+        hand_mods = [mod, api, fixture]
+        if args.limit_catch_up:
+            java_options.append("-Dshowcase.test.boundCatchUp=true")
+        if args.hmi_mod:
+            hmi = work / "hold-my-items.jar"
+            shutil.copyfile(args.hmi_mod.resolve(strict=True), hmi)
+            hand_mods.append(hmi)
+            java_options.append("-Dshowcase.test.hmi=true")
+        setup_instance(directory, hand_mods)
+        make_rig(directory)
+        (directory / "options.txt").write_text("renderDistance:4\nsimulationDistance:5\npauseOnLostFocus:false\n"
+                                               "maxFps:60\nsoundCategory_master:0.0\n")
+        signals = work / "signals"
+        signals.mkdir()
+        with ExitStack() as stack:
+            env["DISPLAY"] = start_display(stack, args.xvfb, work, env)
+            options = [*java_options, "-Xmx1536m", f"-Duser.home={directory / 'home'}", f"-Djava.io.tmpdir={directory}",
+                       f"-Dorg.lwjgl.librarypath={natives}", f"-Dshowcase.test.signals={signals}",
+                       "-cp", classpath(client), main_class["client"], "--username", "HandProbe",
+                       "--uuid", "12345678123456781234567812345678", "--assetIndex", asset_index,
+                       "--assetsDir", str(assets), "--graphicsBackend", "opengl", "--width", "480", "--height", "300"]
+            process = start(stack, options, directory, work / "Hands.log", env)
+            code = process.wait(timeout=args.timeout)
+            report = (signals / "hands-report").read_text() if (signals / "hands-report").exists() else ""
+            print(report, flush=True)
+            if code or not report.endswith("PASS\n") or not report.startswith("native" if args.native else "fallback"):
+                raise RuntimeError("First-person probe failed or did not render every required transition")
+            (work / "scenario.txt").write_text(report)
         return
     if args.lan_split:
         if not compile_sides:
@@ -1221,16 +1405,7 @@ def run(args, work):
         (legacy_world / "saved-looks").mkdir(parents=True, exist_ok=True)
         (legacy_world / "server-scope").write_text("11111111-1111-4111-8111-111111111111", encoding="ascii")
         (legacy_world / "saved-looks/old-record.json").write_text('{"name":"legacy-only"}', encoding="utf8")
-    if args.migrate_policy:
-        # The dedicated GameTest uses the default world directory. Give the world override a distinct cap.
-        for directory, packed in (("config", 1_048_576), ("world/serverconfig", 786_432)):
-            config = serv_dir / directory / "openysm_showcase_server-server.toml"
-            config.parent.mkdir(parents=True)
-            config.write_text(f"[showcase]\nAllowUploads = false\nMaxPackedBytes = {packed}\n"
-                              "MaxUnpackedBytes = 1572864\nUploadsGlobal = 3\nUploadWindow = 2\n"
-                              "PullsPerClient = 1\nPullsGlobal = 5\n", encoding="utf-8")
-    roles = (("ViewerA",) if args.crowd_bench else ("Publisher", "ViewerA") if args.lod_player_smoke
-             else (*ROLES, *STRESS_PUBLISHERS[1:]) if args.stress_rounds else ROLES)
+    roles = scenario_roles(args)
     client_dirs = {role: work / role for role in roles}
     max_fps = 260 if args.crowd_bench else 20 if args.stress_rounds else 30
     paired_mods = []
@@ -1297,12 +1472,15 @@ def run(args, work):
         elif args.lod_player_smoke:
             from lod_player import stage_player_lod
             stage_player_lod(serv_dir, client_dirs["ViewerA"])
+        elif args.maid_storage_probe:
+            make_model(serv_dir, name="cfs-resurrection", size=32,
+                       storage="openysm_showcase_server", source_dir="public-models")
         elif args.maid_resurrection:
             make_model(serv_dir, name="cfs-resurrection", size=32,
                        storage="openysm_showcase_server", source_dir="public-models")
-            maid_subjects = [uuid.uuid4() for _ in range(2 if args.maid_crash_recovery else 3)]
-            records = serv_dir / "world/openysm_showcase_server/saved-looks"
-            records.mkdir(parents=True)
+            maid_subjects = [uuid.uuid4() for _ in range(2 if args.maid_crash_recovery else 7)]
+            from scenario import seed_saved_looks
+            records = seed_saved_looks(serv_dir)
             for subject in maid_subjects:
                 (records / f"maid-{subject}.json").write_text(json.dumps({
                     "model": "cfs-resurrection", "texture": "surface", "maidMode": "PUBLIC",
@@ -1374,7 +1552,8 @@ def run(args, work):
             for index, role in enumerate(STRESS_PUBLISHERS):
                 make_model(client_dirs[role], size=512, seed=1206 + index)
                 make_model(client_dirs[role], name="showcase-shared", size=384, seed=1205)
-        else:
+        elif not args.appearance_handshake:
+            # A handshake only needs a connection. Its single-client probe has no publisher.
             for role in ("Publisher", "ViewerB"):
                 make_model(client_dirs[role], with_action=args.actions, sound=sound if role == "Publisher" else None,
                            storage="openysm_showcase_client")
@@ -1432,7 +1611,7 @@ def run(args, work):
             if process.poll() is None:
                 process.stdin.write(b"stop\n")
                 process.stdin.flush()
-                process.wait(timeout=30)
+                process.wait(timeout=args.timeout)
 
         def boot_server(signals, port, suffix="", initial_roles=roles):
             signals.mkdir()
@@ -1440,8 +1619,10 @@ def run(args, work):
                 (serv_dir / "eula.txt").write_text("eula=true\n")
                 (serv_dir / "server.properties").write_text(
                     f"server-ip=127.0.0.1\nserver-port={port}\nonline-mode=false\nmax-players={len(roles)}\n"
+                    "enforce-secure-profile=false\nwhite-list=false\nenforce-whitelist=false\n"
                     "allow-flight=true\nenable-rcon=false\nenable-query=false\nlevel-type=minecraft:flat\n"
-                    "level-seed=249670925\ngenerate-structures=false\nview-distance=6\nsimulation-distance=5\n")
+                    "level-seed=249670925\ngenerate-structures=false\nview-distance=6\nsimulation-distance=5\n"
+                    "pause-when-empty-seconds=0\n")
                 mode_options = ["-Dshowcase.test.regularDedicated=true",
                                 f"-Dshowcase.test.maidStorage={str(args.maid_storage_probe).lower()}"]
             else:
@@ -1475,10 +1656,9 @@ def run(args, work):
                     output.seek(0, os.SEEK_END)
                     stop_regular_server(server_process)
                     shutdown = output.read().decode(errors="replace")
-                if (server_process.returncode or "All dimensions are saved" not in shutdown
-                        or "Exception stopping the server" in shutdown):
+                if server_process.returncode or not saved_on_shutdown(shutdown):
                     raise RuntimeError("The CFS dedicated server did not stop and save normally")
-            elif server_process.wait(timeout=30) != 0 or not (signals / "passed").is_file():
+            elif server_process.wait(timeout=args.timeout) != 0 or not (signals / "passed").is_file():
                 raise RuntimeError("Fabric GameTest did not pass")
 
         def join_clients(signals, watch, joining=roles):
@@ -1493,7 +1673,7 @@ def run(args, work):
 
         signals = work / "signals"
         port = available_port()
-        initial_roles = roles[:2] if maid else roles
+        initial_roles = roles[:1] if args.single_client and args.maid_item_smoke else roles[:2] if maid else roles
         server_process = boot_server(signals, port, initial_roles=initial_roles)
         if legacy_hashes:
             (signals / "legacy-config-hashes.json").write_text(json.dumps(legacy_hashes, sort_keys=True), encoding="ascii")
@@ -1505,6 +1685,10 @@ def run(args, work):
             directory = client_dirs[role]
             handshake_options = (["-Dshowcase.test.delayHello=true"]
                                  if args.appearance_handshake == "late-policy" and role == "ViewerA" else [])
+            if args.appearance_handshake in ("older-server", "newer-server"):
+                handshake_options.append("-Dshowcase.test.stage=unmatched")
+            if args.appearance_handshake == "reload-directory" and role == "ViewerA":
+                handshake_options.append("-Dshowcase.test.reloadDirectory=true")
             return start(stack, [*java_for(directory, signals, port), *handshake_options, "-Xms256m", "-Xmx1536m",
                                  f"-Dorg.lwjgl.librarypath={natives}",
                                  f"-Dshowcase.test.role={role}", f"-Dshowcase.test.model={imported_id}",
@@ -1582,13 +1766,67 @@ def run(args, work):
                 report = signals / f"handshake-{role}"
                 return report.read_text().split() if report.is_file() else []
 
-            if args.appearance_handshake == "older-server":
-                wait_for("missing channel status with no Hello and Public disabled", lambda: all(
-                    handshake(role) == ["appearance_channel_missing", "0", "false", "1"] for role in roles), watch, args.timeout)
-                message = "Older appearance channel identified. The Public button stayed disabled and no Hello was sent."
+            if args.appearance_handshake == "reload-directory":
+                wait_for("first directory reply", (signals / "directory-held").is_file, watch, args.timeout)
+                make_model(serv_dir, name="reload-fixture", size=32,
+                           storage="openysm_showcase_server", source_dir="public-models")
+                marker(signals, "server-action", "catalog-reload")
+                wait_for("old reply after replacement offer", (signals / "directory-released").is_file, watch, args.timeout)
+                print("Reloaded while the first directory reply was held. Released it after the second offer.", flush=True)
+                applied = signals / "directory-applied"
+                wait_for("new directory on the original connection", applied.is_file, watch, min(args.timeout, 90))
+                if applied.read_text() != "1 2" or handshake("ViewerA")[:1] != ["ready"]:
+                    raise RuntimeError("Expected two directory replies, one connection and an active appearance policy")
+                print("Ignored the obsolete reply and accepted a new catalog without reconnect.", flush=True)
+                root = serv_dir / "config/openysm_showcase_server/public-models"
+                for index in range(3):
+                    folder = root / f"volume-{index}"
+                    folder.mkdir()
+                    (folder / "ysm-pack.json").write_text(json.dumps({
+                        "name": folder.name, "description": "x" * 24_998 + f"-{index}"
+                    }), encoding="utf-8")
+                marker(signals, "server-action", "catalog-reload expand")
+                expanded = signals / "directory-expanded"
+                wait_for("fragmented directory and on-demand model", expanded.is_file, watch, min(args.timeout, 150))
+                if expanded.read_text() != "1 3 3":
+                    raise RuntimeError(f"Wrong connection, reply or fragment count: {expanded.read_text()}")
+                print("Three directory fragments reassembled. Loaded the new model on demand.", flush=True)
+                held = work / "unavailable-public-models"
+                root.rename(held)
+                try:
+                    marker(signals, "server-action", "catalog-expect-failure")
+                    retained = signals / "directory-retained"
+                    wait_for("old model during failed reload", retained.is_file, watch, min(args.timeout, 90))
+                    if retained.read_text() != "1 3 true" or (signals / "directory-refused").read_text() != "preserved":
+                        raise RuntimeError("Failed reload discarded a working directory")
+                finally:
+                    held.rename(root)
+                print("Unavailable source left the current directory, pack descriptions and loaded model intact.", flush=True)
+                for index in range(3):
+                    folder = root / f"volume-{index}"
+                    (folder / "ysm-pack.json").unlink()
+                    folder.rmdir()
+                (root / "reload-fixture").rename(root / "replacement-fixture")
+                marker(signals, "server-action", "catalog-reload reduce")
+                reduced = signals / "directory-reduced"
+                wait_for("superseded model and pack metadata removed", reduced.is_file, watch, min(args.timeout, 90))
+                if reduced.read_text() != "1 4" or handshake("ViewerA") != ["ready", "1", "true", "1"]:
+                    raise RuntimeError("Changed connection or lost public mode while shrinking the directory")
+                message = "Removed the previous model and all three pack descriptions. One connection, four replies."
+            elif args.appearance_handshake in ("older-server", "newer-server"):
+                status = "appearance_channel_missing" if args.appearance_handshake == "older-server" else "appearance_server_newer"
+                wait_for(f"{status} with no Hello and Public disabled", lambda: all(
+                    handshake(role) == [status, "0", "false", "1"] for role in roles), watch, args.timeout)
+                wait_for("100 PLAY ticks without Showcase channels", lambda: all(
+                    (signals / f"no-service-{role}").is_file() for role in roles), watch, args.timeout)
+                for role in roles:
+                    if (handshake(role) != [status, "0", "false", "1"]
+                            or "UNEXPECTED SHOWCASE TRAFFIC" in (work / f"{role}.log").read_text(errors="replace")):
+                        raise AssertionError(f"{role} activated Showcase below the compatibility floor")
+                message = f"{status} for {', '.join(roles)}. Public disabled. 100 PLAY ticks without Showcase traffic."
             else:
-                wait_for("healthy control connection and pending delayed player", lambda:
-                         handshake("Publisher")[:1] == ["ready"]
+                wait_for("pending delayed player", lambda:
+                         (args.single_client or handshake("Publisher")[:1] == ["ready"])
                          and handshake("ViewerA") == ["appearance_no_reply", "4", "false", "1"], watch, args.timeout)
                 marker(signals, "release-appearance-handshake")
                 wait_for("retry receives the policy and enables Public in the existing connection", lambda:
@@ -1641,11 +1879,14 @@ def run(args, work):
                     source, target = map(uuid.UUID, (signals / "maid-dimension-pending").read_text().split())
                     old_record = records / f"maid-{source}.json"
                     new_record = records / f"maid-{target}.json"
+                    if old_record != new_record:
+                        raise RuntimeError("Liequan changed the film UUID during the dimension retry")
                     wait_for("regular tick rebind after dimension transfer",
-                             lambda: new_record.is_file() and not old_record.exists(), watch, args.timeout)
+                             lambda: new_record.is_file() and "maidDeath" not in json.loads(new_record.read_text(encoding="utf-8")),
+                             watch, args.timeout)
                     rebound = json.loads(new_record.read_text(encoding="utf-8"))
                     if (rebound.get("model") != "cfs-resurrection" or rebound.get("texture") != "surface"
-                            or rebound.get("maidDeath", {}).get("subject") != str(source)):
+                            or "maidDeath" in rebound):
                         raise RuntimeError("The dimension retry did not preserve the original saved appearance")
                     proof += f"DIMENSION REBIND: {source} -> {target}; regular tick restored the look before stop.\n"
                 with (work / "scenario.txt").open("a", encoding="utf-8") as scenario_report:
@@ -1686,19 +1927,20 @@ def run(args, work):
         if args.maid_resurrection or args.maid_storage_probe:
             drain_maid_players()
         if args.maid_resurrection and not args.maid_crash_recovery:
-            source, target, model, texture = (signals / "maid-stop-pending").read_text(encoding="utf-8").splitlines()
             records = serv_dir / "world/openysm_showcase_server/saved-looks"
-            source_path = records / f"maid-{uuid.UUID(source)}.json"
-            target_path = records / f"maid-{uuid.UUID(target)}.json"
-            if not source_path.is_file() or target_path.exists():
-                raise RuntimeError("Maid look must still be pending before the real stop callback")
+            pending = [maid_subjects[0], *maid_subjects[3:]]
+            for subject in pending:
+                path = records / f"maid-{subject}.json"
+                if json.loads(path.read_text(encoding="utf-8")).get("maidDeath", {}).get("subject") != str(subject):
+                    raise RuntimeError("Maid look must still be pending before the real stop callback")
         finish_server(server_process, signals)
         if args.maid_resurrection and not args.maid_crash_recovery:
-            persisted = json.loads(target_path.read_text(encoding="utf-8"))
-            if (source_path.exists() or persisted.get("model") != model or persisted.get("texture") != texture
-                    or persisted.get("maidDeath", {}).get("subject") != source):
-                raise RuntimeError("Shutdown did not atomically rebind the queued maid appearance")
-            message = "SHUTDOWN REBIND: old record retired; queued appearance committed during the real stop callback.\n"
+            for subject in pending:
+                path = records / f"maid-{subject}.json"
+                persisted = json.loads(path.read_text(encoding="utf-8"))
+                if persisted.get("model") != "cfs-resurrection" or persisted.get("texture") != "surface" or "maidDeath" in persisted:
+                    raise RuntimeError("Shutdown did not atomically rebind every queued maid appearance")
+            message = f"SHUTDOWN REBIND: {len(pending)} original UUIDs, all pending appearances committed by the real stop callback.\n"
             with (work / "scenario.txt").open("a", encoding="utf-8") as scenario_report:
                 scenario_report.write(message)
             print(message, end="", flush=True)
@@ -1709,11 +1951,21 @@ def run(args, work):
                 if not sentinel.is_file() or sentinel.read_bytes() != original:
                     raise RuntimeError(f"Historical data changed: {sentinel}")
             print(f"All {len(sentinels)} historical data sentinels survived unchanged.", flush=True)
-        print("FABRIC SHOWCASE PASS.", flush=True)
+
+
+def check_crash_reports(work):
+    # A client may crash after the final signal, or while a fixture is restarting.
+    # Check every JVM generation after teardown, before claiming a successful round.
+    crashes = sorted(path.relative_to(work) for path in work.glob("*/crash-reports/crash-*.txt"))
+    if crashes:
+        raise RuntimeError(f"Unexpected Minecraft crash reports: {crashes}")
 
 
 if __name__ == "__main__":
     try:
         main()
+    except subprocess.TimeoutExpired as error:
+        # A Java classpath is long and can obscure the failing process in diagnostics.
+        sys.exit(f"Showcase harness: {error.cmd[-2:]} did not exit within {error.timeout}s")
     except (RuntimeError, OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         sys.exit(f"Showcase harness: {error}")

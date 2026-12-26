@@ -6,6 +6,7 @@ import org.openysm.showcase.capability.ProjectileModelCapability;
 import org.openysm.showcase.capability.StarModelsCapability;
 import org.openysm.showcase.capability.VehicleModelCapability;
 import org.openysm.showcase.config.ServerConfig;
+import org.openysm.showcase.model.ServerModelManager;
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.network.message.S2CSetModelAndTexturePacket;
 import org.openysm.showcase.network.message.S2CSyncProjectileModelPacket;
@@ -60,7 +61,7 @@ public final class CapabilityEvent {
     }
 
     private static EventResult onEntityAdd(Entity entity, Level level) {
-        if (!OpenYsmShowcase.isAvailable()) {
+        if (!OpenYsmShowcase.isAvailable() || !ServerModelManager.isHosting()) {
             return EventResult.pass();
         }
         if (entity instanceof ServerPlayer player) {
@@ -81,7 +82,7 @@ public final class CapabilityEvent {
     }
 
     private static void onServerTick(MinecraftServer server) {
-        if (!OpenYsmShowcase.isAvailable()) {
+        if (!OpenYsmShowcase.isAvailable() || !ServerModelManager.isHosting()) {
             return;
         }
         List<ServerPlayer> players = server.getPlayerList().getPlayers();
@@ -123,17 +124,13 @@ public final class CapabilityEvent {
                         sendProjectileModel(projectile, projectileCap);
                         return;
                     }
-                    info.withMolangVars(vars -> {
-                        if (!projectile.isRemoved() && projectile.getOwner() == player) {
-                            projectileCap.setModel(info.getModelId(), vars);
-                            sendProjectileModel(projectile, projectileCap);
-                        }
-                    });
                 }
-                projectileCap.copyFrom(new ProjectileModelCapability());
+                // A default appearance has no directory variables. Report the owner now without
+                // retaining this projectile until an unrelated model switch or respawn.
+                if (projectileCap.isInitialized()) projectileCap.copyFrom(new ProjectileModelCapability());
                 sendProjectileModel(projectile, projectileCap);
             } else if (leftPlayer) {
-                projectileCap.copyFrom(new ProjectileModelCapability());
+                if (projectileCap.isInitialized()) projectileCap.copyFrom(new ProjectileModelCapability());
                 if (owner != null && TouhouMaidCompat.isMaidEntity(owner)) {
                     TouhouMaidCompat.handleProjectileOwner(projectile, owner);
                 }
@@ -149,14 +146,18 @@ public final class CapabilityEvent {
     }
 
     public static void syncVehicleModel(Entity entity, ServerPlayer serverPlayer) {
-        ModelInfoCapability.get(serverPlayer).ifPresent(modelInfoCap -> {
-            if (!NetworkHandler.isPlayerConnected(serverPlayer) && !modelInfoCap.isMandatory()) {
-                return;
+        var info = ModelInfoCapability.get(serverPlayer).orElse(null);
+        var values = info != null && (NetworkHandler.isPlayerConnected(serverPlayer) || info.isMandatory())
+                ? info.getMolangVars().orElse(null) : null;
+        VehicleModelCapability.get(entity).ifPresent(vehicle -> {
+            if (values != null) {
+                vehicle.setModel(info.getModelId(), values);
+            } else {
+                if (!vehicle.isInitialized()) return;
+                // The previous map belongs to the rider. Detach it without clearing its values.
+                vehicle.copyFrom(new VehicleModelCapability());
             }
-            VehicleModelCapability.get(entity).ifPresent(vehicleModelCap -> modelInfoCap.getMolangVars().ifPresent(object2FloatOpenHashMap -> {
-                vehicleModelCap.setModel(modelInfoCap.getModelId(), object2FloatOpenHashMap);
-                NetworkHandler.sendToTrackingEntity(new S2CSyncVehicleModelPacket(entity.getId(), vehicleModelCap), entity);
-            }));
+            NetworkHandler.sendToTrackingEntity(new S2CSyncVehicleModelPacket(entity.getId(), vehicle), entity);
         });
     }
 

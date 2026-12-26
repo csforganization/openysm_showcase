@@ -29,6 +29,8 @@ public final class FirstPersonVisibility {
     private int slot;
     private int pausedHolds;
     private final String[] activeItemAnimations = new String[6];
+    // The use controller can be fading while the hold controller already evaluates a different stack.
+    private final String[] centeredUses = new String[2];
 
     FirstPersonVisibility(GeoModel mesh, FirstPersonParts parts) {
         this.parts = parts;
@@ -111,7 +113,7 @@ public final class FirstPersonVisibility {
         String hold = activeHold(hand);
         if (hold == null || !parts.hasBinding(hold)) return null;
         var stack = player.getItemInHand(hand);
-        if (!matchesHold(hand, (main ? items.getHoldMainhand() : items.getHoldOffhand()).doTest(stack))) return null;
+        if (!matchesHold(hand, (main ? items.getHoldMainhand() : items.getHoldOffhand()).heldClip(player, hand, stack))) return null;
         String action = use ? activeUse(hand) : activeSwing(hand);
         if (action == null) return null;
         String expected = use ? (main ? items.getUseMainhand() : items.getUseOffhand()).doTest(stack)
@@ -139,6 +141,14 @@ public final class FirstPersonVisibility {
 
     public String activeUse(InteractionHand hand) {
         return activeItemAnimations[hand == InteractionHand.MAIN_HAND ? 2 : 3];
+    }
+
+    public void setCenteredUse(InteractionHand hand, @Nullable String clip) {
+        centeredUses[hand == InteractionHand.MAIN_HAND ? 0 : 1] = clip;
+    }
+
+    public boolean wasCenteredUse(InteractionHand hand, String clip) {
+        return clip.equals(centeredUses[hand == InteractionHand.MAIN_HAND ? 0 : 1]);
     }
 
     public boolean holdPaused(InteractionHand hand) {

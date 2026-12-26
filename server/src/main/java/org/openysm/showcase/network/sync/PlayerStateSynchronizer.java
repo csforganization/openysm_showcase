@@ -204,10 +204,19 @@ public class PlayerStateSynchronizer {
         return message;
     }
 
+    private static final Vec2[] DIRECTIONS = new Vec2[9];
+    static {
+        for (int x = -1; x <= 1; x++) {
+            for (int z = -1; z <= 1; z++) DIRECTIONS[(x + 1) * 3 + z + 1] = new Vec2(x, z).normalized();
+        }
+    }
+
     private static Vec2 horizontalInput(ServerPlayer player) {
         // Vanilla receives the keys in player space. Model expressions also expect player-space axes.
         var input = player.getLastClientInput();
-        return new Vec2(axis(input.left(), input.right()), axis(input.forward(), input.backward())).normalized();
+        int x = axis(input.left(), input.right());
+        int z = axis(input.forward(), input.backward());
+        return DIRECTIONS[(x + 1) * 3 + z + 1];
     }
 
     private static int axis(boolean positive, boolean negative) {

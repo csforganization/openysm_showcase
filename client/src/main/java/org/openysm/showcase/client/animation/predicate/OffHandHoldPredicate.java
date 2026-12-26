@@ -11,9 +11,7 @@ import org.openysm.showcase.client.entity.LivingEntityFrameState;
 import org.openysm.showcase.molang.runtime.ExpressionEvaluator;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 import org.apache.commons.lang3.StringUtils;
 
 public class OffHandHoldPredicate implements IAnimationPredicate<LivingAnimatable<?>> {
@@ -28,8 +26,9 @@ public class OffHandHoldPredicate implements IAnimationPredicate<LivingAnimatabl
         }
         int i = event.getAnimatable().getModelAssembly().getModelData().getFormatVersion();
         ItemStack itemInHand = entity.getItemInHand(InteractionHand.OFF_HAND);
-        if (itemInHand.is(Items.CROSSBOW) && CrossbowItem.isCharged(itemInHand)) {
-            return IAnimationPredicate.playAnimationWithValid(event, "hold_offhand:charged_crossbow", ILoopType.EDefaultLoopTypes.LOOP, i);
+        String stateClip = ConditionHold.stateClip(entity, InteractionHand.OFF_HAND, itemInHand);
+        if (stateClip != null) {
+            return IAnimationPredicate.playAnimationWithValid(event, stateClip, ILoopType.EDefaultLoopTypes.LOOP, i);
         }
         LivingEntityFrameState<?> c0675x43c72e02Mo1215x3cfc56ba = ((LivingAnimatable) event.getAnimatable()).getPositionTracker();
         if (!isSameItem(itemInHand, c0675x43c72e02Mo1215x3cfc56ba, InteractionHand.OFF_HAND)) {

@@ -4,6 +4,10 @@
   "version": "1.0.0",
   "environment": "server",
   "entrypoints": {
-    "fabric-gametest": ["org.openysm.showcase.OpenYsmGameTest"]
+    "fabric-gametest": [
+      "org.openysm.showcase.OpenYsmGameTest",
+      "org.openysm.showcase.model.DirectorySessionGameTest",
+      "org.openysm.showcase.publication.server.DisconnectGameTest"
+    ]
   }
 }

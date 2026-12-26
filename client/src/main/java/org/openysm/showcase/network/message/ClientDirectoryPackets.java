@@ -45,7 +45,7 @@ public final class ClientDirectoryPackets {
 
     private static void onModelSync(S2CModelSyncPayload message, PacketContext ctx) {
         if (ctx.isClientSide()) {
-            ctx.enqueueWork(() -> ClientModelManager.startSync(ctx.getConnection(), message.data()));
+            ctx.enqueueWork(() -> ClientModelManager.startSync(ctx.getConnection(), message));
         }
     }
 
@@ -180,10 +180,13 @@ public final class ClientDirectoryPackets {
 
     private static void applyVehicle(Entity entity, AttachmentModelState capability, Int2FloatOpenHashMap floatMap) {
         String modelId = capability.getOwnerModelId();
-        if (!ClientModelCatalog.isDirectoryKey(modelId)) return;
         VehicleCapability.get(entity).ifPresent(vehicleCapability -> {
-            vehicleCapability.setOwnerModelId(modelId);
-            vehicleCapability.setFloatMap(floatMap);
+            if (capability.isInitialized() && ClientModelCatalog.isDirectoryKey(modelId)) {
+                vehicleCapability.setOwnerModelId(modelId);
+                vehicleCapability.setFloatMap(floatMap);
+            } else {
+                vehicleCapability.clearDirectoryModel();
+            }
         });
     }
 

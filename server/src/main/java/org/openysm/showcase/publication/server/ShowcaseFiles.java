@@ -91,19 +91,21 @@ final class ShowcaseFiles {
         Path identity = root.resolve(SCOPE_NAME);
         UUID scope;
         if (Files.notExists(identity, NOFOLLOW_LINKS)) {
+            // An incomplete world copy is not a new server. A replacement scope would
+            // strand every returning player's preferences, even after a later repair.
+            Path records = root.resolve("saved-looks");
+            if (!Files.notExists(records, NOFOLLOW_LINKS)) {
+                if (!Files.isDirectory(records, NOFOLLOW_LINKS)) throw new IOException("Invalid saved appearance directory");
+                try (var paths = Files.newDirectoryStream(records)) {
+                    if (paths.iterator().hasNext()) {
+                        throw new IOException("Missing server-scope beside saved looks. Restore this world's original server-scope from backup.");
+                    }
+                }
+            }
             scope = UUID.randomUUID();
             Files.writeString(identity, scope.toString(), CREATE_NEW, WRITE, NOFOLLOW_LINKS);
         } else {
-            if (!Files.isRegularFile(identity, NOFOLLOW_LINKS) || Files.size(identity) != 36) {
-                throw new IOException("Invalid showcase server scope file");
-            }
-            try {
-                String text = Files.readString(identity);
-                scope = UUID.fromString(text);
-                if (!scope.toString().equals(text)) throw new IllegalArgumentException();
-            } catch (IllegalArgumentException e) {
-                throw new IOException("Invalid showcase server scope UUID", e);
-            }
+            scope = readScope(identity);
         }
         try (var directories = Files.newDirectoryStream(root)) {
             for (Path oldRun : directories) {
@@ -122,6 +124,22 @@ final class ShowcaseFiles {
         return files;
     }
 
+    static UUID readScope(Path path) throws IOException {
+        if (!Files.isRegularFile(path, NOFOLLOW_LINKS) || Files.size(path) > 64) {
+            throw new IOException("Invalid showcase server scope file");
+        }
+        try {
+            // A text-mode backup transfer can add a trailing line break. Keep the file
+            // intact and still require all 36 characters of a canonical UUID.
+            String text = Files.readString(path).strip();
+            UUID scope = UUID.fromString(text);
+            if (!scope.toString().equalsIgnoreCase(text)) throw new IllegalArgumentException();
+            return scope;
+        } catch (IllegalArgumentException e) {
+            throw new IOException("Invalid showcase server scope UUID", e);
+        }
+    }
+
     Path reservePackage(int expectedBytes) {
         if (expectedBytes <= 0 || expectedBytes > STORAGE_LIMIT - reservedBytes || reservations.size() >= FILE_LIMIT) return null;
         Path path = directory.resolve("pack-" + UUID.randomUUID() + ".part");
@@ -132,11 +150,14 @@ final class ShowcaseFiles {
 
     private UUID blobId(Path path) {
         if (!path.getParent().equals(saved.directory)) return null;
-        String name = path.getFileName().toString();
+        return bodyId(path.getFileName().toString());
+    }
+
+    static UUID bodyId(String name) {
         if (name.length() != 41 || !name.endsWith(".look")) return null;
         try {
             UUID id = UUID.fromString(name.substring(0, 36));
-            return path.equals(saved.packagePath(id)) ? id : null;
+            return name.startsWith(id.toString()) ? id : null;
         } catch (IllegalArgumentException ignored) {
             return null;
         }
@@ -259,12 +280,8 @@ final class ShowcaseFiles {
     }
 
     static Validation validate(Path path, Offer offer) {
-        return validate(path, offer, LookPackage.Profile.CURRENT);
-    }
-
-    static Validation validate(Path path, Offer offer, LookPackage.Profile profile) {
         try {
-            return verifyDescriptor(LookPackage.verifyBody(path, offer.packedBytes(), offer.unpackedBytes(), profile), offer);
+            return verifyDescriptor(LookPackage.verifyBody(path, offer.packedBytes(), offer.unpackedBytes()), offer);
         } catch (IOException | RuntimeException e) {
             return invalidPackage(e);
         }
@@ -272,12 +289,8 @@ final class ShowcaseFiles {
 
     /** The network decoder already allocated these chunks. Validate the same bytes without staging a copy. */
     static Validation validate(List<byte[]> chunks, Offer offer) {
-        return validate(chunks, offer, LookPackage.Profile.CURRENT);
-    }
-
-    static Validation validate(List<byte[]> chunks, Offer offer, LookPackage.Profile profile) {
         try (var source = new ChunkInput(chunks)) {
-            return verifyDescriptor(LookPackage.verifyBody(source, offer.packedBytes(), offer.unpackedBytes(), profile), offer);
+            return verifyDescriptor(LookPackage.verifyBody(source, offer.packedBytes(), offer.unpackedBytes()), offer);
         } catch (IOException | RuntimeException e) {
             return invalidPackage(e);
         }
@@ -343,14 +356,9 @@ final class ShowcaseFiles {
         }
     }
 
-    record Validation(LookPackage.Descriptor descriptor, String status, String detail, LookPackage.VerifiedBody verified,
-                      Set<LookPackage.Profile> readers) {
-        Validation(LookPackage.Descriptor descriptor, String status, String detail, LookPackage.VerifiedBody verified) {
-            this(descriptor, status, detail, verified, verified.readers());
-        }
-
+    record Validation(LookPackage.Descriptor descriptor, String status, String detail, LookPackage.VerifiedBody verified) {
         Validation(LookPackage.Descriptor descriptor, String status, String detail) {
-            this(descriptor, status, detail, null, Set.of());
+            this(descriptor, status, detail, null);
         }
 
         Validation(LookPackage.Descriptor descriptor, String status) {

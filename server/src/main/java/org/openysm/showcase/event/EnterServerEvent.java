@@ -1,6 +1,7 @@
 package org.openysm.showcase.event;
 
 import org.openysm.showcase.OpenYsmShowcase;
+import org.openysm.showcase.model.ServerModelManager;
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.network.message.S2CSetModelAndTexturePacket;
 import org.openysm.showcase.network.message.S2CSyncStarModelsPacket;
@@ -17,7 +18,7 @@ public final class EnterServerEvent {
 
     public static void register() {
         ServerPlayerEvents.JOIN.register(player -> {
-            if (!OpenYsmShowcase.isAvailable()) {
+            if (!OpenYsmShowcase.isAvailable() || !ServerModelManager.isHosting()) {
                 return;
             }
             NetworkHandler.sendServerVersionCheck(player, true);

@@ -38,6 +38,7 @@ public class OggVorbisAudioStream implements IAudioStreamSupport {
         AudioFormat sourceFormat = this.oggStream.getFormat();
         this.channels = sourceFormat.getChannels();
         if (this.channels != 1 && this.channels != 2) {
+            this.oggStream.close();
             throw new UnsupportedAudioFileException();
         }
         this.audioFormat = new AudioFormat(sourceFormat.getSampleRate(), 16, 1, true, false);
@@ -50,8 +51,8 @@ public class OggVorbisAudioStream implements IAudioStreamSupport {
     }
 
     @NotNull
-    public ByteBuffer read(int requestedBytes) throws IOException {
-        if (this.isEndOfStream || this.isClosed) {
+    public synchronized ByteBuffer read(int requestedBytes) throws IOException {
+        if (requestedBytes < 2 || this.isEndOfStream || this.isClosed) {
             return EMPTY_BUFFER;
         }
         int requestedMonoSamples = requestedBytes / 2;
@@ -88,7 +89,7 @@ public class OggVorbisAudioStream implements IAudioStreamSupport {
         this.pendingSamples.removeElements(0, outMonoSamples * this.channels);
         out.flip();
         if (this.cacheBuilder != null) {
-            this.cacheBuilder.appendAudio(out.duplicate());
+            this.cacheBuilder.appendAudio(out);
             if (this.isEndOfStream) {
                 this.cacheBuilder.flushToCache();
             }
@@ -105,10 +106,11 @@ public class OggVorbisAudioStream implements IAudioStreamSupport {
         return (short) Math.round(v * 32767.0f);
     }
 
-    public void close() throws IOException {
+    public synchronized void close() throws IOException {
         if (!this.isClosed) {
-            this.oggStream.close();
             this.isClosed = true;
+            if (this.cacheBuilder != null) this.cacheBuilder.cancel();
+            this.oggStream.close();
         }
     }
 

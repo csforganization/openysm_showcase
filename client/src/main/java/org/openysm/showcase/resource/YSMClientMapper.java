@@ -2,6 +2,7 @@ package org.openysm.showcase.resource;
 
 import org.openysm.showcase.audio.AudioCodec;
 import org.openysm.showcase.audio.AudioTrackData;
+import org.openysm.showcase.audio.ModelOggTrack;
 import org.openysm.showcase.audio.OggOpusAudioStream;
 import org.openysm.showcase.client.ClientModelInfo;
 import org.openysm.showcase.internal.compat.oculus.ShadersTextureType;
@@ -805,6 +806,7 @@ public class YSMClientMapper {
     private static AudioTrackData parseAudioTrackData(byte[] oggData) {
         if (oggData == null || oggData.length < 8) return null;
         try {
+            oggData = ModelOggTrack.audioOnly(oggData);
             ByteArrayInputStream bais = new ByteArrayInputStream(oggData);
             OggFile oggFile = new OggFile(bais);
             String header = new String(oggData, 0, Math.min(oggData.length, 100), StandardCharsets.US_ASCII);

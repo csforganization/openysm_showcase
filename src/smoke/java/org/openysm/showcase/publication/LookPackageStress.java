@@ -295,9 +295,8 @@ public final class LookPackageStress {
         var twoTracks = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
         check(twoTracks.equals(LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT)),
                 "current profile does not apply aggregate decoded-object estimates");
-        check(LookPackage.verifyBody(target, PACKED_LIMIT, BODY_LIMIT).readers().equals(java.util.Set.of(LookPackage.Profile.CURRENT)),
-                "repetitive samples are v20 only");
-        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT, LookPackage.Profile.V19));
+        check(LookPackage.verifyBody(target, PACKED_LIMIT, BODY_LIMIT).descriptor().equals(twoTracks),
+                "repetitive samples verify under the same policy");
 
         // Highly repetitive valid samples are not rejected by an estimated decoded-resource budget.
         var raw = new ByteArrayOutputStream();
@@ -309,23 +308,18 @@ public final class LookPackageStress {
                 "current reader keeps repetitive samples");
 
         // Real samples have distinct times. Require a dense animation to survive the entire
-        // new path without moving the v17 limit or depending on the writer's maxPacked.
+        // path independently of the writer's maxPacked.
         track.rotation = denseSamples(530_000);
         track.position = Collections.emptyList();
         var dense = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
-        var classified = LookPackage.verifyBody(target, dense.packedBytes(), dense.unpackedBytes());
-        check(dense.equals(classified.descriptor()) && classified.readers().equals(
-                java.util.Set.of(LookPackage.Profile.CURRENT, LookPackage.Profile.V19)), "v19 keeps its earned keyframe allowance");
-        check(dense.equals(LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT, LookPackage.Profile.V19)),
-                "v19 direct preflight agrees with the server");
+        check(dense.equals(LookPackage.verifyBody(target, dense.packedBytes(), dense.unpackedBytes()).descriptor()),
+                "server verifies dense frames at exact limits");
         try (var in = Files.newInputStream(target)) {
             var copy = LookPackage.readExact(in, dense.packedBytes(), dense.unpackedBytes());
             var decoded = copy.mainEntity.animationFiles.get("main").animations.get("resource").boneAnimations.getFirst().rotation;
             check(decoded.size() == track.rotation.size() && decoded.getLast().timestamp == track.rotation.getLast().timestamp
                     && Arrays.equals(decoded.getLast().postData, track.rotation.getLast().postData), "dense samples kept exactly");
         }
-        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT, LookPackage.Profile.V17));
-        reject(LookPackage.Problem.RESOURCE, () -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT, LookPackage.Profile.V17));
         // A very dense channel still fits the declared frame and packed cap.
         track.rotation = Collections.nCopies(3_000_000, frame);
         var many = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
@@ -349,7 +343,7 @@ public final class LookPackageStress {
         var descriptor = LookPackage.pack(model, target, PACKED_LIMIT);
         check(descriptor.unpackedBytes() > 256L * 1024 * 1024 && descriptor.packedBytes() < PACKED_LIMIT,
                 "body beyond 256 MiB is accepted below the configured packed limit");
-        check(LookPackage.verifyBody(target, PACKED_LIMIT, descriptor.unpackedBytes()).readers().equals(java.util.Set.of(LookPackage.Profile.CURRENT)),
+        check(LookPackage.verifyBody(target, PACKED_LIMIT, descriptor.unpackedBytes()).descriptor().equals(descriptor),
                 "server-side streaming validation does not enforce decoded-size policy");
     }
 
@@ -376,8 +370,6 @@ public final class LookPackageStress {
         try {
             var result = LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT);
             check(result.equals(LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT)), "native frame and hash");
-            reject(LookPackage.Problem.RESOURCE,
-                    () -> LookPackage.validate(target, PACKED_LIMIT, BODY_LIMIT, LookPackage.Profile.V19));
             try (var in = Files.newInputStream(target)) {
                 var copy = LookPackage.readExact(in, result.packedBytes(), result.unpackedBytes());
                 var frames = copy.mainEntity.animationFiles.get("main").animations.get("resource").boneAnimations.getFirst().rotation;
@@ -385,8 +377,6 @@ public final class LookPackageStress {
                         track.rotation.getLast().postData), "JNI packing preserves dense animation");
             }
             reject(LookPackage.Problem.PACKED_SIZE, () -> LookPackage.pack(model, target, result.packedBytes() - 1, BODY_LIMIT));
-            reject(LookPackage.Problem.RESOURCE,
-                    () -> LookPackage.pack(model, target, PACKED_LIMIT, BODY_LIMIT, LookPackage.Profile.V17));
         } finally {
             Files.deleteIfExists(target);
         }

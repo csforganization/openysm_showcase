@@ -304,19 +304,11 @@ public final class FirstPersonParts {
         // Ownership follows the evaluated clip through its ending transition, even if the held
         // stack was released, removed, or is no longer drawing in the hand. That fade-out is not FX.
         BitSet itemTracks = new BitSet();
-        for (var hand : InteractionHand.values()) {
-            String hold = visibility.activeHold(hand);
-            reserveItemTracks(itemTracks, hold, false, null);
-            reserveItemTracks(itemTracks, visibility.activeUse(hand), true, hold);
-            reserveItemTracks(itemTracks, visibility.activeSwing(hand), true, null);
-        }
-        // Transition history only excludes old props from FX. Also protect the current hand binding's roots
-        // when it differs from what the still-evaluated hold would associate with the same use clip.
-        if (main != null) itemTracks.or(main.roots());
-        if (off != null) itemTracks.or(off.roots());
+        reserveItemTracks(itemTracks, visibility, InteractionHand.MAIN_HAND, mainAction, main, off);
+        reserveItemTracks(itemTracks, visibility, InteractionHand.OFF_HAND, offAction, off, main);
         var bones = source.bakedBones();
         boolean[] rawVisible = new boolean[bones.size()];
-        boolean[] itemVisible = new boolean[bones.size()];
+        boolean[] itemVisible = itemPose == pose ? rawVisible : new boolean[bones.size()];
         byte[] role = new byte[bones.size()];
         BitSet effects = new BitSet(), mainItem = new BitSet(), offItem = new BitSet();
         for (int step = 0; step < bones.size(); step++) {
@@ -326,8 +318,10 @@ public final class FirstPersonParts {
             int offset = i * ANIMATION_STRIDE;
             rawVisible[i] = (parent < 0 || rawVisible[parent] && pose[parent * ANIMATION_STRIDE + 10] == 0)
                     && visibleScale(pose, offset);
-            itemVisible[i] = (parent < 0 || itemVisible[parent] && itemPose[parent * ANIMATION_STRIDE + 10] == 0)
-                    && visibleScale(itemPose, offset);
+            if (itemPose != pose) {
+                itemVisible[i] = (parent < 0 || itemVisible[parent] && itemPose[parent * ANIMATION_STRIDE + 10] == 0)
+                        && visibleScale(itemPose, offset);
+            }
             if (skeleton.get(i)) continue;
             boolean inMain = main != null && main.mesh().get(i);
             boolean inOff = off != null && off.mesh().get(i);
@@ -353,13 +347,33 @@ public final class FirstPersonParts {
                 continueMain, continueOff);
     }
 
-    private void reserveItemTracks(BitSet tracks, @Nullable String clip, boolean attack, @Nullable String hold) {
-        var binding = binding(clip, hold, true);
-        if (binding == null) return;
-        // A bound attack clip also drives FX under the weapon. Its grip-bound root proves
-        // item ownership; only non-attack hold tracks establish it for individual children.
-        if (attack) tracks.or(binding.roots());
-        else tracks.or(binding.keyed());
+    private void reserveItemTracks(BitSet tracks, FirstPersonVisibility visibility, InteractionHand hand,
+                                   @Nullable ItemAction action, @Nullable ItemBinding selected, @Nullable ItemBinding opposite) {
+        String hold = visibility.activeHold(hand);
+        var resting = openedByAction.get(hold);
+        if (resting != null) {
+            tracks.or(resting.keyed());
+            // When a shared prop is handed over, the outgoing hold still contributes to the pose.
+            // Keep just the overlapping subtree together until that hold actually finishes.
+            if (selected == null && opposite != null && resting.mesh().intersects(opposite.mesh())) {
+                var overlap = (BitSet) resting.mesh().clone();
+                overlap.and(opposite.mesh());
+                tracks.or(overlap);
+            }
+        }
+        if (selected != null) tracks.or(selected.roots());
+        String use = visibility.activeUse(hand);
+        // Keep the branch that actually won for this use. At either end of a switch, the
+        // current hold can already be a different stack, even while Minecraft draws the old one.
+        if (use == null || action != null && use.equals(action.clip())) {
+            boolean centered = use != null && selected != null && selected == centeredByUse.get(use);
+            visibility.setCenteredUse(hand, centered ? use : null);
+        } else {
+            var ending = visibility.wasCenteredUse(hand, use) ? centeredByUse.get(use) : openedByAction.get(use);
+            if (ending != null) tracks.or(ending.roots());
+        }
+        var swing = openedByAction.get(visibility.activeSwing(hand));
+        if (swing != null) tracks.or(swing.roots());
     }
 
     private static boolean pausedHold(@Nullable ItemBinding binding, @Nullable String action, FirstPersonVisibility visibility,
