@@ -3,6 +3,8 @@ package org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
@@ -14,6 +16,7 @@ import org.openysm.showcase.client.event.ClientTickEvent;
 import org.openysm.showcase.client.model.ModelAssembly;
 import org.openysm.showcase.client.model.processor.ControllerRoots;
 import org.openysm.showcase.geckolib3.core.AnimatableEntity;
+import org.openysm.showcase.geckolib3.core.builder.Animation;
 import org.openysm.showcase.geckolib3.core.builder.ILoopType;
 import org.openysm.showcase.geckolib3.core.controller.CompositeAnimationController;
 import org.openysm.showcase.geckolib3.core.controller.PredicateBasedController;
@@ -30,6 +33,7 @@ import java.util.TreeSet;
 /** A render-thread animatable attached to one maid or server-identified remote player. */
 public final class ShowcaseMaidAnimatable extends LivingAnimatable<LivingEntity> {
     private static final IAnimationPredicate<ShowcaseMaidAnimatable> STOP = (event, evaluator) -> PlayState.STOP;
+    private static final Identifier KITCHEN_SHOVEL = Identifier.fromNamespaceAndPath("kaleidoscope_cookery", "kitchen_shovel");
 
     private final int clockStart = ClientTickEvent.getTickCount();
     private final MaidAnimationPlayback playback = new MaidAnimationPlayback(this);
@@ -261,7 +265,20 @@ public final class ShowcaseMaidAnimatable extends LivingAnimatable<LivingEntity>
     private PlayState hold(AnimationEvent<ShowcaseMaidAnimatable> event, InteractionHand hand) {
         if (entity.isDeadOrDying() || entity.isSleeping()) return PlayState.STOP;
         var conditions = hand == InteractionHand.MAIN_HAND ? getModelConfig().getHoldMainhand() : getModelConfig().getHoldOffhand();
-        return play(event, conditions.doTest(entity, hand));
+        var stack = entity.getItemInHand(hand);
+        String clip = conditions.doTest(stack);
+        if (hand == InteractionHand.MAIN_HAND && "cooking".equals(taskId) && "hold_mainhand:shovel".equals(clip)
+                && usePlainSpatulaHold(getModelId(), BuiltInRegistries.ITEM.getKey(stack.getItem()), getAnimation(clip))) {
+            // The default shovel draw hides the grip for 0.75 s, longer than a short stir.
+            // Switch to its neutral track immediately, leaving the actual stack and swing intact.
+            return play(event, "hold_mainhand:empty");
+        }
+        return play(event, clip);
+    }
+
+    static boolean usePlainSpatulaHold(String model, Identifier item, @Nullable Animation draw) {
+        // Other models can inherit the default draw or supply their own under the same name.
+        return "default".equals(model) && KITCHEN_SHOVEL.equals(item) && draw != null && draw.isFromPrimaryAssembly;
     }
 
     private PlayState swing(AnimationEvent<ShowcaseMaidAnimatable> event) {

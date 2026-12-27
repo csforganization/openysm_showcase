@@ -232,6 +232,7 @@ def showcaseSmokeTasks = [
     'crowdConfigSmokeTest': 'org.openysm.showcase.config.CrowdConfigSmoke',
     'crowdRenderDetailSmokeTest': 'org.openysm.showcase.client.renderer.CrowdRenderDetailSmoke',
     'animationRefreshSmokeTest': 'org.openysm.showcase.geckolib3.core.AnimationRefreshSmoke',
+    'maidCookingHoldSmokeTest': 'org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.MaidCookingHoldSmoke',
     'publishedMolangSmokeTest': 'org.openysm.showcase.molang.PublishedMolangSmoke',
     'modelImportSmokeTest': 'org.openysm.showcase.resource.ModelImportSmoke',
     'mxcImportSmokeTest': 'org.openysm.showcase.resource.mxc.MxcImportSmoke',
