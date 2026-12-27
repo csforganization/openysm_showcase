@@ -32,6 +32,7 @@ import it.unimi.dsi.fastutil.ints.Int2ReferenceOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2FloatArrayMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayFIFOQueue;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.player.RemotePlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 
@@ -66,6 +67,7 @@ public final class PlayerCapability extends CustomPlayerEntity {
     public void tickModel() {
         // ShowcaseModels applies a remote publication only after its selected texture is ready.
         if (entity instanceof LocalPlayer || ShowcaseClient.appearance(entity.getUUID()) == null) super.tickModel();
+        if (entity instanceof RemotePlayer && isModelReady()) getPositionTracker().sampleGroundSupport();
     }
 
     @Override

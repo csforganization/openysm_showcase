@@ -1,6 +1,7 @@
 package org.openysm.showcase.client.animation.molang;
 
 import org.openysm.showcase.capability.PlayerCapability;
+import org.openysm.showcase.client.entity.PlayerEntityFrameState;
 import org.openysm.showcase.client.animation.Priority;
 import org.openysm.showcase.internal.compat.immersivemelodies.ImmersiveMelodiesCompat;
 import org.openysm.showcase.internal.compat.ironsspellbooks.SpellbooksCompat;
@@ -27,6 +28,7 @@ import org.openysm.showcase.util.data.LazySupplier;
 import org.openysm.showcase.internal.compat.create.CreateCompat;
 import it.unimi.dsi.fastutil.objects.ReferenceArrayList;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.RemotePlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Pose;
@@ -45,7 +47,7 @@ public class CtrlBinding extends ContextBinding {
         registerLivingEntityState("riptide", Priority.HIGHEST, LivingEntity::isAutoSpinAttack);
         registerLivingEntityState("sleep", Priority.HIGHEST, entity -> entity.getPose() == Pose.SLEEPING);
         registerLivingEntityState("swim", Priority.HIGHEST, Entity::isSwimming);
-        registerLivingEntityState("climb", Priority.HIGHEST, entity -> entity.getPose() == Pose.SWIMMING && isWalking(entity));
+        registerState("climb", Priority.HIGHEST, ctx -> ctx.entity().getPose() == Pose.SWIMMING && hasStride(ctx));
         registerLivingEntityState("climbing", Priority.HIGHEST, entity -> entity.getPose() == Pose.SWIMMING);
         registerLivingEntityState("ladder_up", Priority.HIGHEST, entity -> entity.onClimbable() && getVerticalVelocity(entity) > 0.0f);
         registerLivingEntityState("ladder_stillness", Priority.HIGHEST, entity -> entity.onClimbable() && getVerticalVelocity(entity) == 0.0f);
@@ -55,8 +57,8 @@ public class CtrlBinding extends ContextBinding {
         registerLivingEntityState("swim_stand", Priority.NORMAL, entity -> entity.isInWater() && !entity.onGround());
         registerLivingEntityState("attacked", Priority.NORMAL, entity -> entity.hurtTime > 0);
         registerState("jump", Priority.NORMAL, ctx -> !hasGroundGait(ctx) && !ctx.entity().isInWater());
-        registerLivingEntityState("sneak", Priority.NORMAL, entity -> entity.onGround() && entity.getPose() == Pose.CROUCHING && isWalking(entity));
-        registerLivingEntityState("sneaking", Priority.NORMAL, entity -> entity.onGround() && entity.getPose() == Pose.CROUCHING);
+        registerState("sneak", Priority.NORMAL, ctx -> PlayerEntityFrameState.onGround(ctx) && ctx.entity().getPose() == Pose.CROUCHING && hasStride(ctx));
+        registerState("sneaking", Priority.NORMAL, ctx -> PlayerEntityFrameState.onGround(ctx) && ctx.entity().getPose() == Pose.CROUCHING);
         registerState("run", Priority.LOWEST, ctx -> hasGroundGait(ctx) && isRunning(ctx));
         registerState("walk", Priority.LOWEST, ctx -> hasGroundGait(ctx) && isWalking(ctx));
         registerLivingEntityState("idle", Priority.LOWEST, entity -> true);
@@ -148,21 +150,27 @@ public class CtrlBinding extends ContextBinding {
 
     private static boolean hasGroundGait(IContext<LivingEntity> context) {
         var maid = ShowcaseMaidAnimatable.forContext(context);
-        return maid != null ? maid.maidHasGroundGait() : context.entity().onGround();
+        return maid != null ? maid.maidHasGroundGait() : PlayerEntityFrameState.onGround(context);
     }
 
     private static boolean isRunning(IContext<LivingEntity> context) {
         var maid = ShowcaseMaidAnimatable.forContext(context);
-        return maid != null ? maid.maidRunning() : context.entity().isSprinting();
+        return maid != null ? maid.maidRunning() : PlayerEntityFrameState.sprinting(context.entity(), context.animationEvent());
     }
 
     private static boolean isWalking(IContext<LivingEntity> context) {
         var maid = ShowcaseMaidAnimatable.forContext(context);
-        return maid != null ? maid.maidMoving() : isWalking(context.entity());
+        return maid != null ? maid.maidMoving() : hasStride(context);
     }
 
-    private static boolean isWalking(LivingEntity livingEntity) {
-        return Math.abs(livingEntity.walkAnimation.speed(Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false))) > 0.05f;
+    private static boolean hasStride(IContext<LivingEntity> context) {
+        LivingEntity entity = context.entity();
+        // Use the same interpolated step as player.main, even if the render clock has advanced.
+        if (entity instanceof RemotePlayer && context.geoInstance() instanceof PlayerCapability cap && cap.getEntity() == entity) {
+            return Math.abs(context.animationEvent().getLimbSwingAmount()) > PlayerEntityFrameState.MIN_STRIDE;
+        }
+        float partialTick = Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false);
+        return Math.abs(entity.walkAnimation.speed(partialTick)) > PlayerEntityFrameState.MIN_STRIDE;
     }
 
     private static float getVerticalVelocity(LivingEntity livingEntity) {

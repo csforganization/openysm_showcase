@@ -13,6 +13,12 @@ import run
 
 
 class SingleClient(unittest.TestCase):
+    def test_remote_pose_requires_its_own_release_fixture(self):
+        for options in ([], ["--first-person"], ["--release-smoke", "--carpet-mod", "carpet.jar"],
+                        ["--release-smoke", "--free-camera-smoke"]):
+            with self.subTest(options=options):
+                self.reject_before_launch(run.main, ["--remote-pose", *options], "--remote-pose requires --release-smoke")
+
     def test_modded_atlas_requires_completion_and_no_render_errors(self):
         self.reject_before_launch(run.main, ["--release-smoke", "--item-atlas"], "requires --release-smoke and --cfs-mods")
         begin = "[Inventory Particles]: Started linking particle configs for MODDED items...\n"

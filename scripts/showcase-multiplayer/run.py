@@ -118,7 +118,7 @@ def classpath(paths):
 
 def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), compile_sides=(), requirements=None,
                   regular_dedicated=False, maid_storage_probe=False, free_camera_smoke=False, carpet=False,
-                  carpet_disconnect=False):
+                  carpet_disconnect=False, remote_pose=False):
     api_jars = []
     with zipfile.ZipFile(api) as archive:
         for entry in archive.namelist():
@@ -155,12 +155,13 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
                  and (carpet or not file.name.startswith("Carpet"))
                  and (carpet_disconnect or file.name != "CarpetDisconnectMixin.java")
                  and (mode == "lod-player" or not file.name.startswith("LodPlayer"))
+                 and (remote_pose or not file.name.startswith("RemotePose"))
                  and (free_camera_smoke or not file.name.startswith("FreeCamera"))]
     if mode == "old-peer":
         files.append(next((SOURCES / "java").rglob("Signals.java")))
     elif mode == "release-smoke":
         files = [file for file in files if file.name in ("ReleaseProbeClient.java", "Signals.java")
-                 or file.name.startswith(("FreeCamera", "Carpet", "Maid"))]
+                 or file.name.startswith(("FreeCamera", "Carpet", "Maid", "RemotePose"))]
     elif mode in ("smoke", "handshake"):
         names = {"ShowcaseGameTest.java", "CfsResurrectionFixture.java", "CfsMaidStorageFixture.java",
                  "FixtureClient.java", "Signals.java", "GameTestServerMixin.java"}
@@ -202,6 +203,10 @@ def build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods=(), c
             if carpet_disconnect:
                 metadata["environment"] = "*"
                 mixins["server"] = ["CarpetDisconnectMixin"]
+        elif remote_pose:
+            metadata["entrypoints"]["client"].append("org.openysm.showcase.publication.test.RemotePoseClient")
+            mixins.pop("server", None)
+            mixins["client"] = ["RemotePoseDrawProbe", "RemotePosePacketProbe"]
         elif free_camera_smoke:
             metadata["entrypoints"]["client"].append("org.openysm.showcase.publication.test.FreeCameraProbe")
             mixins.pop("mixins", None)
@@ -515,6 +520,8 @@ def main():
                         help="With --release-smoke, verify protocol selection and synthetic saved LOOK previews.")
     parser.add_argument("--free-camera-smoke", action="store_true",
                         help="With --release-smoke and --cfs-mods, replay Tweakeroo free camera and vanilla F5.")
+    parser.add_argument("--remote-pose", action="store_true",
+                        help="With --release-smoke, replay remote spawn, ground contact and airborne poses.")
     parser.add_argument("--item-atlas", action="store_true",
                         help="With --release-smoke and --cfs-mods, wait for the Inventory Particles modded item atlas.")
     parser.add_argument("--carpet-mod", type=Path, help="With --release-smoke, test ordinary Carpet bots on a dedicated server.")
@@ -592,6 +599,8 @@ def main():
         parser.error("--hmi-mod requires --first-person")
     if args.limit_catch_up and not args.first_person:
         parser.error("--limit-catch-up requires --first-person")
+    if args.remote_pose and (not args.release_smoke or args.carpet_mod or args.free_camera_smoke):
+        parser.error("--remote-pose requires --release-smoke without Carpet or free camera probes")
     if args.first_person and (args.crowd_bench or args.player_cache or args.wan):
         parser.error("--first-person is an isolated single-player scenario")
     if args.carpet_mod and (not args.release_smoke or args.cfs_mods or args.compat_pair):
@@ -762,6 +771,7 @@ def export_evidence(work, destination):
         raise RuntimeError("Evidence directory must be outside the isolated instance")
     destination.mkdir(parents=True, exist_ok=False)
     for source in (work / "scenario.txt", work / "signals/free-camera-report", work / "cfs-modpack/cfs-modpack.json",
+                   work / "signals/remote-pose-report", *sorted((work / "signals").glob("pose-*.txt")),
                    *sorted(work.glob("gametest*.xml")),
                    work / "signals/crowd-bench-frames", work / "crowd-report.json", work / "crowd-policy-report.json",
                     *sorted((work / "signals").glob("crowd-policy-*.csv")),
@@ -1002,6 +1012,36 @@ def run_release_smoke(args, work, client, server, java_options, env, main_class,
             if (signals / "observed-op").read_text() != str(profile) or not has_log(f"Made {account} a server operator"):
                 raise RuntimeError("The same connected player did not receive administrator commands")
             extra_report = ""
+            if args.remote_pose:
+                console("fill -2 80 -2 3 80 5 minecraft:stone")
+                console("tp limao996 0.5 81 3.5 180 8")
+                console("setblock 1 80 0 minecraft:stone_slab[type=bottom]")
+                marker(signals, "remote-pose")
+                result = signals / "remote-pose-report"
+                wait_for("remote player pose replay", result.is_file, watch, args.timeout)
+                extra_report += result.read_text()
+                if args.two_clients:
+                    target = audience_client("PoseStand")
+                    console("tp PoseStand 0.5 81 0.5 0 0")
+                    marker(signals, "pose-target", str(offline_profile("PoseStand")))
+                    for label in ("first", "return", "resume"):
+                        if label == "return":
+                            console("forceload add 160 3")
+                            console("setblock 160 80 3 minecraft:stone")
+                            console("tp limao996 160.5 81 3.5 180 8")
+                            wait_for("untracking standing player", (signals / "pose-detached").is_file, watch, args.timeout)
+                            console("tp limao996 0.5 81 3.5 180 8")
+                        frame = signals / f"pose-{label}.txt"
+                        wait_for(f"standing player world render ({label})", frame.is_file, watch, args.timeout)
+                        extra_report += frame.read_text()
+                    finish_client(target)
+                if "REMOTE POSE PASS\n" not in extra_report or "FAIL" in extra_report:
+                    raise RuntimeError(extra_report)
+                backend = "openysm.cpp SIMD" if args.native else "Java"
+                for log in ([client_log, work / "PoseStand.log"] if args.two_clients else [client_log]):
+                    if f"OpenYSM renderer: {backend}" not in log.read_text(errors="replace"):
+                        raise RuntimeError(f"Expected {backend} in {log.name}")
+                extra_report += f"Remote pose renderer verified: {backend}.\n"
             if args.carpet_model:
                 wait_for('owner drawing the supplied public bot body', (signals / 'bot-reported').is_file, watch, args.timeout)
                 bot = uuid.UUID((signals / 'bot-protected').read_text())
@@ -1334,7 +1374,7 @@ def run(args, work):
     fixture = build_fixture(javac, work, client, mod, api, gametest, mode, maid_mods, compile_sides, requirements,
                             regular_dedicated=regular_dedicated, maid_storage_probe=args.maid_storage_probe,
                             free_camera_smoke=args.free_camera_smoke, carpet=bool(args.carpet_mod),
-                            carpet_disconnect=args.carpet_disconnect)
+                            carpet_disconnect=args.carpet_disconnect, remote_pose=args.remote_pose)
     if args.restart_looks:
         if not compile_sides:
             raise RuntimeError("--restart-looks requires split JARs")

@@ -43,6 +43,17 @@ Use `--two-clients` for a publisher and a live observer. Both clients have the s
 
 Both limits take an exclusive lock on this checkout until cleanup finishes. They do not control other launchers or projects. On a resource-constrained computer, run one command at a time and avoid simultaneous graphical tests.
 
+### Remote players standing still
+
+```sh
+python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" \
+  --release-smoke --remote-pose --native --single-client --evidence-dir "$EVIDENCE"
+```
+
+The observer replays a remote spawn before any movement packet, then exercises the built-in model with the normal animation worker. The report checks the main clip, controller, MoLang queries, the right leg and the original Minecraft ground flag. It includes a lower slab, lost and restored support, model rebinding, a pending jump, low flight, water and a lingering sprint flag. Omit `--native` to test the Java path.
+
+Use `--two-clients` in place of `--single-client` to also watch a separate player show the public default model. The observer moves out of tracking range and returns. On return, the observer fixture temporarily withholds only the test player’s ground flag from movement packets, then applies it. The three reports check actual world body submissions before, during and after this delay. The single-client replay always runs as well. Choose a fresh evidence directory for each run.
+
 ### Checks without game clients
 
 The optional Linux `directory_cost.py` comparison compiles a test-only Fabric mod and boots the 1.2.5 and candidate servers in separate loopback namespaces. Both use Serial GC, a 1,536 MiB Java heap limit, one added model and 48 pack descriptions. The probe warms up once, then runs three pairs with and without 512 × 512 PNG icons, reversing the middle pair. Each sample requests a collection after the reload has settled for 20 ticks. `heap_B` is JVM-wide live heap, `dispatch_ns` is the wall time spent in the reload call on the server thread, and `observed_ns` includes waiting until a tick observes completion. Compare paired heap differences. CPU quotas, GC and world activity affect the values. `caller_cpu_ns` measures server-thread CPU time inside the call. `process_cpu_ns` includes the scan, other ticks, JIT and GC before observing completion. `rss_B` samples the isolated JVM's Linux `smaps_rollup` after the forced collection. RSS and live heap measure different things. No sample establishes typical TPS or total process savings.
