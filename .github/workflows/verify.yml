@@ -119,12 +119,14 @@ jobs:
       - name: Load the packaged native library and verify vertices on this host
         shell: bash
         run: |
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            cmd.exe /c gradlew.bat nativeSmokeTest fallbackSmokeTest --no-daemon
-          else
-            args=()
-            if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == ARM64 ]]; then
-              args+=(--init-script .github/native-smoke-linux-arm64.init.gradle)
-            fi
-            ./gradlew "${args[@]}" nativeSmokeTest fallbackSmokeTest --no-daemon
+          # Git Bash can rewrite cmd.exe's /c as a drive path and silently skip Gradle.
+          # The POSIX wrapper handles MSYS paths directly.
+          args=()
+          if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == ARM64 ]]; then
+            args+=(--init-script .github/native-smoke-linux-arm64.init.gradle)
           fi
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          ./gradlew "${args[@]}" nativeSmokeTest fallbackSmokeTest --no-daemon --console=plain | tee "$log"
+          grep -Fq 'OpenYSM JNI smoke: native geometry matches Java' "$log"
+          grep -Fq 'OpenYSM JNI smoke: disabled, Java geometry verified' "$log"
