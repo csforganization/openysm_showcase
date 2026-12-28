@@ -9,6 +9,7 @@ import org.openysm.showcase.OpenYsmShowcase;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,11 +18,8 @@ import java.util.UUID;
 
 /** Versioned independently of Showcase’s directory transport and runtime package. */
 public final class LookProtocol {
-    // v20 is the packed-only admission release; v19 and v17 remain wire-compatible peers.
-    public static final int VERSION = 20;
-    public static final int V19_VERSION = 19;
-    /** Fixed compatibility floor: client 1.2.2 / server 1.2.1. Keep when adding later release dialects. */
-    public static final int V17_VERSION = 17;
+    // The 1.2.6 release starts a new compatibility line. Saved LOOK v5 bodies remain unchanged.
+    public static final int VERSION = 21;
     public static final int CHUNK_BYTES = 24 * 1024;
     public static final int PULL_WINDOW = 8;
     public static final int BYTES_PER_MB = 1 << 20;
@@ -46,16 +44,6 @@ public final class LookProtocol {
 
     public enum Mode { VANILLA, LOCAL, PUBLIC }
     public enum Kind { VANILLA, DEFAULT, DIRECTORY, CUSTOM, FORCED_DIRECTORY, FORCED_VANILLA }
-    public enum Dialect {
-        CURRENT(VERSION, LookPackage.Profile.CURRENT), V19(V19_VERSION, LookPackage.Profile.V19),
-        V17(V17_VERSION, LookPackage.Profile.V17);
-
-        private final int version;
-        public final LookPackage.Profile profile;
-        Dialect(int version, LookPackage.Profile profile) { this.version = version; this.profile = profile; }
-        public int version() { return version; }
-    }
-
     private static final Mode[] MODES = Mode.values();
     private static final Kind[] KINDS = Kind.values();
     private static final int ACTION_FLAG = 1 << 5;
@@ -156,7 +144,7 @@ public final class LookProtocol {
 
     public sealed interface Reply permits Policy, Appearance, Gone, UploadPermit, UploadResult, PullPart,
             PullFailed, ManagerPage, AppearanceState, ModelEvent, FormAction, Inspection,
-            MaidAppearance, MaidGone, UploadReady, MaidState, MaidFormApplied, MaidEventApplied {}
+            MaidAppearance, MaidGone, UploadReady, MaidState, MaidFormApplied, MaidEventApplied, ValueChanges {}
     public record Policy(UUID serverScope, Limits limits, String defaultModel, String defaultTexture,
                          boolean operator, Mode defaultMode, boolean maidModels, Mode defaultMaidMode) implements Reply {}
     public record Appearance(UUID player, long revision, long intent, Mode mode, Kind kind,
@@ -186,12 +174,7 @@ public final class LookProtocol {
     /** Only a public mode carries a body. An empty digest references the server catalog. */
     public record MaidAppearance(UUID maid, int entityId, long revision, String model, String texture,
                                  String sha256, int packedBytes, int unpackedBytes, Mode mode,
-                                 Playback playback) implements Reply {
-        /** An authoritative empty appearance clears the v17 editor as well as the world binding. */
-        public MaidAppearance withoutBody() {
-            return new MaidAppearance(maid, entityId, revision, "", "", "", 0, 0, mode, Playback.EMPTY);
-        }
-    }
+                                 Playback playback) implements Reply {}
     public record MaidState(UUID maid, long revision, Playback playback) implements Reply {}
     public record MaidFormApplied(UUID maid, long revision, FormInput form) implements Reply {}
     public record MaidEventApplied(UUID maid, long revision, float[] arguments, boolean capture) implements Reply {
@@ -218,6 +201,24 @@ public final class LookProtocol {
             this(player, revision, texture, setAction, action, actionStart, actionEnd, values, false, false);
         }
     }
+    /** Ordered updates for an existing publication. Pairing and action changes carry full snapshots. */
+    public record ValueChanges(UUID subject, long revision, boolean controlled, Map<String, ?> changes) implements Reply {
+        public Appearance apply(Appearance look) {
+            if (controlled || !subject.equals(look.player) || revision != look.revision) return look;
+            var values = mergeValues(look.values, changes);
+            if (values == null || values == look.values) return look;
+            return new Appearance(look.player, revision, look.intent, look.mode, look.kind, look.model, look.texture,
+                    look.sha256, look.packedBytes, look.unpackedBytes, look.action, look.actionStart, look.actionEnd,
+                    values, look.actionHold, look.actionResumed);
+        }
+
+        public Playback apply(UUID id, long currentRevision, Playback playback) {
+            if (!controlled || !subject.equals(id) || revision != currentRevision) return playback;
+            var values = mergeValues(playback.values, changes);
+            return values == null || values == playback.values ? playback : playback.withValues(values);
+        }
+    }
+
     public record ModelEvent(UUID owner, long revision, float[] arguments) implements Reply {}
     public record FormAction(UUID owner, long revision, FormInput form) implements Reply {}
 
@@ -228,32 +229,13 @@ public final class LookProtocol {
         @Override public Type<ToServer> type() { return TYPE; }
     }
 
-    /** Release v19 wire channel retained for older clients and servers. */
-    public record V19ToServer(Request message) implements CustomPacketPayload {
-        public static final Type<V19ToServer> TYPE = new Type<>(Identifier.fromNamespaceAndPath(
-                OpenYsmShowcase.MOD_ID, "appearance_v" + V19_VERSION + "_c2s"));
-        public static final StreamCodec<RegistryFriendlyByteBuf, V19ToServer> CODEC = StreamCodec.of(
-                (buf, payload) -> writeRequest(buf, payload.message), buf -> new V19ToServer(readRequest(buf)));
-        @Override public Type<V19ToServer> type() { return TYPE; }
-    }
-
-    /** Release v17 wire channel. Its record schema is intentionally frozen at v17. */
-    public record V17ToServer(Request message) implements CustomPacketPayload {
-        public static final Type<V17ToServer> TYPE = new Type<>(Identifier.fromNamespaceAndPath(
-                OpenYsmShowcase.MOD_ID, "appearance_v" + V17_VERSION + "_c2s"));
-        public static final StreamCodec<RegistryFriendlyByteBuf, V17ToServer> CODEC = StreamCodec.of(
-                (buf, payload) -> writeRequest(buf, payload.message), buf -> new V17ToServer(readRequest(buf)));
-        @Override public Type<V17ToServer> type() { return TYPE; }
-    }
-
-    // Optional S2C capability, not a new tag in the frozen v17/v19/v20 reply stream.
     // Clients see both Carpet players and humans as RemotePlayer. Only the server identifies a bot.
     public enum BotPanel { TRACK, REMOVE, SKIN, ACTION, INVENTORY }
 
     public record BotTarget(UUID uuid, int entityId, BotPanel panel, boolean editable, int containerId)
             implements CustomPacketPayload {
         public static final Type<BotTarget> TYPE = new Type<>(Identifier.fromNamespaceAndPath(
-                OpenYsmShowcase.MOD_ID, "carpet_target_v1"));
+                OpenYsmShowcase.MOD_ID, "carpet_target_v2"));
         public static final StreamCodec<RegistryFriendlyByteBuf, BotTarget> CODEC = StreamCodec.of((buf, target) -> {
             buf.writeUUID(target.uuid);
             buf.writeVarInt(target.entityId);
@@ -268,7 +250,7 @@ public final class LookProtocol {
     // Optional extension. Never append to a Policy, ManagerPage or ChangeLimits on a frozen channel.
     public record BotPolicy(Mode mode) implements CustomPacketPayload {
         public static final Type<BotPolicy> TYPE = new Type<>(Identifier.fromNamespaceAndPath(
-                OpenYsmShowcase.MOD_ID, "carpet_policy_v1"));
+                OpenYsmShowcase.MOD_ID, "carpet_policy_v2"));
         public static final StreamCodec<RegistryFriendlyByteBuf, BotPolicy> CODEC = StreamCodec.of(
                 (buf, policy) -> buf.writeEnum(policy.mode), buf -> {
                     var policy = new BotPolicy(buf.readEnum(Mode.class));
@@ -280,7 +262,7 @@ public final class LookProtocol {
 
     public record BotSettings(Mode expected, Mode mode, ChangeLimits change) implements CustomPacketPayload {
         public static final Type<BotSettings> TYPE = new Type<>(Identifier.fromNamespaceAndPath(
-                OpenYsmShowcase.MOD_ID, "carpet_settings_v1"));
+                OpenYsmShowcase.MOD_ID, "carpet_settings_v2"));
         public static final StreamCodec<RegistryFriendlyByteBuf, BotSettings> CODEC = StreamCodec.of((buf, settings) -> {
             buf.writeEnum(settings.expected);
             buf.writeEnum(settings.mode);
@@ -298,24 +280,6 @@ public final class LookProtocol {
         public static final StreamCodec<RegistryFriendlyByteBuf, ToClient> CODEC = StreamCodec.of(
                 (buf, payload) -> writeReply(buf, payload.message), buf -> new ToClient(readReply(buf)));
         @Override public Type<ToClient> type() { return TYPE; }
-    }
-
-    /** Release v19 reply channel retained for older clients and servers. */
-    public record V19ToClient(Reply message) implements CustomPacketPayload {
-        public static final Type<V19ToClient> TYPE = new Type<>(Identifier.fromNamespaceAndPath(
-                OpenYsmShowcase.MOD_ID, "appearance_v" + V19_VERSION + "_s2c"));
-        public static final StreamCodec<RegistryFriendlyByteBuf, V19ToClient> CODEC = StreamCodec.of(
-                (buf, payload) -> writeReply(buf, payload.message), buf -> new V19ToClient(readReply(buf)));
-        @Override public Type<V19ToClient> type() { return TYPE; }
-    }
-
-    /** Release v17 wire channel. Its reply schema is intentionally frozen at v17. */
-    public record V17ToClient(Reply message) implements CustomPacketPayload {
-        public static final Type<V17ToClient> TYPE = new Type<>(Identifier.fromNamespaceAndPath(
-                OpenYsmShowcase.MOD_ID, "appearance_v" + V17_VERSION + "_s2c"));
-        public static final StreamCodec<RegistryFriendlyByteBuf, V17ToClient> CODEC = StreamCodec.of(
-                (buf, payload) -> writeReply(buf, payload.message), buf -> new V17ToClient(readReply(buf)));
-        @Override public Type<V17ToClient> type() { return TYPE; }
     }
 
     private static void writeRequest(FriendlyByteBuf b, Request request) {
@@ -509,6 +473,10 @@ public final class LookProtocol {
             case MaidFormApplied m -> {
                 b.writeByte(16); b.writeUUID(m.maid); b.writeVarLong(m.revision); form(b, m.form);
             }
+            case ValueChanges m -> {
+                b.writeByte(18); b.writeUUID(m.subject); b.writeVarLong(m.revision); b.writeBoolean(m.controlled);
+                values(b, m.changes);
+            }
             case MaidEventApplied m -> {
                 b.writeByte(17); b.writeUUID(m.maid); b.writeVarLong(m.revision); arguments(b, m.arguments); b.writeBoolean(m.capture);
             }
@@ -535,6 +503,7 @@ public final class LookProtocol {
             case 15 -> new MaidState(b.readUUID(), b.readVarLong(), readPlayback(b));
             case 16 -> new MaidFormApplied(b.readUUID(), b.readVarLong(), form(b));
             case 17 -> new MaidEventApplied(b.readUUID(), b.readVarLong(), arguments(b), b.readBoolean());
+            case 18 -> new ValueChanges(b.readUUID(), b.readVarLong(), b.readBoolean(), values(b));
             default -> throw new IllegalArgumentException("Unknown showcase reply");
         };
         exact(b);
@@ -782,6 +751,27 @@ public final class LookProtocol {
     public static boolean validStateValue(String key, Object value) {
         return validValueKey(key) && validStateValue(value)
                 && (!key.startsWith(ROAMING_PREFIX) || value instanceof Number);
+    }
+
+    /** Apply atomically to an immutable snapshot. Null rejects the whole input, identity means no change. */
+    public static Map<String, ?> mergeValues(Map<String, ?> previous, Map<String, ?> delta) {
+        if (delta.size() > MAX_VALUES) return null;
+        if (delta.isEmpty()) return previous;
+        Map<String, Object> result = null;
+        for (var entry : delta.entrySet()) {
+            String key = entry.getKey();
+            Object value = entry.getValue();
+            if (!validStateValue(key, value)) return null;
+            if (value instanceof Number number && !(value instanceof Float)) value = number.floatValue();
+            if (value.equals(previous.get(key))) continue;
+            if (result == null) {
+                result = HashMap.newHashMap(Math.min(MAX_VALUES, previous.size() + delta.size()));
+                result.putAll(previous);
+            }
+            result.put(key, value);
+            if (result.size() > MAX_VALUES) return null;
+        }
+        return result == null ? previous : Collections.unmodifiableMap(result);
     }
 
     private static void values(FriendlyByteBuf b, Map<String, ?> values) {

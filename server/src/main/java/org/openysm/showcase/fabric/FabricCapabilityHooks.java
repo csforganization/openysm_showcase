@@ -2,8 +2,8 @@ package org.openysm.showcase.fabric;
 
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.capability.ProjectileModelCapability;
-import org.openysm.showcase.capability.VehicleModelCapability;
 import org.openysm.showcase.event.CapabilityEvent;
+import org.openysm.showcase.model.ServerModelManager;
 import org.openysm.showcase.network.NetworkHandler;
 import org.openysm.showcase.network.message.S2CSyncProjectileModelPacket;
 import org.openysm.showcase.network.message.S2CSyncVehicleModelPacket;
@@ -22,7 +22,7 @@ public final class FabricCapabilityHooks {
     }
 
     private static void onStartTracking(Entity target, ServerPlayer viewer) {
-        if (!OpenYsmShowcase.isAvailable()) {
+        if (!OpenYsmShowcase.isAvailable() || !ServerModelManager.isHosting()) {
             return;
         }
         if (target instanceof ServerPlayer trackedPlayer) {
@@ -46,13 +46,9 @@ public final class FabricCapabilityHooks {
             });
             return;
         }
-        VehicleModelCapability.get(target).ifPresent(cap -> {
-            if (cap.isInitialized()) {
-                NetworkHandler.sendToClientPlayer(
-                        new S2CSyncVehicleModelPacket(target.getId(), cap),
-                        viewer
-                );
-            }
-        });
+        var vehicle = YsmServerComponents.VEHICLE_MODEL.getNullable(target);
+        if (vehicle != null && vehicle.hasModel()) {
+            NetworkHandler.sendToClientPlayer(new S2CSyncVehicleModelPacket(target.getId(), vehicle.capability()), viewer);
+        }
     }
 }

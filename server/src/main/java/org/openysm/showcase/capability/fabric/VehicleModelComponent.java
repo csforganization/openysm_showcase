@@ -8,19 +8,28 @@ import org.ladysnake.cca.api.v3.component.Component;
 
 public final class VehicleModelComponent implements Component {
 
-    private final VehicleModelCapability capability = new VehicleModelCapability();
+    // This component exists on every entity. Allocate the backing map only for actual riders.
+    private VehicleModelCapability capability;
 
     public VehicleModelCapability capability() {
+        if (capability == null) capability = new VehicleModelCapability();
         return capability;
+    }
+
+    public boolean hasModel() {
+        return capability != null && capability.isInitialized();
     }
 
     @Override
     public void readData(ValueInput input) {
-        input.read("VehicleModel", CompoundTag.CODEC).ifPresent(capability::deserializeNBT);
+        capability = null;
+        input.read("VehicleModel", CompoundTag.CODEC)
+                .filter(tag -> tag.getBoolean("initialized").orElse(false))
+                .ifPresent(tag -> capability().deserializeNBT(tag));
     }
 
     @Override
     public void writeData(ValueOutput output) {
-        output.store("VehicleModel", CompoundTag.CODEC, capability.serializeNBT());
+        if (hasModel()) output.store("VehicleModel", CompoundTag.CODEC, capability.serializeNBT());
     }
 }

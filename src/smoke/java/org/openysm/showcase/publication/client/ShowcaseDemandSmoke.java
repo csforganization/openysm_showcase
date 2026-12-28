@@ -1,15 +1,34 @@
 package org.openysm.showcase.publication.client;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import org.openysm.showcase.OpenYsmShowcase;
+import org.openysm.showcase.event.CommonEvent;
+import org.openysm.showcase.publication.LookProtocol.PullPart;
 import org.openysm.showcase.publication.client.ShowcaseClientTransfers.Demand;
 import org.openysm.showcase.publication.client.ShowcaseClientTransfers.Wanted;
 
+import static org.openysm.showcase.publication.LookProtocol.CHUNK_BYTES;
+import static org.openysm.showcase.publication.client.ShowcaseClientTransfers.validChunk;
+
 /** A shared transfer must not collapse the set of subjects retaining its cached body. */
 public final class ShowcaseDemandSmoke {
-    public static void main(String[] args) {
+    public static void main(String[] args) throws IOException {
+        int total = CHUNK_BYTES + 5;
+        var first = new PullPart(1, 0, new byte[CHUNK_BYTES]);
+        var last = new PullPart(1, CHUNK_BYTES, new byte[5]);
+        if (!validChunk(total, 0, first) || !validChunk(total, CHUNK_BYTES, last)
+                || !validChunk(CHUNK_BYTES, 0, first) || validChunk(total, 0, last)
+                || validChunk(total, CHUNK_BYTES, first) || validChunk(total, total, new PullPart(1, total, new byte[0]))
+                || validChunk(total, 0, new PullPart(1, 0, new byte[CHUNK_BYTES - 1]))
+                || validChunk(total, CHUNK_BYTES, new PullPart(1, CHUNK_BYTES, new byte[4]))
+                || validChunk(total, CHUNK_BYTES, new PullPart(1, CHUNK_BYTES, new byte[6]))) {
+            throw new AssertionError("Only a complete next chunk can advance the receive window");
+        }
         var demand = new Demand();
         String hash = "a".repeat(64);
         var offscreen = new Wanted(new UUID(0, 1), 1, hash, 20, 60, 1, false, 0);
@@ -52,5 +71,26 @@ public final class ShowcaseDemandSmoke {
             throw new AssertionError("A new scene must not inherit stale demand");
         }
         System.out.println("Showcase shared cache demand passed: one transfer, independent ownership and protected replacement");
+        checkStorageFailure();
+    }
+
+    private static void checkStorageFailure() throws IOException {
+        var root = Files.createTempDirectory("showcase-client-storage-");
+        var blocker = root.resolve("openysm_showcase_client");
+        try {
+            Files.writeString(blocker, "original");
+            if (!OpenYsmShowcase.isAvailable() || !CommonEvent.prepareClientStorage(() -> Files.createDirectories(root))
+                    || CommonEvent.prepareClientStorage(() -> Files.createDirectories(blocker))
+                    || OpenYsmShowcase.isAvailable() || !Files.readString(blocker).equals("original")) {
+                throw new AssertionError("An invalid directory must disable client features without replacing the file");
+            }
+            if (CommonEvent.prepareClientStorage(() -> { throw new AssertionError("Unexpected retry in the same JVM"); })) {
+                throw new AssertionError("The failure was not retained until restart");
+            }
+            System.out.println("Client storage fallback passed: conflicting path preserved, later writes disabled");
+        } finally {
+            Files.deleteIfExists(blocker);
+            Files.delete(root);
+        }
     }
 }

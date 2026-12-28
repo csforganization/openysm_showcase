@@ -2,12 +2,13 @@ package org.openysm.showcase.publication.server;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParseException;
+import com.google.gson.JsonPrimitive;
 import org.openysm.showcase.OpenYsmShowcase;
 import org.openysm.showcase.publication.LookPackage;
 import org.openysm.showcase.publication.LookProtocol;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -31,12 +32,15 @@ final class ShowcaseSavedLooks {
     final Path directory;
     private final Map<UUID, Snapshot> entries = new HashMap<>();
     private final Map<UUID, Snapshot> maids = new HashMap<>();
+    // Only committed records count. Texture, death and revival changes keep the same blob.
+    private final Map<UUID, Integer> blobReferences = new HashMap<>();
     // Keep old client revisions from matching a newly opened server session.
     private long revision = ThreadLocalRandom.current().nextLong(1L << 52);
     private boolean complete = true;
 
     static final class Snapshot {
-        private final long revision;
+        // A new live incarnation advances only a maid's in-memory revision, never the on-disk record.
+        private long revision;
         private final Entry entry;
         private long lastOnlineMillis;
         private boolean activityDirty;
@@ -60,7 +64,14 @@ final class ShowcaseSavedLooks {
         }
     }
 
-    record MaidDeath(UUID subject, UUID owner, UUID token, long millis) {
+    // Recovery is world-only and independent of the token carried by the film.
+    // A missing marker prevents region recovery but leaves film validation unchanged.
+    record MaidDeath(UUID subject, UUID owner, UUID token, long millis, UUID recovery) {
+        boolean acceptsRecovery(UUID target, UUID currentOwner, UUID marker) {
+            return recovery != null && !recovery.equals(token) && recovery.equals(marker)
+                    && subject.equals(target) && owner != null && owner.equals(currentOwner);
+        }
+
         boolean expired(long now, int days) {
             return days > 0 && millis <= now - TimeUnit.DAYS.toMillis(days);
         }
@@ -92,14 +103,11 @@ final class ShowcaseSavedLooks {
             return new Entry(model, texture, blob, body, name, maidMode, true);
         }
 
-        LookProtocol.Mode effectiveMaidMode() {
-            // Legacy maid records always described a public model.
-            return maidMode == null ? LookProtocol.Mode.PUBLIC : maidMode;
-        }
-
         boolean valid(boolean maid) {
-            if (model == null || texture == null || !maid && (maidMode != null || carpetBot)) return false;
-            if (model.isEmpty()) return maid && maidMode != null && texture.isEmpty() && blob == null && body == null;
+            if (model == null || texture == null) return false;
+            // Both maids and bots must carry an explicit visibility choice, even with a model.
+            if (maid ? maidMode == null : maidMode != null || carpetBot) return false;
+            if (model.isEmpty()) return maid && texture.isEmpty() && blob == null && body == null;
             return ShowcaseServer.safeText(model, false)
                     && ShowcaseServer.safeText(texture, body != null)
                     && (body == null ? blob == null : blob != null && body.sha256() != null && KEY.matcher(body.sha256()).matches()
@@ -112,15 +120,16 @@ final class ShowcaseSavedLooks {
         directory = root.resolve("saved-looks");
         if (Files.notExists(directory, NOFOLLOW_LINKS)) Files.createDirectory(directory);
         if (!Files.isDirectory(directory, NOFOLLOW_LINKS)) throw new IOException("Invalid saved appearance directory");
-        try (var paths = Files.newDirectoryStream(directory, "*.json")) {
+        try (var paths = Files.newDirectoryStream(directory)) {
             for (Path file : paths) {
-                UUID target;
                 String name = file.getFileName().toString();
+                if (name.equals("motion.json") || !name.regionMatches(true, name.length() - 5, ".json", 0, 5)) continue;
                 boolean maid = name.startsWith("maid-");
-                try {
-                    target = UUID.fromString(name.substring(maid ? 5 : 0, name.length() - 5));
-                    if (!file.equals(recordPath(target, maid))) continue;
-                } catch (IllegalArgumentException ignored) {
+                UUID target = recordId(name);
+                // A restoration tool can change the case of a filename. Never treat a body as
+                // unreferenced when a renamed or otherwise unrecognized record may own it.
+                if (target == null) {
+                    if (mayReferenceBody(file)) complete = false;
                     continue;
                 }
                 if (entries.size() + maids.size() >= MAX_RECORDS) {
@@ -128,12 +137,28 @@ final class ShowcaseSavedLooks {
                     break;
                 }
                 Stored stored = read(file, maid);
-                if (stored != null) (maid ? maids : entries).put(target,
-                        new Snapshot(nextRevision(), stored.entry(), stored.lastOnlineMillis(),
-                                maid && stored.maidDeath() != null && target.equals(stored.maidDeath().subject())
-                                        ? stored.maidDeath() : null));
-                else complete = false;
+                if (stored == null) {
+                    complete = false;
+                    continue;
+                }
+                (maid ? maids : entries).put(target, new Snapshot(nextRevision(), stored.entry(), stored.lastOnlineMillis(),
+                        maid && stored.maidDeath() != null && target.equals(stored.maidDeath().subject())
+                                ? stored.maidDeath() : null));
+                retain(stored.entry());
             }
+        }
+        if (!complete) OpenYsmShowcase.LOGGER.warn("[Showcase] Incomplete saved-looks index. Preserving existing bodies until the records are repaired and the server restarts.");
+    }
+
+    static UUID recordId(String name) {
+        int offset = name.startsWith("maid-") ? 5 : 0;
+        if (name.length() != offset + 41 || !name.endsWith(".json")) return null;
+        try {
+            String text = name.substring(offset, offset + 36);
+            UUID id = UUID.fromString(text);
+            return id.toString().equals(text) ? id : null;
+        } catch (IllegalArgumentException ignored) {
+            return null;
         }
     }
 
@@ -156,24 +181,38 @@ final class ShowcaseSavedLooks {
     }
 
     Path packagePath(UUID blob) { return directory.resolve(blob + ".look"); }
-    boolean references(UUID blob) {
-        return entries.values().stream().anyMatch(saved -> blob.equals(saved.entry().blob()))
-                || maids.values().stream().anyMatch(saved -> blob.equals(saved.entry().blob()));
+    boolean references(UUID blob) { return blobReferences.containsKey(blob); }
+
+    private void retain(Entry entry) {
+        if (entry.blob() != null) blobReferences.merge(entry.blob(), 1, Integer::sum);
     }
+
+    private void release(Snapshot old) {
+        if (old == null || old.entry().blob() == null) return;
+        blobReferences.compute(old.entry().blob(), (id, count) -> count == 1 ? null : count - 1);
+    }
+
     private Path recordPath(UUID target, boolean maid) { return directory.resolve((maid ? "maid-" : "") + target + ".json"); }
     long nextRevision() { return ++revision; }
     Snapshot snapshot(UUID player) { return entries.get(player); }
-    Map<UUID, Snapshot> snapshots() { return Map.copyOf(entries); }
+    // Read-only views for synchronous server-thread enumeration. Never retain across mutations.
+    Map<UUID, Snapshot> snapshots() { return java.util.Collections.unmodifiableMap(entries); }
     List<UUID> playerIds() { return List.copyOf(entries.keySet()); }
     Snapshot maidSnapshot(UUID maid) { return maids.get(maid); }
-    Map<UUID, Snapshot> maidSnapshots() { return Map.copyOf(maids); }
+    Map<UUID, Snapshot> maidSnapshots() { return java.util.Collections.unmodifiableMap(maids); }
+
+    long beginMaidPlayback(UUID id, Snapshot saved) {
+        if (maids.get(id) != saved || saved.awaitingMaidRevival()) throw new IllegalStateException("Stale maid binding");
+        saved.revision = nextRevision();
+        return saved.revision;
+    }
 
     MaidDeath recordMaidDeath(UUID subject, UUID owner, long now) {
         Snapshot saved = maids.get(subject);
         if (saved == null || saved.entry().carpetBot() || saved.entry().model().isEmpty()
-                || saved.entry().effectiveMaidMode() != LookProtocol.Mode.PUBLIC) return null;
+                || saved.entry().maidMode() != LookProtocol.Mode.PUBLIC) return null;
         if (saved.maidDeath != null) return saved.maidDeath;
-        MaidDeath death = new MaidDeath(subject, owner, UUID.randomUUID(), now);
+        MaidDeath death = new MaidDeath(subject, owner, UUID.randomUUID(), now, UUID.randomUUID());
         if (!writeRecord(subject, saved.entry(), true, 0, death)) return null;
         maids.put(subject, new Snapshot(nextRevision(), saved.entry(), 0, death));
         return death;
@@ -246,17 +285,45 @@ final class ShowcaseSavedLooks {
     }
     boolean complete() { return complete; }
 
-    private static Stored read(Path path, boolean maid) {
+    private static JsonObject readRecord(Path path) throws IOException {
         if (!Files.isRegularFile(path, NOFOLLOW_LINKS)) return null;
         try (var input = Files.newInputStream(path, NOFOLLOW_LINKS)) {
             byte[] bytes = input.readNBytes(MAX_RECORD_BYTES + 1);
             if (bytes.length > MAX_RECORD_BYTES) return null;
-            JsonObject record = GSON.fromJson(new String(bytes, StandardCharsets.UTF_8), JsonObject.class);
-            if (record == null) return null;
+            return GSON.fromJson(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString(), JsonObject.class);
+        }
+    }
+
+    private static boolean mayReferenceBody(Path path) {
+        try {
+            var extra = readRecord(path);
+            return extra == null || extra.has("blob") || extra.has("body");
+        } catch (IOException | RuntimeException failure) {
+            return true;
+        }
+    }
+
+    private static Stored read(Path path, boolean maid) {
+        try {
+            JsonObject record = readRecord(path);
+            // Gson can otherwise coerce a corrupted string/flag or narrow a number to a
+            // different valid length. Such records must not be rewritten on player join.
+            if (record == null || !(record.get("model") instanceof JsonPrimitive model) || !model.isString()
+                    || !(record.get("texture") instanceof JsonPrimitive texture) || !texture.isString()
+                    || record.has("carpetBot") && (!(record.get("carpetBot") instanceof JsonPrimitive bot) || !bot.isBoolean())) return null;
             Entry entry = GSON.fromJson(record, Entry.class);
             if (entry == null || !entry.valid(maid)) return null;
-            var mode = record.get("maidMode");
-            if (mode != null && !mode.isJsonNull() && entry.maidMode() == null) return null;
+            if (record.has("maidMode") != maid) return null;
+            if (maid && (!(record.get("maidMode") instanceof JsonPrimitive mode)
+                    || !mode.isString() || !entry.maidMode().name().equals(mode.getAsString()))) return null;
+            if (entry.name() != null && !record.getAsJsonPrimitive("name").isString()) return null;
+            if (entry.body() != null) {
+                var body = record.getAsJsonObject("body");
+                if (!record.getAsJsonPrimitive("blob").isString() || !entry.blob().toString().equalsIgnoreCase(record.get("blob").getAsString())
+                        || !body.getAsJsonPrimitive("sha256").isString()
+                        || !exactNumber(body, "packedBytes", entry.body().packedBytes())
+                        || !exactNumber(body, "unpackedBytes", entry.body().unpackedBytes())) return null;
+            }
             long lastOnline = 0;
             if (!maid && record.has("lastOnlineMillis")) {
                 var timestamp = record.get("lastOnlineMillis");
@@ -264,7 +331,7 @@ final class ShowcaseSavedLooks {
                     try {
                         lastOnline = Math.max(0L, timestamp.getAsBigDecimal().longValueExact());
                     } catch (ArithmeticException | NumberFormatException ignored) {
-                        // Treat malformed metadata like a legacy record, not as evidence of inactivity.
+                        // Missing or damaged activity metadata cannot prove inactivity.
                     }
                 }
             }
@@ -274,13 +341,19 @@ final class ShowcaseSavedLooks {
                 if (entry.carpetBot() || !(record.get("maidDeath") instanceof JsonObject marker)) return null;
                 maidDeath = GSON.fromJson(marker, MaidDeath.class);
                 if (maidDeath == null || maidDeath.subject() == null || maidDeath.token() == null || maidDeath.millis() <= 0
-                        || entry.model().isEmpty() || entry.effectiveMaidMode() != LookProtocol.Mode.PUBLIC) return null;
+                        || !exactNumber(marker, "millis", maidDeath.millis())
+                        || entry.model().isEmpty() || entry.maidMode() != LookProtocol.Mode.PUBLIC) return null;
             }
             return new Stored(entry, lastOnline, maidDeath);
-        } catch (IOException | JsonParseException failure) {
+        } catch (IOException | RuntimeException failure) {
             OpenYsmShowcase.LOGGER.warn("[Showcase] Could not read a saved appearance", failure);
             return null;
         }
+    }
+
+    static boolean exactNumber(JsonObject object, String key, long expected) {
+        return object.get(key) instanceof JsonPrimitive value && value.isNumber()
+                && value.getAsBigDecimal().longValueExact() == expected;
     }
 
     boolean put(UUID player, Entry entry) { return put(player, entry, false); }
@@ -300,7 +373,7 @@ final class ShowcaseSavedLooks {
         Entry old = expected.entry();
         // Pin the server-resolved default on a first texture edit without resetting the live action.
         String model = old.model().isEmpty() ? resolvedModel : old.model();
-        if (model.isEmpty() || maid && old.effectiveMaidMode() != LookProtocol.Mode.PUBLIC) return false;
+        if (model.isEmpty() || maid && old.maidMode() != LookProtocol.Mode.PUBLIC) return false;
         if (old.texture().equals(texture)) return true;
         Entry updated = new Entry(model, texture, old.blob(), old.body(), old.name(), old.maidMode(), old.carpetBot());
         if (!updated.valid(maid)
@@ -318,7 +391,8 @@ final class ShowcaseSavedLooks {
         if (previous == null && !complete && !Files.notExists(recordPath(target, maid), NOFOLLOW_LINKS)) return false;
         long lastOnline = maid ? 0 : System.currentTimeMillis();
         if (!writeRecord(target, entry, maid, lastOnline)) return false;
-        index.put(target, new Snapshot(nextRevision(), entry, lastOnline, null));
+        release(index.put(target, new Snapshot(nextRevision(), entry, lastOnline, null)));
+        retain(entry);
         return true;
     }
 
@@ -357,9 +431,14 @@ final class ShowcaseSavedLooks {
     boolean removeMaid(UUID maid) { return remove(maid, true); }
 
     private boolean remove(UUID target, boolean maid) {
+        var index = maid ? maids : entries;
+        Path path = recordPath(target, maid);
+        // Unknown records in a partial index may still be repairable. A client restoring
+        // an explicit Local/Vanilla preference must not erase them during login.
+        if (!index.containsKey(target)) return Files.notExists(path, NOFOLLOW_LINKS);
         try {
-            Files.deleteIfExists(recordPath(target, maid));
-            (maid ? maids : entries).remove(target);
+            Files.deleteIfExists(path);
+            release(index.remove(target));
             return true;
         } catch (IOException failure) {
             OpenYsmShowcase.LOGGER.warn("[Showcase] Could not retire a saved appearance", failure);

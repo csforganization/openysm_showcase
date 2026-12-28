@@ -5,11 +5,11 @@ import org.openysm.showcase.network.sync.PlayerStateSynchronizer;
 import org.openysm.showcase.geckolib3.core.molang.util.StringPool;
 import org.openysm.showcase.network.message.S2CSetModelAndTexturePacket;
 import org.openysm.showcase.network.message.FeedbackData;
-import com.google.common.collect.Queues;
 import org.openysm.showcase.capability.fabric.ModelInfoCapabilityImpl;
 import it.unimi.dsi.fastutil.ints.Int2ReferenceMap;
 import it.unimi.dsi.fastutil.ints.Int2ReferenceOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntSet;
+import it.unimi.dsi.fastutil.objects.Object2FloatArrayMap;
 import it.unimi.dsi.fastutil.objects.Object2FloatOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import net.minecraft.nbt.CompoundTag;
@@ -18,9 +18,6 @@ import net.minecraft.world.entity.player.Player;
 import org.apache.commons.lang3.tuple.Pair;
 
 import java.util.Optional;
-import java.util.Queue;
-import java.util.Set;
-import java.util.function.Consumer;
 
 public class ModelInfoCapability {
 
@@ -42,15 +39,12 @@ public class ModelInfoCapability {
 
     private boolean dirty;
 
-    private final Queue<Consumer<Object2FloatOpenHashMap<String>>> pendingCallbacks;
-
     public ModelInfoCapability() {
         Pair<String, String> defaultModelConfig = ServerModelManager.getDefaultModelConfig();
         this.modelId = defaultModelConfig.getLeft();
         this.selectTexture = defaultModelConfig.getRight();
         this.molangStorage = new Int2ReferenceOpenHashMap<>();
         this.animSync = new PlayerStateSynchronizer();
-        this.pendingCallbacks = Queues.newArrayDeque();
         this.disabled = false;
     }
 
@@ -74,9 +68,7 @@ public class ModelInfoCapability {
         this.selectTexture = source.selectTexture;
         this.mandatory = source.mandatory;
         this.animSync = source.animSync;
-        this.pendingCallbacks.addAll(source.pendingCallbacks);
         this.disabled = source.disabled;
-        source.pendingCallbacks.clear();
         markDirty();
     }
 
@@ -115,35 +107,19 @@ public class ModelInfoCapability {
             return Optional.of(new S2CSetModelAndTexturePacket(serverPlayer.getId(), this.modelId, this.selectTexture,
                     this.disabled, this.animSync.buildFullSyncMessage(serverPlayer, fullSync)));
         }
-        return ServerModelManager.getModelDefinition(this.modelId).map(it -> {
-            Object2FloatOpenHashMap<String> object2FloatOpenHashMap = this.molangStorage.computeIfAbsent(it.getLoadedModelData().getHashId(), i -> new Object2FloatOpenHashMap<>(0));
-            while (true) {
-                Consumer<Object2FloatOpenHashMap<String>> consumerPoll = this.pendingCallbacks.poll();
-                if (consumerPoll != null) {
-                    consumerPoll.accept(object2FloatOpenHashMap);
-                } else {
-                    return new S2CSetModelAndTexturePacket(serverPlayer.getId(), this.modelId, this.selectTexture, this.disabled, this.animSync.buildFullSyncMessage(serverPlayer, fullSync).setMolangVars(it.getLoadedModelData().getHashId(), object2FloatOpenHashMap));
-                }
-            }
+        return ServerModelManager.getModelDefinition(this.modelId).map(model -> {
+            int hash = model.getLoadedModelData().getHashId();
+            return new S2CSetModelAndTexturePacket(serverPlayer.getId(), this.modelId, this.selectTexture, this.disabled,
+                    this.animSync.buildFullSyncMessage(serverPlayer, fullSync).setMolangVars(hash, variables(hash)));
         });
     }
 
-    public void withMolangVars(Consumer<Object2FloatOpenHashMap<String>> consumer) {
-        ServerModelManager.getModelDefinition(this.modelId).ifPresentOrElse(value -> {
-            consumer.accept(this.molangStorage.computeIfAbsent(value.getLoadedModelData().getHashId(), i -> {
-                return new Object2FloatOpenHashMap(0);
-            }));
-        }, () -> {
-            this.pendingCallbacks.add(consumer);
-        });
+    private Object2FloatOpenHashMap<String> variables(int hash) {
+        return molangStorage.computeIfAbsent(hash, ignored -> new Object2FloatOpenHashMap<>(0));
     }
 
     public Optional<Object2FloatOpenHashMap<String>> getMolangVars() {
-        return ServerModelManager.getModelDefinition(this.modelId).map(serverModelData -> {
-            return (Object2FloatOpenHashMap) this.molangStorage.computeIfAbsent(serverModelData.getLoadedModelData().getHashId(), i -> {
-                return new Object2FloatOpenHashMap(0);
-            });
-        });
+        return ServerModelManager.getModelDefinition(modelId).map(model -> variables(model.getLoadedModelData().getHashId()));
     }
 
     public boolean applyFeedback(ServerPlayer serverPlayer, FeedbackData feedbackData) {
@@ -151,17 +127,21 @@ public class ModelInfoCapability {
         int hash = feedbackData.entityId();
         if (model == null || model.getLoadedModelData().getHashId() != hash
                 || feedbackData.stringValues().isEmpty()) return false;
-        var stored = molangStorage.computeIfAbsent(hash, ignored -> new Object2FloatOpenHashMap<>());
-        var accepted = new it.unimi.dsi.fastutil.objects.Object2FloatArrayMap<String>();
+        var stored = variables(hash);
+        Object2FloatArrayMap<String> accepted = null;
         for (var entry : feedbackData.stringValues().object2FloatEntrySet()) {
             String key = entry.getKey();
             float value = entry.getFloatValue();
-            if (FeedbackData.validValue(key, value) && (stored.containsKey(key) || stored.size() < FeedbackData.MAX_VALUES)) {
-                stored.put(key, value);
-                accepted.put(key, value);
-            }
+            if (!FeedbackData.validValue(key, value)) continue;
+            // The first explicit zero is meaningful even though fastutil returns zero for a missing key.
+            if (stored.containsKey(key)) {
+                if (Float.compare(stored.getFloat(key), value) == 0) continue;
+            } else if (stored.size() >= FeedbackData.MAX_VALUES) continue;
+            stored.put(key, value);
+            if (accepted == null) accepted = new Object2FloatArrayMap<>();
+            accepted.put(key, value);
         }
-        if (accepted.isEmpty()) return false;
+        if (accepted == null) return false;
         this.animSync.syncMolangVars(serverPlayer, !this.dirty, hash, accepted);
         return true;
     }
@@ -228,7 +208,7 @@ public class ModelInfoCapability {
         return compoundTag;
     }
 
-    public void deserializeNBT(CompoundTag compoundTag) throws NumberFormatException {
+    public void deserializeNBT(CompoundTag compoundTag) {
         this.modelId = compoundTag.getString("model_id").orElse("");
         this.selectTexture = compoundTag.getString("select_texture").orElse("");
         if (this.selectTexture.length() > 4 && this.selectTexture.toLowerCase().endsWith(".png")) {
@@ -239,11 +219,19 @@ public class ModelInfoCapability {
         this.molangStorage.clear();
         CompoundTag compound = compoundTag.getCompound("molang_storage").orElseGet(CompoundTag::new);
         for (String str : compound.keySet()) {
-            CompoundTag variables = compound.getCompound(str).orElseGet(CompoundTag::new);
-            Set<String> allKeys = variables.keySet();
-            Object2FloatOpenHashMap<String> values = this.molangStorage.computeIfAbsent(Integer.parseInt(str), key -> new Object2FloatOpenHashMap<>(allKeys.size()));
-            for (String key : allKeys) {
-                values.put(key, variables.getFloat(key).orElse(0f).floatValue());
+            int index;
+            try {
+                index = Integer.parseInt(str);
+            } catch (NumberFormatException ignored) {
+                continue; // A damaged variable group must not block player login.
+            }
+            CompoundTag group = compound.getCompound(str).orElse(null);
+            if (group == null) continue;
+            var values = variables(index);
+            for (String key : group.keySet()) {
+                if (values.size() >= FeedbackData.MAX_VALUES) break;
+                float value = group.getFloat(key).orElse(Float.NaN);
+                if (FeedbackData.validValue(key, value)) values.put(key, value);
             }
         }
     }

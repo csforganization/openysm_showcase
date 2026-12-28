@@ -14,10 +14,7 @@ import org.openysm.showcase.client.entity.LivingEntityFrameState;
 import org.openysm.showcase.molang.runtime.ExpressionEvaluator;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 import org.apache.commons.lang3.StringUtils;
 
 public class MainHandHoldPredicate implements IAnimationPredicate<LivingAnimatable<?>> {
@@ -40,12 +37,11 @@ public class MainHandHoldPredicate implements IAnimationPredicate<LivingAnimatab
         if (gunPlayState != null) {
             return gunPlayState;
         }
-        if (mainHandItem.is(Items.CROSSBOW) && CrossbowItem.isCharged(mainHandItem)) {
-            return IAnimationPredicate.playAnimationWithValid(event, "hold_mainhand:charged_crossbow", ILoopType.EDefaultLoopTypes.LOOP, i);
+        String stateClip = ConditionHold.stateClip(entity, InteractionHand.MAIN_HAND, mainHandItem);
+        if (stateClip != null) {
+            return IAnimationPredicate.playAnimationWithValid(event, stateClip, ILoopType.EDefaultLoopTypes.LOOP, i);
         }
-        boolean isFishing = (entity instanceof Player) && ((Player) entity).fishing != null;
-        boolean flag = TouhouLittleMaidCompat.isMaidSitting(entity);
-        if (isFishing || flag) {
+        if (TouhouLittleMaidCompat.isMaidSitting(entity)) {
             return IAnimationPredicate.playAnimationWithValid(event, "hold_mainhand:fishing", ILoopType.EDefaultLoopTypes.LOOP, i);
         }
         LivingEntityFrameState<?> c0675x43c72e02Mo1215x3cfc56ba = ((LivingAnimatable) event.getAnimatable()).getPositionTracker();

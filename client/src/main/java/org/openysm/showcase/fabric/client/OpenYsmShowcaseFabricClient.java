@@ -17,6 +17,7 @@ import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.MaidP
 public final class OpenYsmShowcaseFabricClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
+        if (!OpenYsmShowcase.isAvailable()) return;
         NativeLibLoader.init();
         org.openysm.showcase.model.IntegratedHostPolicy.install(new org.openysm.showcase.model.IntegratedHostPolicy.Provider() {
             @Override public boolean clientOnly() { return org.openysm.showcase.client.ClientOnlyMode.isActive(); }

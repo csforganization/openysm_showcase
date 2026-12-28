@@ -61,7 +61,7 @@ public class HandItemRenderer {
         if (stack.isEmpty() || stack.has(DataComponents.MAP_ID)) return null;
 
         var config = cap.getModelConfig();
-        String expected = (main ? config.getHoldMainhand() : config.getHoldOffhand()).doTest(stack);
+        String expected = (main ? config.getHoldMainhand() : config.getHoldOffhand()).heldClip(player, hand, stack);
         boolean holding = visibility.matchesHold(hand, expected);
         String hold = visibility.activeHold(hand);
         if (gripHidden && player.isUsingItem() && player.getUsedItemHand() == hand) {
@@ -99,7 +99,11 @@ public class HandItemRenderer {
         var selection = parts.select(matrices, visibility,
                 itemBinding(player, capability, parts, visibility, InteractionHand.MAIN_HAND, mainHidden, offHidden, matrices),
                 itemBinding(player, capability, parts, visibility, InteractionHand.OFF_HAND, offHidden, mainHidden, matrices), mainHidden, offHidden);
-        float[] pose = selection.mainItem() != null || selection.offItem() != null ? selection.itemPose().clone() : null;
+        // Paused holds already own their restored pose. Only the live model buffer needs freezing.
+        float[] pose = null;
+        if (selection.mainItem() != null || selection.offItem() != null) {
+            pose = selection.itemPose() == matrices ? matrices.clone() : selection.itemPose();
+        }
         var main = selection.mainBound() ? heldItem(player.getMainHandItem(), selection.mainItem(), pose, mainGrip, selection.mainPaused(), parts) : null;
         var off = selection.offBound() ? heldItem(player.getOffhandItem(), selection.offItem(), pose, offGrip, selection.offPaused(), parts) : null;
         if (lowering != null && (lowering.player() != player || lowering.parts() != parts

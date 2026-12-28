@@ -24,10 +24,11 @@ abstract class MaidNativeDrawMixin {
                     target = "Lcom/github/tartaricacid/touhoulittlemaid/client/renderer/entity/gecko/GeckoEntityMaidRenderer;submit(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V")}, require = 2)
     private void showcase$observed(EntityMaidRenderState state, PoseStack poses, SubmitNodeCollector collector,
                                    CameraRenderState camera, CallbackInfo info) {
-        if (net.minecraft.client.Minecraft.getInstance().gui.screen() == null && (EntityMaid) MaidFrame.entity(state) != null) {
-            MaidFixtureClient.observeOutline((EntityMaid) MaidFrame.entity(state), state.outlineColor);
-        }
+        // Inventory/atlas previews can be submitted without a live world entity.
+        if (net.minecraft.client.Minecraft.getInstance().gui.screen() != null
+                || !(MaidFrame.entity(state) instanceof EntityMaid maid)) return;
+        MaidFixtureClient.observeOutline(maid, state.outlineColor);
         var texture = ((EntityMaidRenderer) (Object) this).getTextureLocation(state);
-        MaidFixtureClient.observe((EntityMaid) MaidFrame.entity(state), "native:" + state.modelType + ":" + state.modelId + ":" + texture);
+        MaidFixtureClient.observe(maid, "native:" + state.modelType + ":" + state.modelId + ":" + texture);
     }
 }

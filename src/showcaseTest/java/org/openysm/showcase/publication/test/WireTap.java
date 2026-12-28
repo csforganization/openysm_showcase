@@ -7,6 +7,10 @@ import org.openysm.showcase.publication.LookProtocol;
 import java.util.UUID;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
+import net.minecraft.network.Connection;
+import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
+import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
+import org.openysm.showcase.internal.api.network.fabric.YSMPayload;
 import net.minecraft.world.entity.player.Player;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -18,8 +22,14 @@ public final class WireTap {
     static final AtomicLong FIRST_BODY_MILLIS = new AtomicLong();
     static final AtomicLong LAST_BODY_MILLIS = new AtomicLong();
     static final AtomicLong HELLOS = new AtomicLong();
+    static final AtomicInteger RESTORES = new AtomicInteger();
     static final AtomicInteger OFFERS = new AtomicInteger();
     private static final boolean DELAY_HELLO = Boolean.getBoolean("showcase.test.delayHello");
+    static final boolean RELOAD_DIRECTORY = Boolean.getBoolean("showcase.test.reloadDirectory");
+    private static volatile ServerboundCustomPayloadPacket heldDirectoryReply;
+    private static final AtomicInteger DIRECTORY_OFFERS = new AtomicInteger();
+    static final AtomicInteger DIRECTORY_REPLIES = new AtomicInteger();
+    static final AtomicInteger DIRECTORY_FRAGMENTS = new AtomicInteger();
     public static final AtomicInteger PACK_CALLS = new AtomicInteger();
     static final AtomicInteger PUBLIC_SELECTS = new AtomicInteger();
     static final AtomicInteger PULLS = new AtomicInteger();
@@ -263,11 +273,31 @@ public final class WireTap {
         return DELAY_HELLO && !Signals.has("release-appearance-handshake");
     }
 
+    public static boolean withholdDirectoryReply(ServerboundCustomPayloadPacket packet) {
+        if (!RELOAD_DIRECTORY || !(packet.payload() instanceof YSMPayload payload)
+                || payload.data().length == 0 || payload.data()[0] != 2 || packet == heldDirectoryReply) return false;
+        if (DIRECTORY_REPLIES.incrementAndGet() != 1) return false;
+        heldDirectoryReply = packet;
+        Signals.write("directory-held", "first reply");
+        return true;
+    }
+
+    /** Let the old reply reach the server just before the client processes its replacement offer. */
+    public static void directoryOffer(Connection connection, ClientboundCustomPayloadPacket packet) {
+        if (!RELOAD_DIRECTORY || !(packet.payload() instanceof YSMPayload payload) || payload.data().length == 0) return;
+        if (Byte.toUnsignedInt(payload.data()[0]) == 255) DIRECTORY_FRAGMENTS.incrementAndGet();
+        if (payload.data()[0] != 1 || DIRECTORY_OFFERS.incrementAndGet() != 2) return;
+        if (heldDirectoryReply == null) throw new AssertionError("Reload happened before the first directory reply");
+        connection.send(heldDirectoryReply);
+        Signals.write("directory-released", "old reply after replacement offer");
+    }
+
     public static void outgoing(LookProtocol.Request message) {
         switch (message) {
             case LookProtocol.Select select -> {
                 if (select.mode() == LookProtocol.Mode.PUBLIC) PUBLIC_SELECTS.incrementAndGet();
             }
+            case LookProtocol.Restore ignored -> RESTORES.incrementAndGet();
             case LookProtocol.Offer ignored -> OFFERS.incrementAndGet();
             case LookProtocol.UploadPart part -> UP_BYTES.addAndGet(part.bytes().length);
             case LookProtocol.Pull pull -> {

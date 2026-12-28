@@ -53,6 +53,8 @@ public final class ModelCatalogScanner {
         final Map<String, ServerPackInfo> packs;
         final boolean recheckContent;
         final boolean followLinks;
+        // Only the local picker consumes pack icons.
+        boolean servedDirectory;
         long localYsmLimit = Long.MAX_VALUE;
         final AtomicInteger failures = new AtomicInteger();
         volatile boolean incompleteTraversal;
@@ -151,7 +153,7 @@ public final class ModelCatalogScanner {
         Path catalogFile = ModelStoragePaths.LOCAL_PICKER.resolve("catalog.json");
         var scan = new ModelScan(ModelStoragePaths.LOCAL_PICKER, key, new ConcurrentHashMap<>(), catalogFile, recheckContent, true);
         scan.localYsmLimit = ysmLimit;
-        try (var pool = createLoadPool()) {
+        try (var pool = createLoadPool(false)) {
             pool.submit(() -> {
                 scanBundledModels(scan, true, id -> false);
                 scanSource(ModelStoragePaths.CLIENT_BUILT, scan);
@@ -163,14 +165,16 @@ public final class ModelCatalogScanner {
         return new LocalModelScan(Map.copyOf(scan.models), Map.copyOf(scan.packs), scan.failures.get());
     }
 
-    static ForkJoinPool createLoadPool() {
+    static ForkJoinPool createLoadPool(boolean liveReload) {
         int cpuLimit = Runtime.getRuntime().availableProcessors();
         Runtime runtime = Runtime.getRuntime();
         long usedMemory = runtime.totalMemory() - runtime.freeMemory();
         long availableMemory = runtime.maxMemory() - usedMemory;
         long perThreadBudget = 1024L * 1024 * 1024;
         int memoryLimit = Math.max(1, (int) Math.min(cpuLimit, availableMemory / perThreadBudget));
-        int parallelism = Math.max(1, Math.min(cpuLimit, memoryLimit));
+        // Leave room for game ticks, networking and already active model transfers.
+        int workerLimit = liveReload ? Math.min(2, cpuLimit - 1) : cpuLimit;
+        int parallelism = Math.max(1, Math.min(workerLimit, memoryLimit));
         OpenYsmShowcase.LOGGER.info("Begin build cache with {} worker(s). (cpu={}, mem={}MB free, budget={}MB/thread)", parallelism, cpuLimit, availableMemory / (1024 * 1024), perThreadBudget / (1024 * 1024));
         AtomicInteger index = new AtomicInteger();
         return new ForkJoinPool(parallelism, p -> {
@@ -759,7 +763,7 @@ public final class ModelCatalogScanner {
                         }
 
                         Path packPng = path.resolve("ysm-pack.png");
-                        if (Files.exists(packPng)) {
+                        if (!scan.servedDirectory && Files.exists(packPng)) {
                             byte[] data = Files.readAllBytes(packPng);
                             int[] dims = getPngDimensions(data);
                             packData.iconData = data;

@@ -56,6 +56,10 @@ abstract class MaidPacketObservationMixin {
             MaidFixtureClient.observePlayback(state);
         } else if (packet instanceof ClientboundCustomPayloadPacket custom
                 && custom.payload() instanceof LookProtocol.ToClient look
+                && look.message() instanceof LookProtocol.ValueChanges changes && changes.controlled()) {
+            MaidFixtureClient.observeValues(changes);
+        } else if (packet instanceof ClientboundCustomPayloadPacket custom
+                && custom.payload() instanceof LookProtocol.ToClient look
                 && look.message() instanceof LookProtocol.MaidFormApplied form) {
             MaidFixtureClient.observeForm(form);
         } else if (packet instanceof ClientboundCustomPayloadPacket custom

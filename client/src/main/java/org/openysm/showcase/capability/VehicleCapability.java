@@ -33,6 +33,13 @@ public class VehicleCapability extends GeckoVehicleEntity {
         markModelInitialized();
     }
 
+    public void clearDirectoryModel() {
+        this.floatProperties = null;
+        if (!super.modelInitialized) return;
+        super.modelInitialized = false;
+        setModelId("default");
+    }
+
     public void setFloatMap(@NotNull Int2FloatOpenHashMap int2FloatOpenHashMap) {
         this.floatProperties = new Int2FloatOpenHashMapStruct(int2FloatOpenHashMap);
     }

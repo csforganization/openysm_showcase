@@ -5,6 +5,7 @@ import org.openysm.showcase.resource.pojo.RawYsmModel.*;
 import org.openysm.showcase.publication.LookPackage;
 import org.openysm.showcase.publication.LookPackage.Problem;
 import org.openysm.showcase.publication.LookPackageCompatibilitySmoke;
+import org.openysm.showcase.audio.ModelOggTrack;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -16,6 +17,7 @@ import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -90,6 +92,7 @@ public final class LookPackageSmoke {
             declaredDictionary[12] |= 1;
             rejected(() -> decode(declaredDictionary));
             checkBody(model);
+            checkMultiplexedSound(second, descriptor);
             assertRawPixels(first, sample());
             LookPackageCompatibilitySmoke.run(second);
 
@@ -121,6 +124,64 @@ public final class LookPackageSmoke {
             Files.deleteIfExists(second);
             Files.delete(scratch);
         }
+    }
+
+    private static void checkMultiplexedSound(Path path, LookPackage.Descriptor audioOnly) throws Exception {
+        var source = sample();
+        var sound = source.soundFiles.get("step");
+        // Synthetic video pages interleaved with the three pages of the silent Opus fixture.
+        var id = new byte[42];
+        ByteBuffer.wrap(id).put((byte) 0x80).put("theora".getBytes(StandardCharsets.US_ASCII));
+        byte[] videoHead = videoPage(2, 0, id);
+        byte[] videoEnd = videoPage(4, 1, new byte[]{0x40});
+        byte[] head = Arrays.copyOf(OGG, 47);
+        byte[] tags = Arrays.copyOfRange(OGG, 47, 137);
+        byte[] body = Arrays.copyOfRange(OGG, 137, OGG.length);
+        for (boolean videoFirst : new boolean[]{true, false}) {
+            var mixed = videoFirst ? pages(videoHead, head, tags, videoEnd, body)
+                    : pages(head, videoHead, tags, body, videoEnd);
+            sound.data = mixed;
+            byte[] original = mixed.clone();
+            rejected(() -> ModelOggTrack.check(mixed));
+            var packed = LookPackage.pack(source, path, MAX, MAX);
+            check(audioOnly.equals(packed) && Arrays.equals(mixed, original) && sound.data == mixed,
+                    "only original audio pages are sent and the source is untouched");
+            check(Arrays.equals(decode(Files.readAllBytes(path)).soundFiles.get("step").data, OGG), "observer audio");
+        }
+        var corrupt = videoEnd.clone();
+        corrupt[corrupt.length - 1] ^= 1;
+        var damaged = body.clone();
+        damaged[damaged.length - 1] ^= 1;
+        for (byte[] invalid : new byte[][]{
+                pages(videoHead, head, tags, corrupt, body), pages(videoHead, head, tags, videoEnd, damaged),
+                pages(videoHead, head, tags, body), pages(head, videoHead, tags, videoEnd),
+                pages(videoHead, head, tags, videoPage(4, 2, id), body),
+                pages(videoHead, head, tags, videoEnd, body, videoEnd),
+                pages(videoHead, head, tags, videoEnd, body, new byte[]{1}),
+                pages(videoHead, head, head, tags, videoEnd, body), pages(videoHead, videoEnd),
+                pages(videoHead, head, tags, videoEnd, Arrays.copyOf(body, body.length - 1))}) {
+            sound.data = invalid;
+            rejected(Problem.AUDIO, () -> LookPackage.pack(source, path, MAX, MAX));
+        }
+        System.out.println("Multiplexed Ogg passed: both header orders, audio-only projection, corruption and truncation");
+    }
+
+    private static byte[] pages(byte[]... parts) {
+        var out = new ByteArrayOutputStream();
+        for (byte[] part : parts) out.writeBytes(part);
+        return out.toByteArray();
+    }
+
+    private static byte[] videoPage(int flags, int sequence, byte[] payload) {
+        var page = ByteBuffer.allocate(28 + payload.length).order(ByteOrder.LITTLE_ENDIAN);
+        page.putInt(0x5367674f).put((byte) 0).put((byte) flags).putLong(0L).putInt(123).putInt(sequence)
+                .putInt(0).put((byte) 1).put((byte) payload.length).put(payload);
+        int crc = 0;
+        for (byte b : page.array()) {
+            crc ^= (b & 0xff) << 24;
+            for (int bit = 0; bit < 8; bit++) crc = (crc << 1) ^ (crc < 0 ? 0x04c11db7 : 0);
+        }
+        return page.putInt(22, crc).array();
     }
 
     private static void assertRawPixels(Path path, RawYsmModel model) throws IOException {

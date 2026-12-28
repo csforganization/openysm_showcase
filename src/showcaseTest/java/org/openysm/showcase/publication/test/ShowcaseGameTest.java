@@ -35,6 +35,7 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
     private static final List<String> ROLES = List.of(System.getProperty("showcase.test.roles", "Publisher,ViewerA,ViewerB").split(","));
     private static final List<String> INITIAL_ROLES = List.of(System.getProperty("showcase.test.initialRoles",
             String.join(",", ROLES)).split(","));
+    private static final boolean CARPET_OWNER = Boolean.getBoolean("showcase.test.carpetOwner");
     private static final Map<String, String> LOCATIONS = Map.of(
             "Publisher", "0 81 0 0 0", "ViewerA", "0 81 -4 0 0", "ViewerB", "3 81 -4 25 0");
     private String lastAction = "";
@@ -92,7 +93,12 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
             if (!INITIAL_ROLES.stream().allMatch(name -> server.getPlayerList().getPlayer(name) != null)) return false;
             for (String role : INITIAL_ROLES) {
                 ServerPlayer player = server.getPlayerList().getPlayer(role);
-                if (!(player.connection.getRemoteAddress() instanceof InetSocketAddress addr)
+                if (CARPET_OWNER) {
+                    if (helper != null || !INITIAL_ROLES.equals(List.of("Publisher"))
+                            || !player.getClass().getName().equals("carpet.patches.EntityPlayerMPFake")) {
+                        throw new IllegalStateException("Expected the server-only Carpet maid owner");
+                    }
+                } else if (!(player.connection.getRemoteAddress() instanceof InetSocketAddress addr)
                         || !addr.getAddress().isLoopbackAddress()) {
                     throw new IllegalStateException("Expected TCP loopback for " + role);
                 }
@@ -100,7 +106,7 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
                     throw new IllegalStateException("Fixture client joined with OP permissions: " + role);
                 }
             }
-            Signals.write("server-joined", INITIAL_ROLES.size() + " non-OP TCP loopback peers");
+            Signals.write("server-joined", CARPET_OWNER ? "Carpet owner" : INITIAL_ROLES.size() + " non-OP TCP loopback peers");
         }
         String current = String.join(" ", server.getPlayerList().getPlayers().stream()
                 .map(player -> player.getGameProfile().name()).sorted().toList());
@@ -125,7 +131,7 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
                 if (!CfsResurrectionFixture.checkCrash(server, java.util.UUID.fromString(ids[1]),
                         java.util.UUID.fromString(ids[2]), java.util.UUID.fromString(ids[3]),
                         java.util.UUID.fromString(ids[4]))) return false;
-            } else if (action.startsWith("maid-resurrection ") && action.split(" ").length == 4) {
+            } else if (action.startsWith("maid-resurrection ")) {
                 if (helper != null) throw new IllegalStateException("Maid retry requires the isolated dedicated fixture");
                 var nether = server.getLevel(net.minecraft.world.level.Level.NETHER);
                 if (nether == null) throw new IllegalStateException("Missing Nether for maid retry");
@@ -151,7 +157,7 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
             Signals.write("server-applied", action);
         }
         if (!Signals.has("done")) return false;
-        Signals.write("passed", INITIAL_ROLES.size() + " TCP loopback peers verified by dedicated Fabric fixture");
+        Signals.write("passed", CARPET_OWNER ? "Server-only maid fixture" : INITIAL_ROLES.size() + " TCP loopback peers verified by dedicated Fabric fixture");
         return true;
     }
 
@@ -288,15 +294,14 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
                 command(server, "fill 3 81 3 20 86 13 minecraft:air");
                 command(server, "setblock 520 80 8 minecraft:glass");
                 command(server, "fill 520 81 8 520 84 8 minecraft:air");
-                var owner = server.getPlayerList().getPlayer("Publisher");
-                var observer = server.getPlayerList().getPlayer("ViewerA");
-                for (ServerPlayer player : List.of(owner, observer)) {
+                for (String name : INITIAL_ROLES) {
+                    var player = server.getPlayerList().getPlayer(name);
                     player.setGameMode(GameType.CREATIVE);
                     player.getAbilities().flying = true;
                     player.onUpdateAbilities();
                 }
                 command(server, "execute in minecraft:overworld run tp Publisher 8.0 81.25 5.7 0 18");
-                command(server, "execute in minecraft:overworld run tp ViewerA 8.0 81.25 4.7 0 14");
+                if (INITIAL_ROLES.contains("ViewerA")) command(server, "execute in minecraft:overworld run tp ViewerA 8.0 81.25 4.7 0 14");
             }
             case "maid-creative-check" -> {
                 var player = server.getPlayerList().getPlayer("Publisher");
@@ -310,8 +315,8 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
                 if (!Boolean.getBoolean("showcase.test.regularDedicated")) {
                     throw new IllegalStateException("CFS resurrection requires the isolated dedicated fixture");
                 }
-                CfsResurrectionFixture.run(server, java.util.UUID.fromString(input[1]), java.util.UUID.fromString(input[2]),
-                        input[0].equals("maid-crash"), input.length == 4 ? java.util.UUID.fromString(input[3]) : null);
+                CfsResurrectionFixture.run(server, input[0].equals("maid-crash"),
+                        java.util.Arrays.stream(input).skip(1).map(java.util.UUID::fromString).toList());
             }
             case "maid-spawn" -> {
                 var level = server.overworld();
@@ -426,7 +431,7 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
                 Signals.write(second ? "maid-cutover-arrow-id" : "maid-arrow-id", Integer.toString(arrow.getId()));
             }
             case "maid-warm-distance" -> {
-                // Keep this Tsumugi maid paired within its native tracking range while the camera faces away.
+                // Keep this Liequan maid paired within its native tracking range while the camera faces away.
                 server.overworld().getChunk(0, -4);
                 command(server, "execute in minecraft:overworld run tp ViewerA 7.05 81.25 -60 180 0");
             }
@@ -513,6 +518,15 @@ public final class ShowcaseGameTest implements DedicatedServerModInitializer {
                 }
             }
             case "catalog-reload" -> command(server, "openysm_showcase model reload");
+            case "catalog-expect-failure" -> {
+                var before = org.openysm.showcase.model.ServerModelManager.getServerModelInfo();
+                if (!org.openysm.showcase.model.ServerModelManager.loadModels(result -> {
+                    boolean preserved = !result.isSuccess() && result.getErrorMessage() != null
+                            && before == org.openysm.showcase.model.ServerModelManager.getServerModelInfo()
+                            && before.containsKey("reload-fixture") && server.isSameThread();
+                    Signals.write("directory-refused", preserved ? "preserved" : "changed");
+                })) throw new AssertionError("Could not schedule the interrupted directory scan");
+            }
             case "catalog-scope" -> {
                 if (input[1].equals("startup")) {
                     var oldRoot = server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)

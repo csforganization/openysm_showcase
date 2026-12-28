@@ -147,7 +147,7 @@ def outside_instance(path, source_mods):
         raise RuntimeError(f"Destination must be outside the CFS source instance: {path}")
 
 
-def stage(source, destination, showcase=None):
+def stage(source, destination, showcase=None, *, require_maid=False):
     """Write fresh side mod directories, dedicated direct-connection settings, and manifest."""
     source = source.resolve(strict=True)
     if not source.is_dir():
@@ -172,11 +172,14 @@ def stage(source, destination, showcase=None):
             continue
         inputs[jar.id] = jar
     selections, excluded = {}, {"both": skipped}
+    required = {"fabric-api": API}
+    if require_maid:
+        required.update({MAID: None, "forgeconfigapiport": None})
     for side in SIDES:
         selections[side], excluded_ids = select_side(inputs, side)
         excluded[side] = [{**inputs[mod_id].record(), "reason": reason}
                           for mod_id, reason in sorted(excluded_ids.items())]
-        for mod_id, expected_version in (("fabric-api", API), (MAID, None), ("forgeconfigapiport", None)):
+        for mod_id, expected_version in required.items():
             jar = selections[side].get(mod_id)
             if jar is None or (expected_version is not None and jar.metadata["version"] != expected_version):
                 raise RuntimeError(f"Expected CFS {mod_id} {expected_version or 'JAR'} on {side}")
@@ -224,11 +227,12 @@ def main():
     parser.add_argument("destination", type=Path, help="New directory outside the CFS instance.")
     parser.add_argument("--mod", type=Path, help="Add this Showcase client distribution instead of the source copy.")
     parser.add_argument("--server-mod", type=Path, help="Add this Showcase dedicated server distribution.")
+    parser.add_argument("--require-maid", action="store_true", help="Verify Liequan and its config dependency on both sides.")
     args = parser.parse_args()
     if bool(args.mod) != bool(args.server_mod):
         parser.error("--mod and --server-mod must be supplied together")
     showcase = {"client": args.mod, "server": args.server_mod} if args.mod else None
-    stage(args.source, args.destination, showcase)
+    stage(args.source, args.destination, showcase, require_maid=args.require_maid)
 
 
 if __name__ == "__main__":

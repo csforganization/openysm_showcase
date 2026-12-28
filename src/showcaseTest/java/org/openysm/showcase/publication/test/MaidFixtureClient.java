@@ -4,7 +4,10 @@ import com.github.tartaricacid.touhoulittlemaid.blockentity.BlockEntityGarageKit
 import com.github.tartaricacid.touhoulittlemaid.blockentity.BlockEntityStatue;
 import com.github.tartaricacid.touhoulittlemaid.client.renderer.blockentity.state.GarageKitRenderState;
 import com.github.tartaricacid.touhoulittlemaid.client.renderer.blockentity.state.StatueRenderState;
+import com.github.tartaricacid.touhoulittlemaid.client.renderer.entity.EntityMaidRenderer;
 import com.github.tartaricacid.touhoulittlemaid.init.InitBlocks;
+import net.minecraft.world.item.Items;
+import org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.MaidFrame;
 import com.github.tartaricacid.touhoulittlemaid.client.gui.entity.maid.AbstractMaidContainerGui;
 import com.github.tartaricacid.touhoulittlemaid.client.gui.sound.MaidSoundPackGui;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
@@ -60,7 +63,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 
-/** Drives the real Tsumugi menu and records only completed world body submissions. */
+/** Drives the real Liequan menu and records only completed world body submissions. */
 public final class MaidFixtureClient implements ClientModInitializer {
     private static final String SHOWCASE = "gui.openysm_showcase.showcase.";
     private static final String PREFIX = SHOWCASE + "maid.";
@@ -168,6 +171,13 @@ public final class MaidFixtureClient implements ClientModInitializer {
     public static void observePlayback(LookProtocol.MaidState state) {
         PLAYBACK.put(state.maid(), state);
         STATE_PACKETS.merge(state.maid(), 1L, Long::sum);
+    }
+
+    public static void observeValues(LookProtocol.ValueChanges changes) {
+        var previous = PLAYBACK.get(changes.subject());
+        if (previous == null || previous.revision() != changes.revision()) return;
+        var next = changes.apply(previous.maid(), previous.revision(), previous.playback());
+        observePlayback(new LookProtocol.MaidState(previous.maid(), previous.revision(), next));
     }
 
     public static void observeForm(LookProtocol.MaidFormApplied form) {
@@ -439,7 +449,9 @@ public final class MaidFixtureClient implements ClientModInitializer {
             StatueRenderState a = dispatcher.tryExtractRenderState(statue, 0f, null, true);
             GarageKitRenderState b = dispatcher.tryExtractRenderState(kit, 0f, null, false);
             if (a == null || a.entityRenderState == null || b == null || b.entityRenderState == null)
-                throw new AssertionError("Missing maid display on pass " + pass);
+                throw new AssertionError("Missing maid display on pass " + pass
+                        + ", statue=" + (a == null ? "culled" : a.entityRenderState != null)
+                        + ", kit=" + (b == null ? "culled" : b.entityRenderState != null));
         }
         if (!data.equals(statue.getExtraMaidData()) || !data.equals(kit.getExtraData()))
             throw new AssertionError("Maid display modified its source data");
@@ -447,12 +459,51 @@ public final class MaidFixtureClient implements ClientModInitializer {
         if (maid.isInvulnerable()) throw new AssertionError("Unexpected initial invulnerability");
         maid.setInvulnerable(true);
         if (!maid.isInvulnerable()) throw new AssertionError("Lost runtime invulnerability");
+        checkWorkTool(client, maid);
+    }
+
+    private static void checkWorkTool(Minecraft client, EntityMaid maid) {
+        String signal = "maid-tool-" + System.getProperty("showcase.test.role");
+        maid.setId(Integer.MAX_VALUE - 123); // render-only fixture, never inserted into the level
+        var renderer = (EntityMaidRenderer) client.getEntityRenderDispatcher().getRenderer(maid);
+        var frame = renderer.createRenderState();
+        var animation = maid.getAnimationManager();
+        try {
+            // Liequan 1.7.3 predates the temporary work tool. Keep probing its normal equipment separately.
+            var show = animation.getClass().getMethod("showWorkItem", net.minecraft.world.item.Item.class);
+            check(maid.getMainHandItem().isEmpty(), "Expected a newly created empty-handed maid");
+            // First extraction initializes lazy task data just as the first world frame would.
+            renderer.extractRenderState(maid, frame, 0.25f);
+            check(frame.rightHandItemState.isEmpty() && frame.leftHandItemState.isEmpty(),
+                    "New maid unexpectedly rendered a held item");
+            show.invoke(animation, Items.IRON_HOE);
+            for (int elapsed = 0; elapsed <= 5; elapsed++, maid.tickCount++) {
+                renderer.extractRenderState(maid, frame, 0.25f);
+                check(frame instanceof MaidFrame captured && captured.openysm_showcase$partialTick() == 0.25f,
+                        "Missing Showcase frame capture");
+                boolean held = !frame.rightHandItemState.isEmpty() || !frame.leftHandItemState.isEmpty();
+                check(held == (elapsed < 5) && maid.getMainHandItem().isEmpty(),
+                        "Work tool must be visible for five ticks without replacing equipment at tick " + elapsed
+                                + " (visible=" + held + ", equipped=" + maid.getMainHandItem() + ")");
+            }
+            Signals.write(signal, "Showcase captured the temporary work tool for five ticks, then cleared it. Equipment stayed empty.");
+        } catch (NoSuchMethodException unavailable) {
+            Signals.write(signal, "No temporary work tool API in this Liequan build.");
+        } catch (ReflectiveOperationException failure) {
+            throw new AssertionError("Could not exercise the Liequan work tool", failure);
+        }
     }
 
     private boolean apply(Minecraft client, String[] action) {
         Screen screen = client.gui.screen();
         switch (action[0]) {
-            case "maid-display" -> checkDisplays(client, action[1]);
+            case "maid-display" -> {
+                // A server teleport can move the player a frame before the render camera.
+                // Wait for the real camera to arrive so the dispatcher does not distance-cull the probes.
+                var camera = client.gameRenderer.mainCamera();
+                if (!camera.isInitialized() || camera.position().distanceToSqr(client.player.position()) > 36) return false;
+                checkDisplays(client, action[1]);
+            }
             case "maid-creative-item" -> {
                 if (!client.player.getAbilities().instabuild) return false;
                 var id = net.minecraft.resources.Identifier.parse("touhou_little_maid:smart_slab_empty");
@@ -485,7 +536,7 @@ public final class MaidFixtureClient implements ClientModInitializer {
                 var maid = maids[Integer.parseInt(action[1])];
                 if (maid == null) return false;
                 var packet = new OpenMaidGuiPackage(maid.getId());
-                check(ClientPlayNetworking.canSend(packet.type()), "Missing native Tsumugi open channel");
+                check(ClientPlayNetworking.canSend(packet.type()), "Missing native Liequan open channel");
                 ClientPlayNetworking.send(packet);
             }
             case "sound", "picker" -> {

@@ -22,7 +22,7 @@ public final class ClientPlayerJoinNotification {
     private static int handshakeProbeIndex = -1;
     private static int handshakeProbeDelay;
     private static int handshakeElapsed;
-    private static int sessionId;
+    private static long notifyAt;
 
     private ClientPlayerJoinNotification() {
     }
@@ -70,28 +70,20 @@ public final class ClientPlayerJoinNotification {
         handshakeProbeIndex = 0;
         handshakeProbeDelay = 0;
         handshakeElapsed = 0;
-        int currentSession = ++sessionId;
-        Thread thread = new Thread(() -> {
-            try {
-                Thread.sleep(60000L);
-                Minecraft.getInstance().execute(() -> {
-                    if (currentSession != sessionId || ClientOnlyMode.isActive()) {
-                        return;
-                    }
-                    LocalPlayer localPlayer = Minecraft.getInstance().player;
-                    if (localPlayer != null && localPlayer.connection.isAcceptingMessages() && !NetworkHandler.isConnectionValid(localPlayer.connection.getConnection())) {
-                        localPlayer.sendSystemMessage(Component.translatable("message.openysm_showcase.client.server_not_found"));
-                    }
-                });
-            } catch (InterruptedException ignored) {
-            }
-        });
-        thread.setDaemon(true);
-        thread.start();
+        // Reuse the client tick instead of keeping a sleeping thread for every reconnect.
+        notifyAt = System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(1);
     }
 
     private static void onClientTick(Minecraft client) {
         ClientModelManager.applyClientOnlySelection();
+        if (notifyAt != 0 && System.nanoTime() - notifyAt >= 0) {
+            notifyAt = 0;
+            LocalPlayer localPlayer = client.player;
+            if (!ClientOnlyMode.isActive() && localPlayer != null && localPlayer.connection.isAcceptingMessages()
+                    && !NetworkHandler.isConnectionValid(localPlayer.connection.getConnection())) {
+                localPlayer.sendSystemMessage(Component.translatable("message.openysm_showcase.client.server_not_found"));
+            }
+        }
         if (handshakeProbeIndex < 0 || client.isLocalServer()) {
             return;
         }
@@ -101,11 +93,13 @@ public final class ClientPlayerJoinNotification {
         }
         if (NetworkHandler.isConnectionValid(player.connection.getConnection())) {
             handshakeProbeIndex = -1;
+            notifyAt = 0;
             return;
         }
         handshakeElapsed++;
         if (handshakeElapsed >= handshakeTimeoutTicks()) {
             handshakeProbeIndex = -1;
+            notifyAt = 0;
             ClientOnlyMode.activateStandalone();
             return;
         }
@@ -123,7 +117,7 @@ public final class ClientPlayerJoinNotification {
 
     private static void onPlayerQuit(LocalPlayer player) {
         handshakeProbeIndex = -1;
-        sessionId++;
+        notifyAt = 0;
         if (notified) {
             notified = false;
             if (!OpenYsmShowcase.isAvailable()) {

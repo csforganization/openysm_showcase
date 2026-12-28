@@ -10,8 +10,8 @@ public class ServerModelData {
     // 模型的目錄名稱
     private final String modelId;
     private final ServerAnimationInfo serverAnimationInfo;
-    private final Set<Identifier> entityTypes = new HashSet<>();
-    private final Set<Identifier> excludedEntityTypes = new HashSet<>();
+    private Set<Identifier> entityTypes;
+    private Set<Identifier> excludedEntityTypes;
     private final ServerModelInfo info;
     private final boolean isCustomSkinModel; // 可能係
     private final String sourceFingerprint;
@@ -44,20 +44,29 @@ public class ServerModelData {
         return this.serverAnimationInfo;
     }
 
-    public Set<Identifier> getEntityTypes() {
-        for (Object obj : this.projectiles) {
-            this.entityTypes.addAll(FileTypeUtil.resolveEntityTypes((String[]) obj));
+    public synchronized Set<Identifier> getEntityTypes() {
+        if (entityTypes == null) {
+            entityTypes = resolveTypes(projectiles);
             this.projectiles = null;
         }
         return this.entityTypes;
     }
 
-    public Set<Identifier> getExcludedEntityTypes() {
-        for (Object obj : this.vehicles) {
-            this.excludedEntityTypes.addAll(FileTypeUtil.resolveEntityTypes((String[]) obj));
+    public synchronized Set<Identifier> getExcludedEntityTypes() {
+        if (excludedEntityTypes == null) {
+            excludedEntityTypes = resolveTypes(vehicles);
             this.vehicles = null;
         }
         return this.excludedEntityTypes;
+    }
+
+    private static Set<Identifier> resolveTypes(Object[] groups) {
+        if (groups == null || groups.length == 0) return Set.of();
+        var result = new HashSet<Identifier>();
+        for (Object group : groups) {
+            if (group instanceof String[] ids) result.addAll(FileTypeUtil.resolveEntityTypes(ids));
+        }
+        return result;
     }
 
     public ServerModelInfo getLoadedModelData() {

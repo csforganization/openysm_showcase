@@ -5,6 +5,7 @@ import org.openysm.showcase.model.ServerModelManager;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 
 import java.io.IOException;
+import java.nio.file.DirectoryIteratorException;
 
 public final class ServerStartupEvent {
 
@@ -20,8 +21,9 @@ public final class ServerStartupEvent {
             }
             try {
                 ServerModelManager.startHosting();
-            } catch (IOException failure) {
-                throw new IllegalStateException("Could not initialize the OpenYSM served model catalog", failure);
+            } catch (IOException | DirectoryIteratorException | SecurityException failure) {
+                OpenYsmShowcase.LOGGER.error("[Showcase] Server features disabled for this session. "
+                        + "Check config/openysm_showcase_server, restore this server's original files and restart.", failure);
             }
         });
     }

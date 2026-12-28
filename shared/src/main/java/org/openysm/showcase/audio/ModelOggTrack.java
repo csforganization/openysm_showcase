@@ -17,6 +17,7 @@ public final class ModelOggTrack {
     private static final byte[] OPUS_HEAD = "OpusHead".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] OPUS_TAGS = "OpusTags".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] VORBIS_HEAD = "\1vorbis".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] THEORA_HEAD = "\u0080theora".getBytes(StandardCharsets.ISO_8859_1);
 
     private ModelOggTrack() {}
 
@@ -24,8 +25,71 @@ public final class ModelOggTrack {
         check(data, 0, true);
     }
 
-    public static void checkV17(byte[] data) throws IOException {
-        check(data, 0, false);
+    /**
+     * Some source sounds contain one Theora stream interleaved with the audio. Keep only the
+     * audio pages, including their original sequence numbers, granules and checksums. This is
+     * a source conversion, never a relaxation of the LOOK reader or the MXC Opus contract.
+     */
+    public static byte[] audioOnly(byte[] data) throws IOException {
+        // Both identification packets must occupy their own start page. Ordinary sounds
+        // return the original array without parsing packets or allocating a second buffer.
+        if (data.length < 28 || data[5] != 2 || data[26] != 1) return data;
+        int second = 28 + (data[27] & 0xff);
+        if (data.length - second < 28 || data[second + 5] != 2 || data[second + 26] != 1) return data;
+        ByteBuffer bytes = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
+        boolean firstVideo = theora(bytes, 0);
+        if (firstVideo == theora(bytes, second)) return data;
+        int video = bytes.getInt((firstVideo ? 0 : second) + 14);
+        int audio = bytes.getInt((firstVideo ? second : 0) + 14);
+        if (video == audio) throw invalid();
+
+        int pages = 0, videoSequence = 0, audioBytes = 0;
+        boolean continued = false, ended = false;
+        for (int start = 0, end; start < data.length; start = end) {
+            if (++pages > MAX_PAGES) throw invalid();
+            end = pageEnd(bytes, start);
+            int serial = bytes.getInt(start + 14);
+            int flags = bytes.get(start + 5) & 0xff;
+            if ((flags & 2) != 0 && start > second) throw invalid();
+            if (serial == audio) {
+                audioBytes += end - start;
+            } else {
+                if (serial != video || ended || bytes.getInt(start + 18) != videoSequence++
+                        || ((flags & 1) != 0) != continued
+                        || bytes.getInt(start + 22) != checksum(data, start, end)) throw invalid();
+                continued = bytes.get(start + 26 + (bytes.get(start + 26) & 0xff)) == (byte) 255;
+                ended = (flags & 4) != 0;
+            }
+        }
+        if (!ended || continued) throw invalid();
+        byte[] result = new byte[audioBytes];
+        int offset = 0;
+        for (int start = 0, end; start < data.length; start = end) {
+            end = pageEnd(bytes, start);
+            if (bytes.getInt(start + 14) == audio) {
+                System.arraycopy(data, start, result, offset, end - start);
+                offset += end - start;
+            }
+        }
+        check(result);
+        return result;
+    }
+
+    private static boolean theora(ByteBuffer bytes, int start) {
+        return bytes.get(start + 27) == 42 && bytes.limit() - start >= 70 && matches(bytes, start + 28, THEORA_HEAD);
+    }
+
+    private static int pageEnd(ByteBuffer bytes, int start) throws IOException {
+        if (bytes.limit() - start < PAGE_HEADER_BYTES || bytes.getInt(start) != 0x5367674f
+                || bytes.get(start + 4) != 0 || (bytes.get(start + 5) & ~7) != 0) throw invalid();
+        int laces = bytes.get(start + 26) & 0xff;
+        int table = start + PAGE_HEADER_BYTES;
+        if (laces == 0 || laces > bytes.limit() - table) throw invalid();
+        int body = table + laces;
+        int size = 0;
+        for (int i = table; i < body; i++) size += bytes.get(i) & 0xff;
+        if (size > bytes.limit() - body) throw invalid();
+        return body + size;
     }
 
     /** Checks an MXC Opus track against its declared per-channel PCM frames at 48 kHz. */
@@ -49,11 +113,10 @@ public final class ModelOggTrack {
         long lastGranule = 0;
         boolean active = false;
         while (cursor < data.length) {
-            if (++pages > MAX_PAGES || data.length - cursor < PAGE_HEADER_BYTES || bytes.getInt(cursor) != 0x5367674f) {
-                throw invalid();
-            }
+            if (++pages > MAX_PAGES) throw invalid();
+            int pageEnd = pageEnd(bytes, cursor);
             int flags = bytes.get(cursor + 5) & 0xff;
-            if (bytes.get(cursor + 4) != 0 || (flags & ~7) != 0 || ((flags & 1) != 0) != (packetPages != 0)) throw invalid();
+            if (((flags & 1) != 0) != (packetPages != 0)) throw invalid();
             int pageSerial = bytes.getInt(cursor + 14);
             int sequence = bytes.getInt(cursor + 18);
             if ((flags & 2) != 0) {
@@ -65,12 +128,7 @@ public final class ModelOggTrack {
             if (!active || pageSerial != serial || sequence != nextSequence++) throw invalid();
             int laces = bytes.get(cursor + 26) & 0xff;
             int lacingStart = cursor + PAGE_HEADER_BYTES;
-            if (laces == 0 || laces > data.length - lacingStart) throw invalid();
             int body = lacingStart + laces;
-            int bodyBytes = 0;
-            for (int i = 0; i < laces; i++) bodyBytes += bytes.get(lacingStart + i) & 0xff;
-            if (bodyBytes > data.length - body) throw invalid();
-            int pageEnd = body + bodyBytes;
             if (bytes.getInt(cursor + 22) != checksum(data, cursor, pageEnd)) throw invalid();
             long granule = bytes.getLong(cursor + 6);
             if ((flags & 2) != 0) {

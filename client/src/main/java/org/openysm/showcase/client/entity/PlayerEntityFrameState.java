@@ -1,19 +1,34 @@
 package org.openysm.showcase.client.entity;
 
+import org.openysm.showcase.client.event.ClientTickEvent;
+import org.openysm.showcase.geckolib3.core.AnimatableEntity;
+import org.openysm.showcase.geckolib3.core.event.predicate.AnimationEvent;
+import org.openysm.showcase.geckolib3.core.molang.context.IContext;
 import org.openysm.showcase.network.message.S2CSyncPlayerStatePacket;
 import it.unimi.dsi.fastutil.objects.Object2ByteOpenHashMap;
+import net.minecraft.client.player.RemotePlayer;
 import net.minecraft.core.Holder;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.AABB;
 
 public class PlayerEntityFrameState extends LivingEntityFrameState<Player> {
+
+    public static final float MIN_STRIDE = 0.05f;
+    // One unit of the relative movement packet's fixed-point position.
+    private static final double FOOT_TOLERANCE = 1.0 / 4096.0;
 
     private final boolean isLocalPlayer;
 
     private final Object2ByteOpenHashMap<Holder<MobEffect>> effectAmplifiers;
 
     private boolean isFlying;
+
+    private int supportTick = Integer.MIN_VALUE;
+    private int supportClientTick;
+    private boolean supported;
 
     private int experienceLevel;
 
@@ -85,6 +100,51 @@ public class PlayerEntityFrameState extends LivingEntityFrameState<Player> {
             return this.entity.getAbilities().flying;
         }
         return this.isFlying;
+    }
+
+    // A remote spawn has no onGround bit. Sample only on the client thread, before
+    // scheduling the animation worker. Never write the inferred state back to Minecraft.
+    public void sampleGroundSupport() {
+        // A tracked player can stop ticking while the surrounding chunks change.
+        int clientTick = ClientTickEvent.getTickCount();
+        if (supportTick == entity.tickCount && supportClientTick == clientTick) return;
+        supportTick = entity.tickCount;
+        supportClientTick = clientTick;
+        supported = false;
+        if (entity.onGround() || isFlying() || entity.isPassenger() || entity.isFallFlying()
+                || entity.isInWater() || entity.isInLava() || entity.isSwimming() || entity.isSpectator()) return;
+        // Movement packets can start a jump before interpolation has moved the feet.
+        // Velocity alone can be stale for a motionless remote player.
+        if (entity.getY() != entity.yo || (entity.isInterpolating()
+                && entity.getInterpolation().position().y != entity.getY())) return;
+        AABB box = entity.getBoundingBox();
+        AABB feet = new AABB(box.minX, box.minY - FOOT_TOLERANCE, box.minZ, box.maxX, box.minY, box.maxZ);
+        supported = !entity.level().noBlockCollision(entity, feet);
+    }
+
+    private static boolean onGround(Entity entity, AnimatableEntity<?> model) {
+        return entity.onGround() || entity instanceof RemotePlayer && model.getEntity() == entity
+                && model.getPositionTracker() instanceof PlayerEntityFrameState state && state.supported;
+    }
+
+    public static boolean onGround(IContext<? extends Entity> context) {
+        return onGround(context.entity(), context.geoInstance());
+    }
+
+    public static boolean onGround(AnimationEvent<?> event) {
+        var model = event.getAnimatable();
+        return onGround(model.getEntity(), model);
+    }
+
+    public static boolean sprinting(Entity entity, AnimationEvent<?> event) {
+        if (!entity.isSprinting()) return false;
+        var model = event.getAnimatable();
+        // A delayed sprint flag cannot sustain a run after the observed stride has stopped.
+        if (entity instanceof RemotePlayer && model.getEntity() == entity
+                && model.getPositionTracker() instanceof PlayerEntityFrameState && onGround(entity, model)) {
+            return Math.abs(event.getLimbSwingAmount()) > MIN_STRIDE;
+        }
+        return true;
     }
 
     public int getExperienceLevel() {

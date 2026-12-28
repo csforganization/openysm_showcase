@@ -53,7 +53,6 @@ final class ShowcaseClientTransfers {
         void detachHash(String hash);
         long tickNow();
         String scope();
-        Dialect uploadDialect();
         Limits limits();
         void uploadStatus(long intent, String status);
         void uploadSubmitted(long intent, String hash);
@@ -337,7 +336,6 @@ final class ShowcaseClientTransfers {
 
     private static String packingFailureStatus(Throwable failure) {
         if (failure instanceof LookPackage.CodecUnavailable) return "client_codec_unavailable";
-        if (failure instanceof LegacyCompatibilityRejected) return "compat_legacy_rejected";
         if (!(failure instanceof LookPackage.Rejected rejected)) return "pack_failed";
         return switch (rejected.problem()) {
             case AUDIO -> "pack_audio";
@@ -386,18 +384,6 @@ final class ShowcaseClientTransfers {
         boolean keep = false;
         try {
             var descriptor = LookPackage.pack(source, file, transfer.limits.packedLimit());
-            if (transfer.dialect != Dialect.CURRENT) {
-                // Validate the exact generated frame against the negotiated release parser before any Offer is sent.
-                try {
-                    var legacy = LookPackage.validate(file, descriptor.packedBytes(), descriptor.unpackedBytes(),
-                            transfer.dialect.profile);
-                    if (!descriptor.equals(legacy)) throw new LegacyCompatibilityRejected();
-                } catch (LookPackage.CodecUnavailable | LegacyCompatibilityRejected rejected) {
-                    throw rejected;
-                } catch (IOException rejected) {
-                    throw new LegacyCompatibilityRejected(rejected);
-                }
-            }
             if (transfer.cancelled) return null;
             keep = true;
             return new Packed(file, descriptor);
@@ -439,11 +425,6 @@ final class ShowcaseClientTransfers {
 
     private record Packed(Path file, LookPackage.Descriptor descriptor) {}
 
-    private static final class LegacyCompatibilityRejected extends IOException {
-        LegacyCompatibilityRejected() { super("Look package is not compatible with the previous official profile"); }
-        LegacyCompatibilityRejected(Throwable cause) { super("Look package is not compatible with the previous official profile", cause); }
-    }
-
     private static final class UploadTransfer {
         private final Connection connection;
         private final long intent;
@@ -451,7 +432,6 @@ final class ShowcaseClientTransfers {
         private final String label;
         private final String expectedSourceHash;
         private final Limits limits;
-        private final Dialect dialect;
         private volatile boolean cancelled;
         private boolean acknowledged;
         private boolean offered;
@@ -465,7 +445,6 @@ final class ShowcaseClientTransfers {
 
         UploadTransfer(UploadOrder order, Limits limits) {
             connection = order.connection();
-            dialect = connection.uploadDialect();
             intent = order.intent();
             model = order.model();
             label = order.label();
@@ -516,28 +495,35 @@ final class ShowcaseClientTransfers {
         if (!start) return;
         noteCacheOwners(connection, demand.visibleSubjects());
         if (wanted.isEmpty()) return;
-        cooldowns.values().removeIf(until -> until <= now);
-        inspectionCooldowns.values().removeIf(until -> until <= now);
+        if (!cooldowns.isEmpty()) cooldowns.values().removeIf(until -> until <= now);
+        if (!inspectionCooldowns.isEmpty()) inspectionCooldowns.values().removeIf(until -> until <= now);
         if (connection.scope() == null) {
             wanted.values().forEach(item -> connection.pullStatus(item, "cache_unavailable"));
             return;
         }
         // Apply lane backoff before choosing the representative of a shared body. A cooling
         // world request must not hide an eligible inspection of the same model, or vice versa.
-        var candidates = demand.visibleSubjects().stream()
-                .filter(candidate -> !assemblies.containsKey(candidate.hash()) && canAttempt(candidate, now,
-                        nextPullAttempt, cooldowns, inspectionCooldowns))
-                .filter(candidate -> pulls.stream().noneMatch(pull -> pull.target.hash().equals(candidate.hash())))
-                .sorted(Comparator.comparingDouble(Wanted::distance)).toList();
-        var considered = new HashSet<String>();
+        int capacity = Math.min(MAX_PULLS, connection.limits().pullsPerClient());
+        List<Wanted> candidates = null;
+        for (Wanted candidate : demand.visibleSubjects()) {
+            if (assemblies.containsKey(candidate.hash()) || pulls.size() >= capacity && candidate.distance() >= 0
+                    || !canAttempt(candidate, now, nextPullAttempt, cooldowns, inspectionCooldowns)
+                    || pulling(candidate.hash())) continue;
+            if (candidates == null) candidates = new ArrayList<>();
+            candidates.add(candidate);
+        }
+        if (candidates == null) return;
+        if (candidates.size() > 1) candidates.sort(Comparator.comparingDouble(Wanted::distance));
+        var considered = candidates.size() > 1 ? new HashSet<String>() : null;
         for (Wanted next : candidates) {
-            if (!considered.add(next.hash())) continue;
+            if (pulls.size() >= capacity && next.distance() >= 0) break;
+            if (considered != null && !considered.add(next.hash())) continue;
             boolean interactive = next.distance() < 0;
             if (!ShowcaseModelMemoryPolicy.fits(0, next.packed(), GeneralConfig.modelLoadingBudgetBytes())) {
                 if (interactive) connection.pullBlocked(next, "model_memory_limit");
                 continue;
             }
-            if (pulls.size() >= Math.min(MAX_PULLS, connection.limits().pullsPerClient())) continue;
+            if (pulls.size() >= capacity) continue;
             if (!reserveModelLoading(connection, demand, next)) {
                 if (interactive) connection.pullBlocked(next, "model_memory_wait");
                 continue;
@@ -547,6 +533,13 @@ final class ShowcaseClientTransfers {
             pulls.add(pull);
             pull.job = job(pullWorkers, () -> probe(pull));
         }
+    }
+
+    private boolean pulling(String hash) {
+        for (PullTransfer pull : pulls) {
+            if (pull.target.hash().equals(hash)) return true;
+        }
+        return false;
     }
 
     static boolean canAttempt(Wanted wanted, long tick, long worldBackoff,
@@ -762,6 +755,11 @@ final class ShowcaseClientTransfers {
         return -1;
     }
 
+    static boolean validChunk(int packed, int offset, PullPart part) {
+        return offset >= 0 && offset < packed && part.offset() == offset
+                && part.bytes().length == Math.min(CHUNK_BYTES, packed - offset);
+    }
+
     void part(Connection connection, PullPart part) {
         PullTransfer pull = find(connection, part.id());
         if (pull == null || !pull.requested) return;
@@ -769,8 +767,7 @@ final class ShowcaseClientTransfers {
             cancel(pull, true);
             return;
         }
-        int expected = Math.min(CHUNK_BYTES, pull.target.packed() - pull.offset);
-        if (pull.stage != PullStage.RECEIVE || part.offset() != pull.offset || expected <= 0 || part.bytes().length == 0 || part.bytes().length > expected) {
+        if (pull.stage != PullStage.RECEIVE || !validChunk(pull.target.packed(), pull.offset, part)) {
             fail(pull, "pull_protocol", ERROR_TICKS);
             return;
         }
@@ -905,11 +902,12 @@ final class ShowcaseClientTransfers {
         long now = connection.tickNow();
         for (Wanted wanted : visibleSubjects) {
             Loaded loaded = assemblies.get(wanted.hash());
-            if (loaded == null || !sameContent(loaded.wanted, wanted) || !connection.valid(wanted)) continue;
+            if (loaded == null || !sameContent(loaded.wanted, wanted)) continue;
             var owner = new CacheOwner(scope, wanted.owner(), wanted.maid());
             CachedLook previous = pendingOwners.getOrDefault(owner, rememberedOwners.get(owner));
             if ((previous == null || !wanted.hash().equals(previous.hash()) || now - previous.loadedAt() >= CACHE_TOUCH_TICKS)
-                    && (pendingOwners.size() < MAX_OBSERVED_OWNERS || pendingOwners.containsKey(owner))) {
+                    && (pendingOwners.size() < MAX_OBSERVED_OWNERS || pendingOwners.containsKey(owner))
+                    && connection.valid(wanted)) {
                 pendingOwners.put(owner, new CachedLook(wanted.hash(), now));
             }
         }

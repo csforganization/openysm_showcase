@@ -965,10 +965,9 @@ public final class ShowcaseMaidClient {
                 RenderLook rendered = resolveLoaded(id, look);
                 if (rendered == null) return;
                 Playback current = localPlayback(maid, rendered);
-                Map<String, Object> merged = new HashMap<>(current.values());
-                merged.putAll(values);
-                if (merged.size() > MAX_VALUES || merged.equals(current.values())) return;
-                Playback next = current.withValues(Map.copyOf(merged));
+                var merged = mergeValues(current.values(), values);
+                if (merged == null || merged == current.values()) return;
+                Playback next = current.withValues(merged);
                 LocalPlayback state = localPlayback.get(id);
                 if (state == null || !state.matches(rendered)) storeLocalPlayback(maid, rendered, next);
                 else {
@@ -1000,6 +999,11 @@ public final class ShowcaseMaidClient {
         if (!receiving(animatable.getEntity().getUUID()) || !editCosmetics(animatable)) return null;
         Ref ref = ref(animatable.getEntity());
         return ref != null && hasBody(ref.look) ? ref : null;
+    }
+
+    void receive(ValueChanges changes) {
+        Ref ref = publicRevision(changes.subject(), changes.revision());
+        if (ref != null) ref.playback = changes.apply(ref.look.maid(), ref.look.revision(), ref.playback);
     }
 
     void receive(MaidState state) {

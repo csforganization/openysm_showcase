@@ -79,7 +79,7 @@ final class MaidPlayback {
         if (delta.isEmpty()) return false;
         Map<String, ?> merged = ShowcaseMotionStore.merge(current.values(), delta);
         if (merged == null) return false;
-        current = current.withValues(merged);
+        if (merged != current.values()) current = current.withValues(merged);
         return true;
     }
 

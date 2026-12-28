@@ -2,24 +2,88 @@
 
 Run from the repository root on Linux with JDK 25, Python 3.11+, `unshare`, `ip`, Xvfb and Mesa software OpenGL. The host must permit unprivileged user and network namespaces. Use the packaged standalone JAR and an already populated Loom/Gradle cache for Minecraft 26.2, Fabric Loader 0.19.5, Fabric API 0.161.1+26.2, and Fabric GameTest API 4.0.23+4a7fa0819e. The default JAR is `build/libs/openysm-showcase-fabric-1.2.0-dev.33+mc26.2.jar`. `--minimum-fabric` selects Loader 0.19.3, API 0.154.0+26.2, and GameTest 4.0.21+4a7fa0819e from the populated cache.
 
-Build the two installable JARs with `./gradlew assembleShowcaseDistributions`. For a split run, pass the client JAR as `--mod` and the server JAR as `--server-mod`. The runner extracts the embedded core only into its private compile directory and installs only the declared distribution on each game instance.
+Build the client and three dedicated server distributions with `./gradlew assembleShowcaseDistributions`. For a split run, pass the client JAR as `--mod` and the server JAR as `--server-mod`. The runner extracts the embedded core only into its private compile directory and installs only the declared distribution on each game instance.
 
 ```sh
 # Set both to the exact candidate JARs you intend to verify (example: Linux x64).
-CLIENT=build/showcase-distributions/openysm-showcase-client-fabric-1.2.0-dev.42+mc26.2.jar
-SERVER=build/showcase-distributions/openysm-showcase-server-fabric-1.2.0-dev.43+mc26.2-linux-x64.jar
+CLIENT=build/showcase-distributions/openysm-showcase-client-fabric-1.2.6+mc26.2.jar
+SERVER=build/showcase-distributions/openysm-showcase-server-fabric-1.2.6+mc26.2-linux-x64.jar
 # Launch an ordinary dedicated server at TCP 25565 inside its own network namespace, not on the LAN.
 # Offline test profile, no server fixture, verifies same-build PLAY, Policy, OP4, save and stop.
 python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" --release-smoke
 python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" --minimum-fabric --lan-split
 python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" --minimum-fabric --experience --bundled-models
-python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --minimum-fabric --appearance-handshake older-server \
+python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --single-client --minimum-fabric --appearance-handshake older-server \
   --server-mod "${OLD_SERVER_JAR:?Set OLD_SERVER_JAR to a historical server with an older appearance protocol}"
 ```
 
+### Saved looks and restarts
+
+Before upgrading a server from below 1.2.6, the operator saves, stops, backs up and [removes the old Showcase files](../../docs/verification/showcase-1.2.6.md#从低于-126-的版本升级) **before replacing the JAR**. The mod keeps its paths and performs no automatic reset. Keep the Minecraft world, player data and unrelated files. The following persistence checks only cover current data.
+
+For routine updates from 1.2.6 onward, use the standalone Python 3.10+ helper on two stopped instances before first boot. Both paths are instance roots. It compares the Showcase files byte by byte, including any world override in `serverconfig/` and template in `defaultconfigs/`. It skips rebuildable top-level caches and prints only file counts or the first failing category. It also checks dedicated server properties, the optional profile cache and the chosen world's level.dat. It does not validate source data, unrelated mods or the rest of the Minecraft world. Keep the complete backup.
+
+```sh
+python3 -B scripts/showcase-multiplayer/compare_backup.py "$SERVER_BACKUP" "$SERVER_COPY" --world "Survival 2026"
+python3 -B scripts/showcase-multiplayer/compare_backup.py "$CLIENT_BACKUP" "$CLIENT_COPY" --client
+```
+
+Use one matching pair of current distributions. The runner starts with an empty public directory, publishes a synthetic model, sets an explicit Vanilla preference for the observer and persists a variable.
+
+```sh
+python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" --native \
+  --restart-looks --check-recovery --two-clients
+```
+
+The owner must restore without repacking or uploading, switch textures, reconnect, visit a different world at the same address without publishing, and recover the original choice after a restart. The two-client run also checks a minecart. The rider and observer must see the same vehicle acquire a forced directory model and then revert to the default when the operator clears the selection. A Fabric API player with no Showcase must enter PLAY without receiving or sending Showcase traffic. With `--check-recovery`, also exercise missing server identity, damaged LOOK, blocked client storage and a missing local model. Use `--single-client` to exercise the offline OP preview.
+
+Use `--single-client` for low-load checks. It caps the test client at 10 FPS and uses one software-rendering worker. Supported scenarios include release, saved looks, first-person, LAN host, handshake, maid-item, and crowd checks. The runner rejects multi-client scenarios before launch and guards against starting the next game until the previous process exits. A single-client run also blocks other invocations of this runner from the same checkout until cleanup finishes. Run one command at a time. Setting `OPENYSM_TEST_SERIAL=1` enforces the same mode and limits the compatibility matrix to its default of one pair at a time.
+
+Use `--two-clients` for a publisher and a live observer. Both clients have the same 10 FPS and single software worker limits. Scenarios that require three or more clients fail before launch. The runner also counts active clients before each launch. For the restart check, this verifies a returning viewer and then a fresh viewer. Choose `--single-client` to test the administrator's inspection of an offline publication instead. Handshake checks need no models and keep the delayed viewer under either limit.
+
+Both limits take an exclusive lock on this checkout until cleanup finishes. They do not control other launchers or projects. On a resource-constrained computer, run one command at a time and avoid simultaneous graphical tests.
+
+### Remote players standing still
+
+```sh
+python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" \
+  --release-smoke --remote-pose --native --single-client --evidence-dir "$EVIDENCE"
+```
+
+The observer replays a remote spawn before any movement packet, then exercises the built-in model with the normal animation worker. The report checks the main clip, controller, MoLang queries, the right leg and the original Minecraft ground flag. It includes a lower slab, lost and restored support, model rebinding, a pending jump, low flight, water and a lingering sprint flag. Omit `--native` to test the Java path.
+
+Use `--two-clients` in place of `--single-client` to also watch a separate player show the public default model. The observer moves out of tracking range and returns. On return, the observer fixture temporarily withholds only the test player’s ground flag from movement packets, then applies it. The three reports check actual world body submissions before, during and after this delay. The single-client replay always runs as well. Choose a fresh evidence directory for each run.
+
+### Checks without game clients
+
+The optional Linux `directory_cost.py` comparison compiles a test-only Fabric mod and boots the 1.2.5 and candidate servers in separate loopback namespaces. Both use Serial GC, a 1,536 MiB Java heap limit, one added model and 48 pack descriptions. The probe warms up once, then runs three pairs with and without 512 × 512 PNG icons, reversing the middle pair. Each sample requests a collection after the reload has settled for 20 ticks. `heap_B` is JVM-wide live heap, `dispatch_ns` is the wall time spent in the reload call on the server thread, and `observed_ns` includes waiting until a tick observes completion. Compare paired heap differences. CPU quotas, GC and world activity affect the values. `caller_cpu_ns` measures server-thread CPU time inside the call. `process_cpu_ns` includes the scan, other ticks, JIT and GC before observing completion. `rss_B` samples the isolated JVM's Linux `smaps_rollup` after the forced collection. RSS and live heap measure different things. No sample establishes typical TPS or total process savings.
+
+The current packages generate a synthetic world with 1,020 players, three maids and one Carpet bot. Verify a shared body, a pending revival, motion drafts, the 1,024-record limit, two opens, and four client choices isolated by address, world, account and player UUID. The optional `--check-channels` reads packet declarations from the archived 1.2.0–1.2.5 distributions in separate JVMs without opening any worlds with them.
+
+```sh
+python3 -B scripts/showcase-multiplayer/saved_worlds.py --client "$CLIENT" --server "$SERVER"
+python3 -B scripts/showcase-multiplayer/saved_worlds.py --client "$CLIENT" --server "$SERVER" --dedicated --check-channels
+python3 -B scripts/showcase-multiplayer/saved_worlds.py --client "$CLIENT" --server "$SERVER" --rehearse-reset
+```
+
+The optional `--rehearse-reset` creates a separate temporary server with the verified 1.2.5 Linux JAR under `dist/releases/`. It saves a Minecraft score, stops, stages example records, verifies a full backup and moves the five Showcase locations outside the instance **before** replacing the old JAR. Two subsequent boots must preserve the score, unrelated files, backups and the new identity. No old Showcase records enter the new server. This test takes no live instance path and cannot be used to clean an existing installation.
+
+The dedicated run performs a full restart on a copy, checks the offline profile, keys, settings and both folder and ZIP models, then tests a truncated server index, an unreadable model directory and a missing scope. It restores the original files and verifies recovery. On the disposable original, it simulates the operator moving the Showcase files aside, including world and template overrides. It checks a fresh scope, new keys, empty publications, 12 default settings, an unchanged backup and six protected files covering player data, unrelated mod settings and a local model. It accepts no server instance path. Run one command at a time with the populated JDK 25 build cache.
+
+To test Liequan with no graphical client, the following script starts a dedicated server with a non-OP Carpet owner. It creates only temporary instances in separate loopback network namespaces. Omit the case argument to run all three scenarios in order. The crash case deliberately halts its own isolated JVM with exit code 73 after a world save. The next JVM must recover the pending appearance for the saved entity. This test exercises world storage and gameplay events. Use the separate client fixture for rendering, inventory synchronization and connection handling.
+
+```sh
+python3 -B scripts/showcase-multiplayer/maid_server.py --server "$SERVER" --carpet "$CARPET" \
+  --maid "$MAID" --config-api "$CONFIG_API" --case resurrection --case crash --case storage
+```
+
+To test a Liequan update, add `--previous-maid "$OLD_MAID"`. The crash and storage cases first save entities with that build. After the dedicated process exits, its replacement loads the same world with `--maid`. The storage case restarts a second time with the new build. The single-boot resurrection case always uses `--maid`. Both files must have the Fabric ID `touhoulittlemaid-liequan`.
+
+To check an existing 1.2.6 or later split world offline, use `./gradlew --offline showcaseSavedDataTest -PsavedWorld="/path/to/world"` on a stopped backup. This command reads only the Showcase identity, JSON and LOOK files. It opens a temporary copy twice and cleans up on exit. It does not migrate data, exercise account mapping or start Minecraft.
+
 ### Carpet ordinary fake players (Linux x64)
 
-Use split builds that support the optional Carpet target channel. Only the dedicated server gets copies of Carpet and, optionally, GCA. Neither side needs Tsumugi. Set `CARPET` and `GCA` to the original mod JARs (tested: Carpet 26.2+v260616, GCA 2.12.11+build.107).
+Use split builds that support the optional Carpet target channel. Only the dedicated server gets copies of Carpet and, optionally, GCA. This scenario needs no maid mod. Set `CARPET` and `GCA` to the original mod JARs (tested: Carpet 26.2+v260616, GCA 2.12.10-mc26.2+build.105 for the 1.2.6 checks, previously 2.12.11+build.107).
 
 ```sh
 python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" \
@@ -34,54 +98,93 @@ The initial bot must draw the server default, then a bundled model. Changing the
 
 Append `--carpet-audience` for a late non-OP observer, a real client replacing the published bot, a Carpet shadow of that account and a full dedicated restart. The observer must submit the same public model with locked `extra2` before and after a live texture change. The OP must be refused both commands for the human and shadow while retaining access to the neighboring bot. After restart the harness spawns the bot again; a fresh client with no model cache must draw the saved body and texture without resuming the action by default. Use `--carpet-audience persist` to enable `PersistAnimationState` solely in the temporary server and require the locked loop to resume as well.
 
+To reproduce a disconnect during bot tracking, append `--carpet-audience --carpet-disconnect` to either Carpet command. Only this option installs a test mixin on the isolated dedicated server. It pauses the first iteration of `CarpetBots.reconcile` while the observer quits over TCP and waits up to eight seconds for Fabric's off-thread disconnect callback. Both connections must remain in the collection until that pass finishes. A later pass must see just the owner, who continues the permission and tracking tests. Run without `--carpet-disconnect` to check the uninstrumented server.
+
+To limit the disconnect probe to one game client, append `--single-client` to the audience and disconnect options. The owner completes publication and stops the dedicated server. On the next boot a fresh viewer checks the saved bot, then disconnects during reconciliation. This mode checks a live iterator and verifies cleanup on the next tick that runs reconciliation. The overlapping observer, human and shadow checks require the multi-client variant.
+
 ### Cumulative release compatibility (Linux x64)
 
-Place archived client 1.2.2/1.2.3 and server 1.2.1/1.2.2 JARs under their `dist/releases/showcase-<side>-<version>/` directories. Verify their release checksums first. Run the full matrix with the exact two candidate files:
+The fixed lower bound is formal **1.2.6** on each side. Before its first release the matrix contains the current pair only. For every formally published client and server from 1.2.6 onward, verify its signed receipt and pin the SHA-256 of the side's `SHA256SUMS` file in `FORMAL` in [compat_matrix.py](<compat_matrix.py>). Keep those JARs and their manifests under `dist/releases/showcase-<side>-<version>/`. Update local tags and compare them with actual releases first. Development, LAN and candidate artifacts are excluded.
 
 ```sh
-python3 -B scripts/showcase-multiplayer/compat_matrix.py \
-  --client-v20 build/showcase-distributions/openysm-showcase-client-fabric-1.2.4+mc26.2.jar \
-  --server-v20 build/showcase-distributions/openysm-showcase-server-fabric-1.2.3+mc26.2-linux-x64.jar
+python3 -B -m unittest discover -s scripts/showcase-multiplayer -p 'test_*.py'
+python3 -B scripts/showcase-multiplayer/compat_matrix.py --client "$CLIENT" --server "$SERVER"
 ```
 
-Each pair uses a private loopback namespace, a new world and synthetic models. Tests cover publication, saved-body inspection, old-reader filtering, negotiated channel and notices where available, and OP4 save/stop. `--legacy-only` and `--candidate-only` are partial runs. Add every subsequent supported release without removing the intermediate pairs. Do not mix different embedded cores in a single JVM.
+Each case uses private TCP loopback, a fresh world, four LOOK v5 previews, three dense uploads and OP4 save/stop. Check the current pair plus every archived client against the current server and every archived server against the current client. This checks interoperability between processes. A co-installed LAN pair also needs identical embedded cores.
 
-### CFS pack verification
-
-Use the CFS instance `mods` directory as a read-only input. Each run copies the selected JAR bytes to a fresh directory, filters client/server-only and client-GUI dependency chains, and writes a SHA-256 manifest. The original launcher instance and its personal configuration are not copied or modified. CFS tests keep the zstdnet JAR but disable its port takeover and its extra listeners in the staged dedicated config. Use a fresh evidence destination per run.
+The following checks are **separate fallback tests**. Both directions must keep Public disabled without sending an appearance Hello.
 
 ```sh
-CFS="$HOME/.local/share/SJMCL/.minecraft/versions/洌泉/mods"
+python3 -B scripts/showcase-multiplayer/run.py --single-client --appearance-handshake older-server --mod "$CLIENT" --server-mod "$OLD_SERVER_JAR"
+python3 -B scripts/showcase-multiplayer/run.py --single-client --appearance-handshake newer-server --mod "$OLD_CLIENT_JAR" --server-mod "$SERVER"
+```
+
+### First-person items and effects
+
+```sh
+python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" --single-client --first-person --native
+python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" --single-client --first-person --native --hmi-mod "$HMI"
+python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" --single-client --first-person --native --hmi-mod "$HMI" --limit-catch-up
+```
+
+Each native run repeats all 29 stages after switching to the Java compatibility renderer in the same live client. Omit `--native` to exercise startup with no native library. A generated model in a private single-player world exercises specific and short IDs, tag and type priority, both hands, charged and cast states, maps, camera changes, toggles, attacks, aiming and guarding. The fixture counts actual item submissions, arm calls and effect meshes. It must observe the handover frames and rejects duplicated draws. HMI 6.0.1 submits both arms and may pass third-person item contexts to the first-person pass.
+
+With very slow software rendering, a full swing or handover can happen between frames. The default probe keeps normal client timing and reports a missed transition as a failure. To examine each pose separately, append `--limit-catch-up --timeout 1800`. The test client then advances up to two game ticks per frame during these stages only. It reports the number of frames it slowed down. The real-time clock, integrated server and rendering paths keep their usual behavior. This is a functional check of drawn poses. Do not treat it as a measurement of frame rate or real-time animation duration.
+
+### Liequan pack verification
+
+Use the 洌泉 instance `mods` directory as read-only input. The historical flag name `--cfs-mods` is retained. Each run copies the selected JAR bytes to a fresh directory, filters client/server-only and client-GUI dependency chains, and writes a SHA-256 manifest. The original launcher instance and its personal configuration are not copied or modified. Pack tests keep the zstdnet JAR but disable its port takeover and its extra listeners in the staged dedicated config. Use a fresh evidence destination per run.
+
+```sh
+LIEQUAN_MODS="$HOME/.local/share/SJMCL/.minecraft/versions/洌泉/mods"
+# Use an isolated copy with touhoulittlemaid-liequan and its dependencies enabled for maid tests.
+MAID_PACK=/absolute/path/to/isolated-liequan/mods
 # This instance currently declares Fabric Loader 0.20.1 and Fabric API 0.161.2+26.2.
-python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$CFS" --mod "$CLIENT" --server-mod "$SERVER" --native --release-smoke
+python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$LIEQUAN_MODS" --mod "$CLIENT" --server-mod "$SERVER" --native --release-smoke
 # Also toggle the real Tweakeroo free camera, look back at the Showcase body, then restore first person.
-python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$CFS" --mod "$CLIENT" --server-mod "$SERVER" --native --release-smoke --free-camera-smoke
-python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$CFS" --mod "$CLIENT" --server-mod "$SERVER" --native --maid-item-smoke
-python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$CFS" --mod "$CLIENT" --server-mod "$SERVER" --native --experience --bundled-models --model-motion
+python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$LIEQUAN_MODS" --mod "$CLIENT" --server-mod "$SERVER" --native --release-smoke --free-camera-smoke
+# With Liequan, Tweakeroo and Inventory Particles 5.1.0 enabled in the isolated pack, finish the item atlas before leaving.
+python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$MAID_PACK" --mod "$CLIENT" --server-mod "$SERVER" --native --release-smoke --free-camera-smoke --item-atlas --single-client --timeout 975
+python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$MAID_PACK" --mod "$CLIENT" --server-mod "$SERVER" --native --maid-item-smoke
+python3 -B scripts/showcase-multiplayer/run.py --cfs-mods "$LIEQUAN_MODS" --mod "$CLIENT" --server-mod "$SERVER" --native --experience --bundled-models --model-motion
 ```
 
-Add `--maid-resurrection` to `--maid-item-smoke` to check native death, the owner looting the film, and the registered altar recipe's output with both fresh and aged death timestamps. The fixture calls the registered recipe directly; it does not replay block placement or player altar interactions.
+`--item-atlas` requires the modded phase to start, batch item images and report completion. The vanilla phase alone cannot pass. A canceled phase, a failed render task or a frame still in use fails the check even if the client keeps running. This opt-in test relies on the English log markers in Inventory Particles 5.1.0. Keep the full client log with `--keep-work` when diagnosing a failure. The dedicated server must still save, and the client must exit normally within 30 seconds of the quit request.
 
-The latter two use a test-only action fixture in an ordinary dedicated server because XaeroLib needs the normal lifecycle. Production must not include fixture JARs. To create the exact per-side inputs without starting Minecraft, call [cfs_modpack.py](<cfs_modpack.py>) with `"$CFS" NEW_STAGING_DIRECTORY --mod "$CLIENT" --server-mod "$SERVER"`.
+Add `--maid-resurrection` to `--maid-item-smoke` to check native death, the owner looting the film, and the registered altar recipe's output with both fresh and aged death timestamps. The normal stop path verifies five queued saves, an expired record and a cross-dimension revival. The fixture calls the registered recipe directly and does not replay block placement or player altar interactions. With `--maid-crash-recovery`, the isolated JVM halts after the first restored entity is flushed and the second appearance is committed. The restart must recover the first pending look and leave the second record untouched without recreating its missing entity.
+
+Run `--maid-item-smoke --maid-storage-probe` separately for two clean restarts. A staged interrupted appearance write must recover after direct, minecart passenger and Nether storage. A photo and a maid box must not carry that recovery marker, even when they preserve the UUID. Pack login and free camera work without the maid mod. Only the Liequan Fabric ID enables maid integration.
+
+The maid and bundled motion modes use a test-only action fixture in an ordinary dedicated server because XaeroLib needs the normal lifecycle. Production must not include fixture JARs. To create the exact per-side inputs without starting Minecraft, call [cfs_modpack.py](<cfs_modpack.py>) with `"$LIEQUAN_MODS" NEW_STAGING_DIRECTORY --mod "$CLIENT" --server-mod "$SERVER"`.
 
 ```sh
 # Verify dedicated Fabric GameTest, three real TCP clients, and fixture controls.
 python3 -B scripts/showcase-multiplayer/run.py --bind-smoke
 
 # Suppress the initial four public appearance requests for one already connected client, then allow the retry.
-python3 -B scripts/showcase-multiplayer/run.py --appearance-handshake late-policy
+python3 -B scripts/showcase-multiplayer/run.py --single-client --appearance-handshake late-policy
+
+# Compare reload cost on two disposable dedicated servers, one at a time.
+python3 -B scripts/showcase-multiplayer/directory_cost.py --before "$OLD_SERVER_JAR" --after "$SERVER"
+
+# Withhold a directory acknowledgement, reload on the server, then release the old reply.
+# Exercise a three-fragment listing, demand loading, a failed scan and removal in one session.
+python3 -B scripts/showcase-multiplayer/run.py --single-client --native --appearance-handshake reload-directory \
+  --mod "$CLIENT" --server-mod "$SERVER"
 
 # Check that a different appearance generation keeps Public disabled and reports a missing channel.
-python3 -B scripts/showcase-multiplayer/run.py --appearance-handshake older-server \
+python3 -B scripts/showcase-multiplayer/run.py --single-client --appearance-handshake older-server \
   --server-mod "${OLD_SERVER_JAR:?Set OLD_SERVER_JAR to a historical server with an older appearance protocol}"
 
-# Verify native maid controls, runtime state, and persistence with a late third client.
-python3 -B scripts/showcase-multiplayer/run.py --native \
-  --maid-mod /absolute/path/touhoulittlemaid-fabric-1.0.24+mc26.2.jar
+# The next scenario requires three clients. Skip it on a machine limited to one or two.
+# LIEQUAN is the maid JAR, separate from the LIEQUAN_MODS directory.
+python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" --native \
+  --maid-mod "$LIEQUAN" --maid-config-api "$FORGE_CONFIG_API"
 
 # Replay the supplied source while standing, sitting, and returning from outside the camera.
-python3 -B scripts/showcase-multiplayer/run.py --native \
-  --maid-mod /absolute/path/touhoulittlemaid-fabric-1.0.24+mc26.2.jar \
+python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" --native --two-clients \
+  --maid-mod "$LIEQUAN" --maid-config-api "$FORGE_CONFIG_API" \
   --maid-model /absolute/path/model.ysm
 
 # Verify the persisted OP default appearance mode, explicit player choices and no implicit upload.
@@ -130,7 +233,6 @@ python3 -B scripts/showcase-multiplayer/run.py --player-cache --native --wan
 
 # Restart the same world normally and require the native library on all three clients.
 python3 -B scripts/showcase-multiplayer/run.py --restart-policy --native
-python3 -B scripts/showcase-multiplayer/run.py --migrate-policy --minimum-fabric --native
 
 # Four simultaneous producers and two observing clients, with repeated cold and warm model loads.
 python3 -B scripts/showcase-multiplayer/run.py --stress-rounds 12 --wan --native
@@ -161,16 +263,16 @@ The pressure scenario limits the real TCP fixture to six clients. Four explicit 
 
 The `--experience` scenario plays a looping action before the publisher dies and checks that the replacement entity starts without the old action on both observers. It rejects a play request sent from the death screen and tests a new finite action and a distant respawn. The scenario checks the selected model and texture from the first body submission. It also respawns a viewer, tests a revoked download and a late acknowledgement, checks a dimension round trip, uses the real picker, and verifies zero packing or upload on the retained appearance. `--picker-refresh` additionally verifies a rescan after adding, removing, and editing models while the live appearance stays in use.
 
-The restart variant exercises the server upload switch and the OP upload-size control, then verifies both settings after normal shutdown. It checks an offline saved owner in the OP list, verifies the retained model with a detached preview, and tests reconnect and revocation with new uploads disabled. `--migrate-policy` starts from the former byte-based TOML options and an explicitly closed switch, then tests re-enabling uploads through the active server configuration.
+The restart variant exercises the server upload switch and the OP upload-size control, then verifies both settings after normal shutdown. It checks an offline saved owner in the OP list, verifies the retained model with a detached preview, and tests reconnect and revocation with new uploads disabled.
 
-The maid variant uses the real Tsumugi server and clients. The real picker shows the applied model name while its cold LOOK pull is held. Both player and maid replacement scenarios measure old and new render submissions with the cold pull held and then released. The form replay exercises live configuration with persistence off. It publishes a real synthetic `.ysm` through the actual picker and checks the LOOK v5 header on upload, pull and the saved body. Applying the same approved player LOOK to an owned maid checks zero repacking and uploading, shared saved-body lifetime and warm observer loading. It verifies direct picker cards and texture-only changes, real Shift+Z, the owned maid's independent lock and gait, and an OP enabling animation persistence in the live server settings. It reads completed body submissions and decoded packets for the held terminal pose and typed roaming, numeric and authored string state. A third client joins after the hold expires. The owner, observer and dedicated JVMs restart, and the scenario checks the recovered pose and settings, 125 same-tracker ticks out of the camera, Tsumugi voice eligibility, independent hip and foot contact probes, native cake temptation, health input, and the role-specific filesystem paths.
+The maid variant uses the real Liequan server and clients. The real picker shows the applied model name while its cold LOOK pull is held. Both player and maid replacement scenarios measure old and new render submissions with the cold pull held and then released. The form replay exercises live configuration with persistence off. It publishes a real synthetic `.ysm` through the actual picker and checks the LOOK v5 header on upload, pull and the saved body. Applying the same approved player LOOK to an owned maid checks zero repacking and uploading, shared saved-body lifetime and warm observer loading. It verifies direct picker cards and texture-only changes, real Shift+Z, the owned maid's independent lock and gait, and an OP enabling animation persistence in the live server settings. It reads completed body submissions and decoded packets for the held terminal pose and typed roaming, numeric and authored string state. A third client joins after the hold expires. The owner, observer and dedicated JVMs restart, and the scenario checks the recovered pose and settings, 125 same-tracker ticks out of the camera, Liequan voice eligibility, independent hip and foot contact probes, native cake temptation, health input, and the role-specific filesystem paths.
 
-The harness runs on Linux loopback clients. Sound observations verify that the model audio player accepted and queued the stream and that Tsumugi's sound instance returned the expected eligibility.
+The harness runs on Linux loopback clients. Sound observations verify that the model audio player accepted and queued the stream and that Liequan's sound instance returned the expected eligibility.
 
 ## World-render LOD benchmark
 
 Launch one fresh dedicated server and one fresh viewer per mode. The viewer sees
-24 real Tsumugi maids sharing six opaque, deterministic public directory models.
+24 real Liequan maids sharing six opaque, deterministic public directory models.
 Only the crowd trigger is enabled in `geometry` mode, with a Quality ceiling. It applies
 to the nearby body too; the fixture requires all 24 body submissions and detects draws
 for their selected meshes on the requested backend in the steady window. Pose
@@ -182,7 +284,7 @@ namespace.
 ```sh
 for mode in off geometry; do
   python3 -B scripts/showcase-multiplayer/run.py --mod "$CLIENT" --server-mod "$SERVER" \
-    --maid-mod "$TSUMUGI" --maid-config-api "$FORGE_CONFIG_API" --native \
+    --maid-mod "$LIEQUAN" --maid-config-api "$FORGE_CONFIG_API" --native \
     --crowd-bench "$mode" --evidence-dir "evidence/lod-native-$mode" || break
 done
 ```

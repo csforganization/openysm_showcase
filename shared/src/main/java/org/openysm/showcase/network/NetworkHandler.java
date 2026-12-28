@@ -22,8 +22,11 @@ import java.util.List;
 
 public final class NetworkHandler {
 
-    public static final String VERSION = "2";
-    public static final Identifier CHANNEL_ID = Identifier.fromNamespaceAndPath(OpenYsmShowcase.MOD_ID, "directory_v2");
+    // The directory negotiates independently of public appearances. Both channels must
+    // change at the 1.2.6 boundary, including when the player only uses local models.
+    public static final String VERSION = "3";
+    public static final int MAX_DIRECTORY_PAYLOAD = 2 * 1024 * 1024;
+    public static final Identifier CHANNEL_ID = Identifier.fromNamespaceAndPath(OpenYsmShowcase.MOD_ID, "directory_v" + VERSION);
 
     private static final AttributeKey<Boolean> DIRECTORY_NEGOTIATED = AttributeKey.valueOf("openysm_showcase_directory_negotiated");
     private static final AttributeKey<Boolean> SERVER_VERSION_SENT = AttributeKey.valueOf("openysm_showcase_server_version_sent");

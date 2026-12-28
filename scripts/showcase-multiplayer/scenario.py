@@ -8,6 +8,7 @@ import random
 import struct
 import time
 import tomllib
+import uuid
 import zlib
 
 
@@ -17,8 +18,17 @@ CANCEL_PULL_ID = 1_000_001
 DEFAULT_UPLOAD_MB = 0
 FRAME_BYTES = 256 << 20
 DEFAULT_UPLOAD_BYTES = (DEFAULT_UPLOAD_MB << 20) or FRAME_BYTES
-PUBLIC_GENERATION = "20"
+PUBLIC_GENERATION = "21"
 LOW_UPLOAD_BYTES = 1 << 17
+
+
+def seed_saved_looks(server):
+    """A populated fixture represents a prior server, so it must have its own world identity."""
+    records = server / "world/openysm_showcase_server/saved-looks"
+    records.mkdir(parents=True)
+    with (records.parent / "server-scope").open("x", encoding="ascii") as identity:
+        identity.write(str(uuid.uuid4()))
+    return records
 
 
 def make_model(instance, name="showcase-fixture", with_action=False, storage="openysm_showcase_client", sound=None,
@@ -335,18 +345,18 @@ def run_experience(args, work, signals, watch, restart, marker, wait_for):
     make_model(fixture_server, name="server-reload-fixture", size=32,
                storage="openysm_showcase_server", source_dir="public-models")
     server("catalog-reload add")
-    server("catalog-scope added")
     wait("online clients receive the newly added model", lambda: all(
         get(role, "liveCatalogFixture") == "true" for role in (PUBLISHER, *VIEWERS)))
+    server("catalog-scope added")
     added = fixture_server / "config/openysm_showcase_server/public-models/server-reload-fixture"
     removed = work / "removed-server-reload-fixture"
     require(added.resolve(strict=True) == added and added.is_relative_to(work) and not removed.exists(),
             "Server reload fixture removal target is not isolated")
     added.rename(removed)
     server("catalog-reload remove")
-    server("catalog-scope removed")
     wait("online clients drop the removed model", lambda: all(
         get(role, "liveCatalogFixture") == "false" for role in (PUBLISHER, *VIEWERS)))
+    server("catalog-scope removed")
     require((server_root / "authorized-models/server-auth-fixture/main.json").is_file(),
             "The ignored server model source was altered or removed")
     require((work / PUBLISHER / "config/openysm_showcase_client/models/authorized/retired-client-fixture/main.json").is_file(),
@@ -2120,8 +2130,7 @@ def run_local_model(args, work, signals, watch, marker, wait_for):
 def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, restart, marker, wait_for):
     roles = (PUBLISHER, *VIEWERS)
     ordinary, staff = VIEWERS
-    global_config = work / "server/config/openysm_showcase_server-server.toml"
-    config = work / "server/world/serverconfig" / global_config.name if args.migrate_policy else global_config
+    config = work / "server/config/openysm_showcase_server-server.toml"
 
     def state(role):
         path = signals / f"state-{role}"
@@ -2143,7 +2152,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
     hard_cap = FRAME_BYTES
     fields = ("uploadsGlobal", "uploadWindow", "pullsPerClient", "pullsGlobal")
     config_fields = ("UploadsGlobal", "UploadWindow", "PullsPerClient", "PullsGlobal")
-    defaults, migrated, edited = (4, 4, 2, 16), (3, 2, 1, 5), (6, 5, 3, 24)
+    defaults, edited = (4, 4, 2, 16), (6, 5, 3, 24)
     expiry_days, maid_expiry_days = 14, 1
 
     def policy_matches(peers, packed, allow, knobs):
@@ -2243,21 +2252,10 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
         action(f"local {stage}", staff)
         await_state("ordinary test peer returned to Local", lambda: get(staff, "clientMode") == "LOCAL")
 
-    initial_mb, initial_allow, initial_knobs = (0.75, False, migrated) if args.migrate_policy else (DEFAULT_UPLOAD_MB, True, defaults)
-    check_policy("initial", initial_mb, initial_allow, initial_knobs)
-    await_state("server reads the default or explicitly migrated upload switch", lambda: uploads_active(initial_allow))
+    check_policy("initial", DEFAULT_UPLOAD_MB, True, defaults)
+    await_state("server reads the default upload switch", lambda: uploads_active(True))
     scope, address = (get(PUBLISHER, key) for key in ("serverScope", "serverAddress"))
     action("stage")
-    if args.migrate_policy:
-        fallback = tomllib.loads(global_config.read_text())["showcase"]
-        require(fallback["MaxUploadMB"] == 1.0 and fallback["AllowUploads"] is False
-                and tuple(fallback[key] for key in config_fields) == migrated,
-                "Global fallback cap, upload switch or transfer knobs were not preserved")
-        upload_denied("migrated-switch")
-        require(not server_bodies(), "An upload was saved despite the closed switch")
-        set_uploads(True)
-        check_policy("migrated-reload", initial_mb, True, initial_knobs)
-        note("The legacy world override took precedence, converted 786432 bytes to 0.75 MB, and retained the upload switch and four non-default transfer settings.")
     action("public", PUBLISHER)
     await_state("ordinary publisher starts with public default", lambda: get(PUBLISHER, "publisherKind") == "DEFAULT")
     action("select pre-restart", PUBLISHER)
@@ -2271,7 +2269,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
             "Ordinary publisher did not send the full fixture above the forthcoming cap")
 
     set_uploads(False)
-    check_policy("closed-reload", initial_mb, False, initial_knobs)
+    check_policy("closed-reload", DEFAULT_UPLOAD_MB, False, defaults)
     upload_denied("closed-switch")
     require(server_bodies() == [old_body] and get(PUBLISHER, "publisherSha") == digest,
             "Closing the upload switch changed the approved appearance")
@@ -2285,7 +2283,7 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
     action("admin-open cap", staff)
     await_state("transfer settings belong to a loaded administration page", lambda:
                 get(staff, "roster") == f"Publisher:true:CUSTOM:{model}")
-    open_limits("before-edit", initial_mb, False, initial_knobs)
+    open_limits("before-edit", DEFAULT_UPLOAD_MB, False, defaults)
     screenshot("transfer-limits")
     save_limits("max-cap", 128, True, edited)
     save_limits("disabled-cap", 0, True, edited)
@@ -2361,20 +2359,16 @@ def run_restart_policy(args, work, signals, watch, reboot, rejoin_publisher, res
     require(world_scope.read_text() == scope, "Server scope does not match its existing world file")
 
     (owner_record,) = old_body.parent.glob("*.json")
-    allowed_names = {PUBLISHER, owner_record.stem} if args.migrate_policy else {PUBLISHER}
 
     def offline_row_name():
         name, sep, details = get(staff, "roster").partition(":")
-        return name if sep and name in allowed_names and details == f"false:CUSTOM:{model}" else ""
+        return name if sep and name == PUBLISHER and details == f"false:CUSTOM:{model}" else ""
 
     def age_record_while_permanent():
         record = json.loads(owner_record.read_text())
         require(record.get("lastOnlineMillis", 0) > 0, "Fixture must record the player's online activity")
         # Simulate inactivity without touching the runtime clock or the user's saves.
         record["lastOnlineMillis"] -= 30 * 86_400_000
-        if args.migrate_policy:
-            # A legacy record and its vanilla name cache may both lack the display name.
-            require(record.pop("name") == PUBLISHER, "Fixture saved record lacks the publisher name")
         owner_record.write_text(json.dumps(record), encoding="utf-8")
 
     signals, watch = reboot(age_record_while_permanent)
@@ -2898,6 +2892,7 @@ def make_maid_models(instance, sound):
 
 def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, marker, wait_for):
     owner, observer = PUBLISHER, VIEWERS[0]
+    initial_peers = (owner,) if args.single_client and args.maid_item_smoke else (owner, observer)
 
     def note(message):
         with (work / "scenario.txt").open("a", encoding="utf-8") as report:
@@ -2971,7 +2966,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     wait("current peers negotiate initial Vanilla maids and Local players", lambda: all(
         get(role, "policy") == "true" and get(role, "operator") == "false"
         and get(role, "protocolGeneration") == PUBLIC_GENERATION and get(role, "defaultMaidMode") == "VANILLA"
-        and get(role, "defaultMode") == "LOCAL" and get(role, "persistActions") == "false" for role in (owner, observer)))
+        and get(role, "defaultMode") == "LOCAL" and get(role, "persistActions") == "false" for role in initial_peers))
     config = work / "server/config/openysm_showcase_server-server.toml"
     initial_config = tomllib.loads(config.read_text())["showcase"]
     require(initial_config["DefaultMaidAppearanceMode"] == "VANILLA" and initial_config["DefaultAppearanceMode"] == "LOCAL"
@@ -2985,8 +2980,8 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
 
     try:
         server("maid-stage")
-        wait("both clients are on the staging platform", lambda: all(
-            get(role, "onStage") == "true" for role in (owner, observer)))
+        wait("initial clients are on the staging platform", lambda: all(
+            get(role, "onStage") == "true" for role in initial_peers))
         client(owner, "maid-creative-item")
         slot = signals / "maid-creative-slot"
         def creative_item_synced():
@@ -2996,10 +2991,11 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
         client(owner, "maid-creative-confirm")
         note("Creative hotbar update accepted touhou_little_maid:smart_slab_empty on the dedicated server; client remained in PLAY.")
         if args.maid_item_smoke:
-            for role in (owner, observer):
+            for role in initial_peers:
                 expected = ("libjf" if role == owner else "control") if args.maid_libjf else "any"
                 client(role, f"maid-display {expected}")
                 note(f"{role} ({expected}): statue, garage kit and normal maid passed fresh and cached extraction.")
+                note((signals / f"maid-tool-{role}").read_text())
             return
         server("maid-spawn")
         wait("both ordinary clients track and render the two nearby native maids", lambda: all(
@@ -3167,7 +3163,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
     require(tuple(get(observer, f"draw{i}") for i in (0, 1)) == original[observer]
             and model_work(owner) == model_work(observer) == (0, 0, 0, 0, 0),
             "Local card selection leaked a model or prepared a transfer")
-    note("Generation 15 started in Vanilla for maids and Local for players. A Vanilla card retained the private look while both clients drew the native body. Switching to Local revealed it and further card presses changed it directly with zero packing or transfer.")
+    note(f"Generation {PUBLIC_GENERATION} started in Vanilla for maids and Local for players. A Vanilla card retained the private look while both clients drew the native body. Switching to Local revealed it and further card presses changed it directly with zero packing or transfer.")
 
     def sample_roll(role, description, low, high, *, sitting=False, moving=False, covered=None):
         observation = []
@@ -3713,7 +3709,7 @@ def run_maid(args, work, signals, watch, reboot, restart, join_late_viewer, mark
             for probe, expected in (("roaming", 17), ("number", 23), ("string", 1)))
     wait("typed roaming, plain numeric timeline and string config reach actual rendered probes", lambda:
          all(typed_pose(role) for role in peers))
-    note(f"Wire v15 decoded roaming and plain numeric writes as numbers and the authored radio as a string. "
+    note(f"Wire v{PUBLIC_GENERATION} decoded roaming and plain numeric writes as numbers and the authored radio as a string. "
          f"Observer {observer} rendered 17, 23 and cobalt for maid {maid_uuids[0]} and received {get(observer, 'values0')}.")
 
     def sync_drawn(role):

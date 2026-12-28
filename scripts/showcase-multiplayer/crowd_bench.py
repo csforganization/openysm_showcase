@@ -4,7 +4,7 @@ import json
 import math
 import uuid
 
-from scenario import make_model, require
+from scenario import make_model, require, seed_saved_looks
 
 
 BODIES = 24
@@ -61,8 +61,7 @@ def stage_crowd(server, client, mode, verify_motion=False, texture_size=256, mes
         if verify_motion and i == 3:
             animations["sit"] = {"loop": True, "animation_length": 4, "bones": sit_pose}
         (folder / "main.animation.json").write_text(json.dumps({"format_version": "1.8.0", "animations": animations}), encoding="utf-8")
-    records = server / "world/openysm_showcase_server/saved-looks"
-    records.mkdir(parents=True)
+    records = seed_saved_looks(server)
     for index, subject in enumerate(subjects):
         (records / f"maid-{subject}.json").write_text(json.dumps({
             "model": f"crowd-{index % MODELS}", "texture": "surface", "maidMode": "PUBLIC",

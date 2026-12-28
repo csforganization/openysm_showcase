@@ -37,9 +37,10 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
 
-/** Test-only marker: compare ordinary world reload with native Tsumugi item storage. */
+/** Test-only marker: compare ordinary world reload with native Liequan item storage. */
 public final class CfsMaidStorageFixture {
     private static final Identifier MARKER_ID = Identifier.parse("openysm_showcase_test:maid_storage_probe");
+    private static final String RECOVERY_KEY = "openysm_showcase_server:maid_recovery";
     private static final String WORLD_KEY = "openysm_showcase_test:region_only";
     private static final AttachmentType<String> WRITE_PROOF = AttachmentRegistry.create(Identifier.parse(WORLD_KEY));
     private static final Set<UUID> WRITTEN_PROOFS = new HashSet<>(); // test server thread only
@@ -58,9 +59,7 @@ public final class CfsMaidStorageFixture {
     private CfsMaidStorageFixture() {}
 
     static void register() {
-        var version = FabricLoader.getInstance().getModContainer("touhou_little_maid").orElseThrow()
-                .getMetadata().getVersion().getFriendlyString();
-        require(version.equals("1.0.24+mc26.2"), "Storage fixture requires Tsumugi 1.0.24+mc26.2");
+        require(FabricLoader.getInstance().isModLoaded("touhoulittlemaid-liequan"), "Storage fixture requires Liequan");
         Signals.write("maid-storage-writer", WRITER.toString());
     }
 
@@ -115,7 +114,9 @@ public final class CfsMaidStorageFixture {
         var owner = owner(server);
         UUID previousWriter = UUID.fromString(ids[7]);
         require(!WRITER.equals(previousWriter), "Reload must run in a different JVM");
-        var report = new StringBuilder("CFS Tsumugi 1.0.24+mc26.2; normal world reload, writer ")
+        var version = FabricLoader.getInstance().getModContainer("touhoulittlemaid-liequan").orElseThrow()
+                .getMetadata().getVersion().getFriendlyString();
+        var report = new StringBuilder("CFS Liequan ").append(version).append(" normal world reload, writer ")
                 .append(previousWriter).append(", reader ").append(WRITER).append(".\n");
         var paths = List.of("control", "slab", "photo", "mounted");
         for (int i = 0; i < paths.size(); i++) {
@@ -127,6 +128,7 @@ public final class CfsMaidStorageFixture {
             }
             boolean mounted = path.equals("mounted");
             boolean carriedByItem = path.equals("slab") || path.equals("photo");
+            CfsResurrectionFixture.checkStorageRetry(server, uuid, carriedByItem);
             RegionProof region = ((AttachmentTarget) maid).getAttached(READ_PROOF);
             require(carriedByItem ? region == null : new RegionProof(previousWriter, path).equals(region),
                     "Unexpected world-only proof for " + path + ": " + region);
@@ -142,6 +144,8 @@ public final class CfsMaidStorageFixture {
                             : " retained both markers on direct world reload.\n");
         }
         checkDestination(level, nether, owner, UUID.fromString(ids[6]), previousWriter, report);
+        CfsResurrectionFixture.checkStorageRetry(server, UUID.fromString(ids[6]), false);
+        report.append("Recovery committed for control, minecart and Nether. Same-UUID photo and slab stayed pending.\n");
         Signals.write("maid-storage-report", report.toString());
         return true;
     }
@@ -197,6 +201,7 @@ public final class CfsMaidStorageFixture {
         maid.setPersistenceRequired();
         ((AttachmentTarget) maid).setAttached(MARKER, proof);
         ((AttachmentTarget) maid).setAttached(WRITE_PROOF, proof);
+        CfsResurrectionFixture.stageStorageRetry(level, maid, owner);
         require(level.addFreshEntity(maid) && !((EntityLoadData) maid).isLoadedFromDisk(), "Expected a fresh maid spawn");
         return maid;
     }
@@ -206,7 +211,7 @@ public final class CfsMaidStorageFixture {
         for (var copy : List.of(item, item.copy())) {
             var tag = storedData(copy);
             require(proof.equals(tag.getCompoundOrEmpty(AttachmentTarget.NBT_ATTACHMENT_KEY).getStringOr(MARKER_ID.toString(), ""))
-                            && !tag.contains(WORLD_KEY),
+                            && !tag.contains(WORLD_KEY) && !tag.contains(RECOVERY_KEY),
                     "Expected the " + proof + " item to contain only the generic marker");
         }
         owner.setItemInHand(HAND, item);
@@ -290,7 +295,7 @@ public final class CfsMaidStorageFixture {
             if (!(item.get(component) instanceof CustomData data)) throw new IllegalStateException("Missing native maid item data");
             return data.copyTag();
         } catch (ReflectiveOperationException failure) {
-            throw new IllegalStateException("Could not inspect Tsumugi's item data component", failure);
+            throw new IllegalStateException("Could not inspect Liequan's item data component", failure);
         }
     }
 

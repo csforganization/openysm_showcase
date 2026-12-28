@@ -1,10 +1,7 @@
 package org.openysm.showcase.audio;
 
 import org.openysm.showcase.client.model.ModelAssembly;
-import org.openysm.showcase.util.ResourceCleanupHelper;
 import com.mojang.blaze3d.systems.RenderSystem;
-import it.unimi.dsi.fastutil.ints.IntArrayList;
-import net.minecraft.client.Minecraft;
 
 import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.UnsupportedAudioFileException;
@@ -12,66 +9,75 @@ import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.util.IdentityHashMap;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.WeakHashMap;
 
-public class AudioStreamCache {
+public final class AudioStreamCache {
+    // Accessed only by the render thread. No asynchronous cleanup of a replaced provider.
+    private static final WeakHashMap<ModelAssembly, WeakReference<CachedAudioStreamProvider>> providers = new WeakHashMap<>();
 
-    private static final IdentityHashMap<ModelAssembly, WeakReference<CachedAudioStreamProvider>> providerCache = new IdentityHashMap<>();
+    private AudioStreamCache() {}
 
-    private static final Object LOCK = new Object();
-
-    public static IAudioStreamProvider getOrCreateProvider(ModelAssembly renderContext) {
-        CachedAudioStreamProvider existingProvider;
+    public static IAudioStreamProvider getOrCreateProvider(ModelAssembly model) {
         RenderSystem.assertOnRenderThread();
-        WeakReference<CachedAudioStreamProvider> weakReference = providerCache.get(renderContext);
-        if (weakReference != null && (existingProvider = weakReference.get()) != null) {
-            return existingProvider;
+        var ref = providers.get(model);
+        var provider = ref == null ? null : ref.get();
+        if (provider == null) {
+            provider = new CachedAudioStreamProvider();
+            providers.put(model, new WeakReference<>(provider));
         }
-        CachedAudioStreamProvider newProvider = new CachedAudioStreamProvider();
-        ResourceCleanupHelper.registerCleanup(newProvider, renderContext, it -> {
-            Minecraft.getInstance().execute(() -> {
-                providerCache.remove(it);
-            });
-        });
-        providerCache.put(renderContext, new WeakReference<>(newProvider));
-        return newProvider;
+        return provider;
     }
 
-    public static class CachedAudioStreamProvider implements IAudioStreamProvider {
+    public static final class CachedAudioStreamProvider implements IAudioStreamProvider {
+        // Includes clips that are still playing for the first time. Larger sets simply stream.
+        static final int MAX_PCM_BYTES = 4 << 20;
+        private final IdentityHashMap<AudioTrackData, CachedAudioEntry> entries = new IdentityHashMap<>();
+        private int reservedBytes;
 
-        private final ConcurrentHashMap<AudioTrackData, CachedAudioEntry> cachedEntries = new ConcurrentHashMap<>();
+        CachedAudioStreamProvider() {}
 
-        private final ConcurrentHashMap<AudioTrackData, Object> pendingTracks = new ConcurrentHashMap<>();
-
-        CachedAudioStreamProvider() {
-        }
-
-        public void cacheAudioData(AudioTrackData trackData, ByteBuffer byteBuffer, IntArrayList intArrayList) {
-            this.cachedEntries.put(trackData, new CachedAudioEntry(byteBuffer, new AudioFormat(trackData.getSampleRate(), 16, 1, true, false), intArrayList));
-            this.pendingTracks.remove(trackData);
+        synchronized void finish(AudioTrackData track, ByteBuffer pcm, boolean complete) {
+            if (complete && pcm.position() > 0) {
+                entries.put(track, new CachedAudioEntry(pcm.flip(), new AudioFormat(track.getSampleRate(), 16, 1, true, false)));
+            } else {
+                entries.remove(track);
+                reservedBytes -= pcm.capacity();
+            }
         }
 
         @Override
-        public IAudioStreamSupport createAudioStream(AudioTrackData trackData) throws UnsupportedAudioFileException, IOException {
-            AudioCacheBuilder cacheBuilder;
-            CachedAudioEntry audioEntry = this.cachedEntries.get(trackData);
-            if (audioEntry != null) {
-                return new SeekableAudioStream(audioEntry.audioData.duplicate(), audioEntry.seekPositions, audioEntry.audioFormat);
+        public IAudioStreamSupport createAudioStream(AudioTrackData track) throws UnsupportedAudioFileException, IOException {
+            var data = track.getData();
+            int rate = track.getSampleRate();
+            if (data == null || rate <= 0) throw new UnsupportedAudioFileException("Missing audio or invalid sample rate");
+            AudioCacheBuilder builder = null;
+            synchronized (this) {
+                var entry = entries.get(track);
+                if (entry != null) return new SeekableAudioStream(entry.pcm.duplicate(), entry.format);
+
+                long frames = track.getDuration();
+                if (frames > 0 && frames < 5L * rate && frames <= (MAX_PCM_BYTES - reservedBytes) / 2
+                        && !entries.containsKey(track)) {
+                    int capacity = (int) frames * 2;
+                    builder = new AudioCacheBuilder(this, track, capacity);
+                    reservedBytes += capacity;
+                    entries.put(track, null); // Only the first reader can populate this entry.
+                }
             }
-            if (trackData.getDuration() / trackData.getSampleRate() <= 4 && !this.pendingTracks.contains(trackData)) {
-                cacheBuilder = new AudioCacheBuilder(this, trackData);
-                this.pendingTracks.put(trackData, AudioStreamCache.LOCK);
-            } else {
-                cacheBuilder = null;
+            boolean opened = false;
+            try {
+                IAudioStreamSupport stream = switch (track.getCodec()) {
+                    case VORBIS -> new OggVorbisAudioStream(data.duplicate(), builder);
+                    case OPUS -> new OggOpusAudioStream(data.duplicate(), builder);
+                    default -> throw new UnsupportedAudioFileException();
+                };
+                opened = true;
+                return stream;
+            } finally {
+                if (!opened && builder != null) builder.cancel();
             }
-            return switch (trackData.getCodec()) {
-                case VORBIS -> new OggVorbisAudioStream(trackData.getData(), cacheBuilder);
-                case OPUS -> new OggOpusAudioStream(trackData.getData(), cacheBuilder);
-                default -> throw new UnsupportedAudioFileException();
-            };
         }
 
-        private record CachedAudioEntry(ByteBuffer audioData, AudioFormat audioFormat, IntArrayList seekPositions) {
-        }
+        private record CachedAudioEntry(ByteBuffer pcm, AudioFormat format) {}
     }
 }

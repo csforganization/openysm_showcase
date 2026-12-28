@@ -60,14 +60,14 @@ public final class ShowcaseClient {
         ClientPlayNetworking.registerGlobalReceiver(BotPolicy.TYPE, (packet, context) -> {
             Session session = current;
             if (session != null && session.sender == context.responseSender() && session.live()
-                    && session.accepts(Dialect.CURRENT) && session.usablePolicy() != null) {
+                    && session.helloAttempts > 0 && session.usablePolicy() != null) {
                 session.defaultBotMode = packet.mode();
             }
         });
         ClientPlayNetworking.registerGlobalReceiver(BotTarget.TYPE, (target, context) -> {
             Session session = current;
             if (session == null || session.sender != context.responseSender() || !session.live()
-                    || !session.accepts(Dialect.CURRENT) || session.usablePolicy() == null) return;
+                    || session.helloAttempts == 0 || session.usablePolicy() == null) return;
             session.syncLevel();
             if (session.maids == null) session.maids = new ShowcaseMaidClient(TRANSFERS, session,
                     session.client, session::usablePolicy, session.address, session.self);
@@ -76,21 +76,7 @@ public final class ShowcaseClient {
         ClientPlayNetworking.registerGlobalReceiver(ToClient.TYPE, (packet, context) -> {
             Session session = current;
             if (session != null && session.sender == context.responseSender() && session.live()
-                    && session.transportEligible() && session.accepts(Dialect.CURRENT)) {
-                session.receive(packet.message());
-            }
-        });
-        ClientPlayNetworking.registerGlobalReceiver(V19ToClient.TYPE, (packet, context) -> {
-            Session session = current;
-            if (session != null && session.sender == context.responseSender() && session.live()
-                    && session.transportEligible() && session.accepts(Dialect.V19)) {
-                session.receive(packet.message());
-            }
-        });
-        ClientPlayNetworking.registerGlobalReceiver(V17ToClient.TYPE, (packet, context) -> {
-            Session session = current;
-            if (session != null && session.sender == context.responseSender() && session.live()
-                    && session.transportEligible() && session.accepts(Dialect.V17)) {
+                    && session.transportEligible() && session.helloAttempts > 0) {
                 session.receive(packet.message());
             }
         });
@@ -232,7 +218,6 @@ public final class ShowcaseClient {
     public static String compatibilityStatus() {
         Session session = current;
         if (session == null || !session.live() || session.usablePolicy() == null) return "";
-        if (session.dialect != Dialect.CURRENT) return "compat_previous";
         return session.newerServerVersion > VERSION ? "compat_newer" : "";
     }
 
@@ -241,7 +226,7 @@ public final class ShowcaseClient {
         Session session = current;
         if (session == null || !session.transportEligible() || !session.live()) return "unavailable";
         if (session.policy != null) return "";
-        if (session.dialect() == null) return session.newerServerVersion() > VERSION
+        if (!ClientPlayNetworking.canSend(ToServer.TYPE)) return session.newerServerVersion() > VERSION
                 ? "appearance_server_newer" : "appearance_channel_missing";
         return session.helloAttempts < HELLO_FAST_ATTEMPTS ? "appearance_handshake" : "appearance_no_reply";
     }
@@ -294,7 +279,7 @@ public final class ShowcaseClient {
                 expected.maidDeathLookExpiryDays(), maidDeathLookExpiryDays);
         if (expectedBotMode == null) return session.sendManagerRequest(requestId, change);
         if (requestId == 0 || defaultBotMode == null || !session.canSendOnTransport()
-                || !session.accepts(Dialect.CURRENT) || !ClientPlayNetworking.canSend(BotSettings.TYPE)) return 0;
+                || session.helloAttempts == 0 || !ClientPlayNetworking.canSend(BotSettings.TYPE)) return 0;
         session.sender.sendPacket(new BotSettings(expectedBotMode, defaultBotMode, change));
         return session.trackManagerRequest(requestId);
     }
@@ -463,10 +448,9 @@ public final class ShowcaseClient {
             } else if (session.canCosmetics() && !configuration) {
                 session.queueValues(values);
             } else if (session.mode == Mode.LOCAL && session.preparePrivatePlayer()) {
-                var merged = new HashMap<String, Object>(session.privatePlayback.values());
-                merged.putAll(values);
-                if (merged.size() <= MAX_VALUES && !merged.equals(session.privatePlayback.values())) {
-                    session.privatePlayback = session.privatePlayback.withValues(Map.copyOf(merged));
+                var merged = mergeValues(session.privatePlayback.values(), values);
+                if (merged != null && merged != session.privatePlayback.values()) {
+                    session.privatePlayback = session.privatePlayback.withValues(merged);
                     session.savePrivatePlayer();
                 }
                 return true;
@@ -535,7 +519,7 @@ public final class ShowcaseClient {
         private int selectAttempts;
         private int helloAttempts;
         private long nextHello;
-        private @Nullable Dialect dialect;
+        private @Nullable String cacheScope;
         private int newerServerVersion;
         private boolean preview;
         private @Nullable Source ownSource;
@@ -593,28 +577,7 @@ public final class ShowcaseClient {
         }
 
         private boolean canSendOnTransport() {
-            return live() && transportEligible() && (dialect == null ? dialect() != null
-                    : ClientPlayNetworking.canSend(typeFor(dialect)));
-        }
-
-        private @Nullable Dialect dialect() {
-            if (dialect != null) return dialect;
-            if (ClientPlayNetworking.canSend(ToServer.TYPE)) return Dialect.CURRENT;
-            if (ClientPlayNetworking.canSend(V19ToServer.TYPE)) return Dialect.V19;
-            if (ClientPlayNetworking.canSend(V17ToServer.TYPE)) return Dialect.V17;
-            return null;
-        }
-
-        private static net.minecraft.network.protocol.common.custom.CustomPacketPayload.Type<?> typeFor(Dialect dialect) {
-            return switch (dialect) {
-                case CURRENT -> ToServer.TYPE;
-                case V19 -> V19ToServer.TYPE;
-                case V17 -> V17ToServer.TYPE;
-            };
-        }
-
-        private boolean accepts(Dialect incoming) {
-            return dialect == incoming;
+            return live() && transportEligible() && ClientPlayNetworking.canSend(ToServer.TYPE);
         }
 
         private int newerServerVersion() {
@@ -644,19 +607,11 @@ public final class ShowcaseClient {
 
         @Override public boolean send(Request request) {
             if ((!(request instanceof Hello) && policy == null) || !canSendOnTransport()) return false;
-            Dialect selected = dialect();
-            dialect = selected;
-            if (selected == Dialect.V17) sender.sendPacket(new V17ToServer(request));
-            else if (selected == Dialect.V19) sender.sendPacket(new V19ToServer(request));
-            else sender.sendPacket(new ToServer(request));
+            sender.sendPacket(new ToServer(request));
             return true;
         }
         @Override public long tickNow() { return clock; }
-        @Override public String scope() {
-            String endpoint = remoteConnection ? address : "integrated";
-            return policy == null || endpoint == null ? null : policy.serverScope() + "|" + endpoint;
-        }
-        @Override public Dialect uploadDialect() { return dialect; }
+        @Override public String scope() { return cacheScope; }
         @Override public Limits limits() { return policy.limits(); }
         @Override public boolean valid(ShowcaseClientTransfers.Wanted wanted) {
             if (!live() || level == null || level != client.level) return false;
@@ -673,7 +628,7 @@ public final class ShowcaseClient {
             if (wanted.maid()) return maids != null && maids.canStart(wanted);
             if (!valid(wanted)) return false;
             if (wanted.inspectionId() != 0 || wanted.owner().equals(self)) return true;
-            return canRequest(references.get(wanted.owner()));
+            return recentlySeen(references.get(wanted.owner()));
         }
 
         private @Nullable Player trackedPlayer(UUID id) {
@@ -686,9 +641,9 @@ public final class ShowcaseClient {
                     && trackedPlayer(ref.appearance.player()) == ref.entity && canSee(client, ref.entity);
         }
 
-        private boolean canRequest(Ref ref) {
+        private boolean recentlySeen(Ref ref) {
             // A newly paired entity can render before Minecraft applies its newest metadata.
-            return renderable(ref) && ref.seen >= ref.received + INITIAL_VIEW_TICKS && clock - ref.seen <= VIEW_GRACE;
+            return ref.seen >= ref.received + INITIAL_VIEW_TICKS && clock - ref.seen <= VIEW_GRACE;
         }
         private static boolean matches(ShowcaseClientTransfers.Wanted wanted, Appearance look) {
             return look != null && wanted.revision() == look.revision() && wanted.hash().equals(look.sha256())
@@ -760,7 +715,7 @@ public final class ShowcaseClient {
             if (policy != null || clock < nextHello || !send(new Hello(ClientOnlyMode.isForced(), MaidIntegration.supported()))) return;
             helloAttempts++;
             if (helloAttempts == HELLO_FAST_ATTEMPTS + 1) {
-                OpenYsmShowcase.LOGGER.warn("[Showcase] No policy received on appearance_v{} yet. Retrying at a lower rate.", dialect.version());
+                OpenYsmShowcase.LOGGER.warn("[Showcase] No policy received on appearance_v{} yet. Retrying at a lower rate.", VERSION);
             }
             nextHello = clock + (helloAttempts < HELLO_FAST_ATTEMPTS ? HELLO_FAST_INTERVAL : HELLO_RETRY_INTERVAL);
         }
@@ -1122,6 +1077,16 @@ public final class ShowcaseClient {
                 case Policy incoming -> acceptPolicy(incoming);
                 case Appearance look -> acceptAppearance(look);
                 case AppearanceState patch -> acceptState(patch);
+                case ValueChanges changes -> {
+                    if (changes.controlled()) {
+                        if (maids != null) maids.receive(changes);
+                    } else if (changes.subject().equals(self)) {
+                        if (own != null && own.intent() == intent) own = changes.apply(own);
+                    } else {
+                        Ref ref = references.get(changes.subject());
+                        if (ref != null) ref.appearance = changes.apply(ref.appearance);
+                    }
+                }
                 case ModelEvent event -> acceptModelEvent(event);
                 case FormAction action -> acceptFormAction(action);
                 case Gone gone -> {
@@ -1203,6 +1168,8 @@ public final class ShowcaseClient {
             }
             if (!first) return;
             newerServerVersion();
+            String endpoint = remoteConnection ? address : "integrated";
+            cacheScope = endpoint == null ? null : incoming.serverScope() + "|" + endpoint;
             String scope = scope();
             UUID account = client.getUser().getProfileId();
             if (scope != null && account != null) {
@@ -1535,11 +1502,10 @@ public final class ShowcaseClient {
                 if (selected != null && selected.look() != null && inspectionLocalAssembly(selected.look()) == null) {
                     want(selected.look(), -3, true, selected.id);
                 }
-                for (var entry : references.entrySet()) {
-                    Ref ref = entry.getValue();
+                for (Ref ref : references.values()) {
                     if (ref.seen < 0 || !renderable(ref)) continue;
                     ref.distance = client.player.distanceToSqr(ref.entity);
-                    boolean recentlySeen = canRequest(ref);
+                    boolean recentlySeen = recentlySeen(ref);
                     // Keep a decoded body while its observed entity remains paired and eligible.
                     // Offscreen demand never starts a disk probe or a body pull.
                     if (recentlySeen || TRANSFERS.assembly(ref.appearance) != null) {
@@ -1562,7 +1528,11 @@ public final class ShowcaseClient {
 
         private void keepDisplayed(Player player, Appearance latest, double distance, boolean protect) {
             var applied = ShowcaseModels.applied(player);
-            if (applied == null || applied.sha256().isEmpty() || TRANSFERS.assembly(applied) == null) return;
+            if (applied == null || applied.sha256().isEmpty()) return;
+            var retained = wanted.bodies().get(applied.sha256());
+            if (applied.sha256().equals(latest.sha256()) && retained != null
+                    && retained.packed() == applied.packedBytes() && retained.unpacked() == applied.unpackedBytes()) return;
+            if (TRANSFERS.assembly(applied) == null) return;
             if (protect && !latest.sha256().equals(applied.sha256())) wanted.holdForReplacement(applied.sha256(), latest.sha256());
             wanted.add(new ShowcaseClientTransfers.Wanted(applied.player(), applied.revision(),
                     applied.sha256(), applied.packedBytes(), applied.unpackedBytes(), distance, false, 0));

@@ -1,5 +1,6 @@
 package org.openysm.showcase;
 
+import org.openysm.showcase.event.CommonEvent;
 import org.openysm.showcase.util.obfuscate.Keep;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -20,7 +21,7 @@ public class OpenYsmShowcase {
 
     @Keep
     public static boolean isAvailable() {
-        return true; // Java rendering is available without the optional native library.
+        return CommonEvent.storageReady(); // Native rendering remains optional.
     }
 
     public static boolean isOnAndroid() {

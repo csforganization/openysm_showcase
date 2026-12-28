@@ -5,35 +5,20 @@ import org.openysm.showcase.capability.ModelInfoCapability;
 import org.openysm.showcase.model.export.ExportResult;
 import org.openysm.showcase.config.ServerConfig;
 import org.openysm.showcase.mixin.ConnectionAccessor;
-import org.openysm.showcase.model.format.ServerAnimationInfo;
 import org.openysm.showcase.model.format.ServerModelData;
-import org.openysm.showcase.model.format.ServerModelInfo;
 import org.openysm.showcase.model.format.ServerPackInfo;
 import org.openysm.showcase.network.NetworkHandler;
-import org.openysm.showcase.network.message.S2CCatalogPart;
 import org.openysm.showcase.network.message.C2SCatalogRequest;
+import org.openysm.showcase.network.message.C2SModelSyncPayload;
 import org.openysm.showcase.network.message.S2CModelSyncPayload;
 import org.openysm.showcase.resource.YSMBinaryDeserializer;
-import org.openysm.showcase.resource.YSMBinarySerializer;
-import org.openysm.showcase.resource.YSMFolderDeserializer;
-import org.openysm.showcase.resource.mxc.MxcModelImporter;
-import org.openysm.showcase.resource.models.MainModelInfo;
-import org.openysm.showcase.resource.pojo.RawYsmModel;
 import org.openysm.showcase.publication.server.ShowcaseServer;
 import org.openysm.showcase.util.YSMNativeHelper;
 import org.openysm.showcase.util.YSMThreadPool;
-import com.google.common.collect.Maps;
-import com.google.common.util.concurrent.RateLimiter;
-import com.google.gson.Gson;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import dev.architectury.platform.Platform;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
-import io.netty.channel.ChannelFutureListener;
-import io.netty.channel.ChannelOutboundBuffer;
-import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
@@ -41,32 +26,29 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import org.apache.commons.lang3.tuple.Pair;
-import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.openysm.showcase.internal.api.PlatformAPI;
 import org.openysm.showcase.internal.api.network.YSMChannel;
-import org.openysm.showcase.internal.legacy.YesModelUtils;
 import org.openysm.showcase.internal.security.YSMByteBuf;
 import org.openysm.showcase.internal.security.YsmCrypt;
 import org.openysm.showcase.internal.security.YsmCrypt.CachePayload;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
-import java.util.zip.ZipException;
 
 import static org.openysm.showcase.model.ModelCatalogScanner.*;
 
@@ -87,57 +69,19 @@ public final class ServerModelManager {
      */
     public static final Path CACHE_SERVER = ModelStoragePaths.SERVER_CACHE;
 
-    /**
-     * 模型名称 -> 模型额外信息缓存
-     * 可以方便的通过此缓存，来判断客户端发来的 MD5 在不在服务端
-     * 从而将服务器文件发送给玩家
-     * 还可以获取其他服务端模型信息
-     */
-    private static volatile Map<String, ServerModelData> CACHE_NAME_INFO = Maps.newHashMap();
-
-    private static IntOpenHashSet modelHashSet = new IntOpenHashSet();
-
+    private static final ServerDirectorySnapshot EMPTY = new ServerDirectorySnapshot(Map.of(), Map.of(), new byte[0]);
+    private static volatile ServerDirectorySnapshot directory = EMPTY;
     private static final Map<UUID, PlayerSyncState> syncStates = new ConcurrentHashMap<>();
-    private static final Semaphore DIRECTORY_REPLIES = new Semaphore(64);
+    private static final DirectoryWorkQueue directoryWork = new DirectoryWorkQueue(YSMThreadPool::submitSync);
+    private static final AtomicLong exchanges = new AtomicLong();
     private static volatile MinecraftServer currentServer;
-    private static final Map<String, ServerPackInfo> packs = new ConcurrentHashMap<>();
+    private static final AtomicReference<MinecraftServer> reloadOwner = new AtomicReference<>();
     private static final SecureRandom theRandom = new SecureRandom();
     public static volatile byte[] serverKey;
     private static volatile boolean initialized = false;
     private static volatile String loadedSourceState;
 
-
     private static volatile BundledModelVisibility bundledVisibility = BundledModelVisibility.load(ModelStoragePaths.SERVER_BUNDLED_BLACKLIST);
-
-
-
-    private static RateLimiter bandwidthLimiter = null;
-    private static Semaphore threadLimiter = null;
-    private static boolean limitsInitialized = false;
-
-    private static void initRateLimit() {
-        if (!limitsInitialized) {
-            try {
-                int mbps = ServerConfig.BANDWIDTH_LIMIT.get();
-                double bytesPerSec = Math.max(1.0, mbps * 131072.0);
-                bandwidthLimiter = RateLimiter.create(bytesPerSec);
-
-                int threads = ServerConfig.THREAD_COUNT.get();
-                if (threads <= 0) {
-                    threads = Math.max(2, Runtime.getRuntime().availableProcessors() - 1);
-                }
-                threadLimiter = new Semaphore(threads);
-
-                limitsInitialized = true;
-            } catch (Exception e) {
-                OpenYsmShowcase.LOGGER.error("[YSM] Failed to initialize limits from config", e);
-                bandwidthLimiter = RateLimiter.create(5 * 131072.0);
-                threadLimiter = new Semaphore(Math.max(2, Runtime.getRuntime().availableProcessors() - 1));
-                limitsInitialized = true;
-            }
-        }
-    }
-
 
     public static void bootstrapSources() throws IOException {
         ModelStoragePaths.bootstrapServer();
@@ -216,13 +160,30 @@ public final class ServerModelManager {
 
     /** The real server, including the integrated memory host, owns the served model domain. */
     public static synchronized void startHosting() throws IOException {
-        bootstrapSources();
-        byte[] key = loadServerKey();
-        if (!Arrays.equals(serverKey, key)) loadedSourceState = null;
-        serverKey = key;
-        if (!canReuseLoadedModels() && !scanServedModels(null, true)) {
-            throw new IOException("Could not load the served model catalog");
+        try {
+            bootstrapSources();
+            byte[] key = loadServerKey();
+            if (!Arrays.equals(serverKey, key)) loadedSourceState = null;
+            serverKey = key;
+            if (!canReuseLoadedModels()) {
+                var initial = scanServedModels(null);
+                if (initial == null) throw new IOException("Could not load the served model catalog");
+                installDirectory(initial);
+            }
+        } catch (IOException | DirectoryIteratorException | SecurityException failure) {
+            // An integrated server can be re-opened in the same JVM. Do not fall back to a previous
+            // world's catalog, and do not issue a replacement for a damaged server index.
+            directory = EMPTY;
+            serverKey = null;
+            initialized = false;
+            loadedSourceState = null;
+            clearSyncStates();
+            throw failure;
         }
+    }
+
+    public static boolean isHosting() {
+        return initialized && currentServer != null;
     }
 
     private static byte[] loadServerKey() throws IOException {
@@ -236,8 +197,15 @@ public final class ServerModelManager {
             Files.writeString(serverIndex, index.toString(), StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
             return key;
         }
-        try (var reader = new java.io.InputStreamReader(Files.newInputStream(serverIndex, LinkOption.NOFOLLOW_LINKS), StandardCharsets.UTF_8)) {
-            JsonObject index = JsonParser.parseReader(reader).getAsJsonObject();
+        if (!Files.isRegularFile(serverIndex, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Expected a regular server index: " + serverIndex);
+        }
+        try (var input = Files.newInputStream(serverIndex, LinkOption.NOFOLLOW_LINKS)) {
+            // A normal index is a single short JSON object. Bound reads of a damaged backup.
+            byte[] bytes = input.readNBytes(65537);
+            if (bytes.length > 65536) throw new IOException("Oversized server index: " + serverIndex);
+            String json = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+            JsonObject index = JsonParser.parseString(json).getAsJsonObject();
             byte[] key = Base64.getDecoder().decode(index.get("server_key").getAsString());
             if (key.length == 56) return key;
             throw new IllegalArgumentException("Expected a 56-byte server key");
@@ -250,7 +218,6 @@ public final class ServerModelManager {
         return bundledVisibility.hides(id);
     }
 
-    /** Only an unedited extraction in the builtin source directory is an alias of a shipped model. */
     private static void createFolder(Path path) {
         File folder = path.toFile();
         if (!folder.isDirectory()) {
@@ -262,128 +229,110 @@ public final class ServerModelManager {
         }
     }
 
-    static class PlayerSyncState {
+    static final class PlayerSyncState {
+        final long exchange = exchanges.incrementAndGet();
         final Connection connection;
-        byte[] clientKey = new byte[56];
-        byte[] key1;
-        byte[] clientNextKey;
-        volatile int step;
+        final ServerDirectorySnapshot snapshot;
+        final boolean visible;
         final AtomicBoolean replyQueued = new AtomicBoolean();
-        final boolean deferredDirectory;
-        final Map<String, ServerModelData> directorySnapshot;
+        volatile byte[] pendingReplyKey;
         volatile ServerDirectoryCatalog directory;
-        List<ServerModelData> allowedModels = new ArrayList<>();
-        Set<UUID> advertisedHashes = Set.of();
 
-        // TODO: 未来可基于UUID持久化，这里目前每次加入生成固定clientKey
-        PlayerSyncState(Connection connection) {
+        PlayerSyncState(Connection connection, ServerDirectorySnapshot snapshot, boolean visible) {
             this.connection = connection;
-            this.deferredDirectory = true;
-            this.directorySnapshot = CACHE_NAME_INFO;
-            new Random(114514).nextBytes(clientKey);
+            this.snapshot = snapshot;
+            this.visible = visible;
         }
     }
 
-    public static void queueDirectoryReply(UUID uuid, Connection connection, ByteBuffer data) {
-        PlayerSyncState state = syncStates.get(uuid);
-        if (data == null || state == null || state.connection != connection || !awaitingDirectoryReply(state)
-                || !NetworkHandler.isConnectionValid(connection) || !state.replyQueued.compareAndSet(false, true)) return;
-        if (!DIRECTORY_REPLIES.tryAcquire()) {
-            state.replyQueued.set(false);
-            return;
+    // The main server thread installs a session before submitting any work. Workers can only use it,
+    // never install it again after a disconnect, a replacement connection or a catalog reload.
+    static PlayerSyncState beginSync(UUID uuid, Connection connection) {
+        var state = new PlayerSyncState(connection, directory, !shouldHideModelsFrom(uuid));
+        synchronized (directoryWork) {
+            syncStates.put(uuid, state);
+            directoryWork.cancel(uuid);
         }
+        return state;
+    }
+
+    static boolean current(UUID uuid, PlayerSyncState state) {
+        return syncStates.get(uuid) == state && state.snapshot == directory
+                && NetworkHandler.isConnectionValid(state.connection) && (!state.visible || !shouldHideModelsFrom(uuid));
+    }
+
+    public static void queueDirectoryReply(UUID uuid, Connection connection, C2SModelSyncPayload reply) {
+        PlayerSyncState state = syncStates.get(uuid);
+        if (state == null || state.connection != connection || reply.exchange() != state.exchange
+                || state.pendingReplyKey == null || !current(uuid, state)
+                || !state.replyQueued.compareAndSet(false, true)) return;
         try {
-            YSMThreadPool.submitSync(() -> {
+            boolean queued = directoryWork.submit(uuid, () -> syncStates.get(uuid) == state, () -> {
                 try {
-                    if (syncStates.get(uuid) == state && awaitingDirectoryReply(state)
-                            && NetworkHandler.isConnectionValid(connection)) handleDirectoryReply(uuid, state, data);
+                    if (current(uuid, state) && state.pendingReplyKey != null) handleDirectoryReply(uuid, state, reply.data());
                 } finally {
                     state.replyQueued.set(false);
-                    DIRECTORY_REPLIES.release();
                 }
             });
+            if (!queued) state.replyQueued.set(false);
         } catch (RejectedExecutionException closing) {
             state.replyQueued.set(false);
-            DIRECTORY_REPLIES.release();
         }
     }
 
-    private static boolean awaitingDirectoryReply(PlayerSyncState state) {
-        int step = state.step;
-        return step == 1 || step == 2 && !state.deferredDirectory;
-    }
-
-    private static void handleDirectoryReply(UUID uuid, PlayerSyncState state, ByteBuffer data) {
-        if (!data.hasRemaining() && data.position() > 0) data.flip();
-        if (!data.hasRemaining()) return;
+    private static void handleDirectoryReply(UUID uuid, PlayerSyncState state, byte[] packetBytes) {
         try {
-            byte[] packetBytes = new byte[data.remaining()];
-            data.get(packetBytes);
-
-            if (state.step == 1) {
-                // 等待Pong
-                byte[] decrypted = YsmCrypt.decrypt(packetBytes, state.key1);
-                if (decrypted == null || decrypted.length < 56) return;
-
-                // 客戶端生成的密鑰
-                state.clientNextKey = Arrays.copyOfRange(decrypted, decrypted.length - 56, decrypted.length);
-                byte[] payload = Arrays.copyOfRange(decrypted, 0, decrypted.length - 56);
-
-                try (YSMByteBuf buf = new YSMByteBuf(Unpooled.wrappedBuffer(payload))) {
-                    buf.skipGarbageHeader();
-                    var raw = buf.getRawBuf();
-                    if (raw.readableBytes() != 2 || raw.readByte() != 0x02 || raw.readByte() != 0) return;
-                }
-
-                // TCP peers request bodies through the bounded catalog. Only memory peers use 0x04/0x05.
-                state.step = state.deferredDirectory ? 3 : 2;
-                sendPacket03(uuid, state);
-            } else if (state.step == 2 && !state.deferredDirectory) {
-                byte[] decrypted = YsmCrypt.decrypt(packetBytes, state.key1);
-                if (decrypted == null) return;
-
-                try (YSMByteBuf buf = new YSMByteBuf(Unpooled.wrappedBuffer(decrypted))) {
-                    buf.skipGarbageHeader();
-                    if (buf.getRawBuf().readByte() != 0x04) return;
-
-                    int numRequests = buf.readVarInt();
-                    List<long[]> requestedHashes = new ArrayList<>();
-                    for (int i = 0; i < numRequests; i++) {
-                        requestedHashes.add(new long[]{buf.readVarLong(), buf.readVarLong()});
-                    }
-                    state.step = 3;
-                    sendPacket05(uuid, state, requestedHashes);
-                }
+            byte[] decrypted = YsmCrypt.decrypt(packetBytes, state.pendingReplyKey);
+            if (decrypted == null || decrypted.length < 56) return;
+            int payloadLength = decrypted.length - 56;
+            try (YSMByteBuf buf = new YSMByteBuf(Unpooled.wrappedBuffer(decrypted, 0, payloadLength))) {
+                buf.skipGarbageHeader();
+                var raw = buf.getRawBuf();
+                if (raw.readableBytes() != 2 || raw.readByte() != 0x02 || raw.readByte() != 0) return;
             }
+            state.pendingReplyKey = null;
+            if (current(uuid, state)) sendPacket03(uuid, state, Arrays.copyOfRange(decrypted, payloadLength, decrypted.length));
         } catch (Exception e) {
+            if (state.pendingReplyKey == null) removeSyncState(uuid, state);
             OpenYsmShowcase.LOGGER.error("[YSM] Server sync error for " + uuid, e);
         }
     }
 
-    private static synchronized boolean scanServedModels(@Nullable Consumer<ModelLoadResult> callback, boolean startup) {
-        if (serverKey == null) return false;
+    private record ScannedDirectory(ModelLoadResult result, ServerDirectorySnapshot snapshot, @Nullable String sourceState) {}
+
+    // Startup and a previous integrated world's last scan share the cache directory. Serialize
+    // their file work, but never acquire this lock on a running server's tick or stop path.
+    private static synchronized @Nullable ScannedDirectory scanServedModels(@Nullable MinecraftServer owner) {
+        boolean startup = owner == null;
+        if (serverKey == null || !startup && owner != currentServer) return null;
         try {
             rejectLinkedModelTree(SERVER_MODELS);
-        } catch (IOException unsafeTree) {
-            OpenYsmShowcase.LOGGER.error("[YSM] Refusing to scan linked server model sources", unsafeTree);
-            return false;
+        } catch (IOException | SecurityException unsafeTree) {
+            OpenYsmShowcase.LOGGER.error("[YSM] Cannot scan the public model directory. Check permissions and symbolic links", unsafeTree);
+            return null;
         }
         long begin = System.currentTimeMillis();
-        ForkJoinPool pool = createLoadPool();
-        try {
-            var scan = new ModelScan(CACHE_SERVER, serverKey, packs, ModelStoragePaths.SERVER_CATALOG, false, false);
-            packs.clear();
+        try (ForkJoinPool pool = createLoadPool(!startup)) {
+            var scan = new ModelScan(CACHE_SERVER, serverKey, new ConcurrentHashMap<>(), ModelStoragePaths.SERVER_CATALOG, false, false);
+            scan.servedDirectory = true;
             pool.submit(() -> {
                 scanBundledModels(scan, false, ServerModelManager::isBundledPickerHidden);
                 scanSource(SERVER_MODELS, scan);
             }).get();
 
-            loadedSourceState = null;
+            if (!startup && owner != currentServer) return null;
+            String reusableState = null;
+            if (scan.incompleteTraversal) {
+                // A temporary directory error during reload must not withdraw live
+                // appearances or discard their motion state as if models were removed.
+                OpenYsmShowcase.LOGGER.error("[YSM] Incomplete public model scan. No catalog changes applied.");
+                return null;
+            }
             if (scan.complete()) {
                 try {
                     String sourceState = computeModelSourceState();
                     writeCatalog(ModelStoragePaths.SERVER_CATALOG, scan.catalog());
-                    loadedSourceState = sourceState;
+                    reusableState = sourceState;
                     // No running server has advertised these files yet. An in-session reload must
                     // preserve files held by the preceding catalog or an in-flight body request.
                     if (startup) pruneServedCache(scan);
@@ -404,13 +353,11 @@ public final class ServerModelManager {
             OpenYsmShowcase.LOGGER.info("[YSM] Loaded {} models in {}ms", orderedModels.size(), System.currentTimeMillis() - begin);
             ModelLoadResult result = new ModelLoadResult(true, null, orderedModels);
 
-            onModelLoadComplete(result, callback);
-            return true;
+            return new ScannedDirectory(result,
+                    new ServerDirectorySnapshot(result.getModelDefinitions(), scan.packs, serverKey), reusableState);
         } catch (Exception e) {
             OpenYsmShowcase.LOGGER.error("[YSM] Model loading failed", e);
-            return false;
-        } finally {
-            pool.shutdown();
+            return null;
         }
     }
 
@@ -423,10 +370,15 @@ public final class ServerModelManager {
             current = current.getParent();
         }
         if (current == null || !normalizedRoot.startsWith(config)) throw new IOException("Model source is outside the configured server root: " + root);
-        if (Files.notExists(root, LinkOption.NOFOLLOW_LINKS)) return;
+        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Missing or unreadable public model directory: " + root);
+        }
         try (var paths = Files.walk(root)) {
             Path linked = paths.filter(Files::isSymbolicLink).findFirst().orElse(null);
             if (linked != null) throw new IOException("Model source contains a symbolic link: " + linked);
+        } catch (UncheckedIOException traversal) {
+            // Files.walk defers failures below the root until the stream is consumed.
+            throw traversal.getCause();
         }
     }
 
@@ -444,58 +396,33 @@ public final class ServerModelManager {
         }
     }
 
-    private static void syncModels(UUID[] uuids) {
-        initRateLimit();
-        Map<UUID, Connection> requested = new LinkedHashMap<>();
-        for (UUID uuid : uuids) {
-            Connection connection = getPlayerConnection(uuid);
-            if (connection != null) requested.put(uuid, connection);
-        }
-        YSMThreadPool.submitSync(() -> {
-            try {
-                for (var entry : requested.entrySet()) {
-                    UUID uuid = entry.getKey();
-                    Connection connection = entry.getValue();
-                    if (getPlayerConnection(uuid) != connection) continue;
-                    PlayerSyncState state = new PlayerSyncState(connection);
-                    syncStates.put(uuid, state);
-                    if (!shouldHideModelsFrom(uuid)) {
-                        state.directorySnapshot.values().stream()
-                                .filter(model -> !BundledModels.contains(model.getModelId()))
-                                .forEach(state.allowedModels::add);
-                    }
-
-                    // HandshakePing
-//                    byte[] garbage = new byte[16 + SECURE_RANDOM_S.nextInt(48)];
-//                    SECURE_RANDOM_S.nextBytes(garbage);
-//                    byte[] payload = new byte[2 + garbage.length + 1];
-//                    payload[0] = (byte)(garbage.length & 0xFF);
-//                    payload[1] = (byte)((garbage.length >> 8) & 0xFF);
-//                    System.arraycopy(garbage, 0, payload, 2, garbage.length);
-//                    payload[2 + garbage.length] = 0x01;
-//
-//                    var result = YsmCrypt.encrypt(payload, K0_SERVER, true);
-//                    state.key1 = result.nextKey();
-//
-//                    sendModelData(uuid, state, ByteBuffer.wrap(result.data()), new PendingTransfer());
-                    int garbageLen = 16 + theRandom.nextInt(48);
-                    byte[] garbage = new byte[garbageLen];
-                    theRandom.nextBytes(garbage);
-
-                    try (YSMByteBuf outBuf = new YSMByteBuf(Unpooled.buffer())) {
-                        outBuf.writeGarbageHeader(garbageLen, garbage);
-                        outBuf.writeByte((byte) 0x01);
-                        YsmCrypt.EncryptedPacket result = YsmCrypt.encrypt(outBuf.toArray(), YsmCrypt.publicKey, true);
-                        state.key1 = result.nextKey();
-                        state.step = 1;
-
-                        sendModelData(uuid, state, ByteBuffer.wrap(result.data()), new PendingTransfer());
-                    }
+    private static void syncPlayer(ServerPlayer player) {
+        UUID uuid = player.getUUID();
+        Connection connection = getPlayerConnection(uuid);
+        if (connection == null || connection != NetworkHandler.getPlayerConnection(player)) return;
+        PlayerSyncState state = beginSync(uuid, connection);
+        try {
+            directoryWork.submit(uuid, () -> syncStates.get(uuid) == state, () -> {
+                if (!current(uuid, state)) {
+                    removeSyncState(uuid, state);
+                    return;
                 }
-            } catch (Exception e) {
-                OpenYsmShowcase.LOGGER.error("[YSM] Sync initiation failed", e);
-            }
-        });
+                byte[] garbage = new byte[16 + theRandom.nextInt(48)];
+                theRandom.nextBytes(garbage);
+                try (YSMByteBuf outBuf = new YSMByteBuf(Unpooled.buffer())) {
+                    outBuf.writeGarbageHeader(garbage.length, garbage);
+                    outBuf.writeByte((byte) 0x01);
+                    var result = YsmCrypt.encrypt(outBuf.toArray(), YsmCrypt.publicKey, true);
+                    state.pendingReplyKey = result.nextKey();
+                    if (!sendModelData(uuid, state, true, result.data())) removeSyncState(uuid, state);
+                } catch (Exception e) {
+                    removeSyncState(uuid, state);
+                    OpenYsmShowcase.LOGGER.error("[YSM] Sync initiation failed for " + uuid, e);
+                }
+            });
+        } catch (RejectedExecutionException closing) {
+            removeSyncState(uuid, state);
+        }
     }
 
     public static boolean isClientOnlyHost() {
@@ -509,118 +436,46 @@ public final class ServerModelManager {
         return isClientOnlyHost() && !IntegratedHostPolicy.isLocalHost(uuid);
     }
 
-    private static void sendPacket03(UUID uuid, PlayerSyncState state) {
-        boolean deferredDirectory = state.deferredDirectory;
-        int garbageLen = 16 + theRandom.nextInt(48);
-        byte[] garbage = new byte[garbageLen];
+    private static void sendPacket03(UUID uuid, PlayerSyncState state, byte[] clientNextKey) throws Exception {
+        var listing = state.snapshot.listing(state.visible);
+        if (!current(uuid, state)) return;
+        byte[] garbage = new byte[16 + theRandom.nextInt(48)];
         theRandom.nextBytes(garbage);
-
         try (YSMByteBuf outBuf = new YSMByteBuf(Unpooled.buffer())) {
-            outBuf.writeGarbageHeader(garbageLen, garbage);
-
-            outBuf.writeVarInt(3); // Type
-            outBuf.writeVarLong(0L); // 這個決定了cache資料夾的名稱
-
-            outBuf.getRawBuf().writeBytes(serverKey);
-            outBuf.getRawBuf().writeBytes(state.clientKey);
-
-            Set<UUID> advertisedHashes = new HashSet<>();
-            long catalog = 0;
-            if (deferredDirectory) {
-                do {
-                    catalog = theRandom.nextLong();
-                } while (catalog == 0);
-                outBuf.writeVarInt(-1); // Deferred directories carry a catalog token before the entry count.
-                outBuf.getRawBuf().writeLong(catalog);
-            }
-            outBuf.writeVarInt(state.allowedModels.size());
-            for (ServerModelData model : state.allowedModels) {
-                String sha256 = model.getLoadedModelData().getModelHash();
-                long[] hashes = YsmCrypt.calculateModelHashes(sha256, serverKey);
-                outBuf.writeVarLong(hashes[0]);
-                outBuf.writeVarLong(hashes[1]);
-                advertisedHashes.add(new UUID(hashes[0], hashes[1]));
-                outBuf.writeString(model.getModelId());
-                outBuf.writeVarInt(0); // Reserved directory entry field.
-                outBuf.writeVarInt(model.isCustomSkinModel() ? 1 : 0);
-                outBuf.writeVarInt(32); // format
-            }
-
-            Collection<ServerPackInfo> visiblePacks = shouldHideModelsFrom(uuid) ? List.of() : packs.values();
-            outBuf.writeVarInt(visiblePacks.size());
-            for (ServerPackInfo pack : visiblePacks) {
-                outBuf.writeString(pack.folderPath);
-
-                // 寫入圖標資訊
-                if (!deferredDirectory && pack.iconData != null) {
-                    outBuf.writeVarInt(1);
-                    outBuf.writeByteArray(pack.iconData);
-                    outBuf.writeVarInt(pack.iconWidth);
-                    outBuf.writeVarInt(pack.iconHeight);
-                    outBuf.writeVarInt(pack.iconFormat);
-                    outBuf.writeVarInt(1); // unkImageData
-                } else {
-                    outBuf.writeVarInt(0);
-                }
-
-                // 寫入基礎資訊
-                if (pack.name != null || pack.description != null) {
-                    outBuf.writeVarInt(1);
-                    outBuf.writeString(pack.name != null ? pack.name : "");
-                    outBuf.writeString(pack.description != null ? pack.description : "");
-                } else {
-                    outBuf.writeVarInt(0);
-                }
-
-                // 寫入語言本地化
-                if (pack.lang != null && !pack.lang.isEmpty()) {
-                    outBuf.writeVarInt(pack.lang.size());
-                    for (Map.Entry<String, Map<String, String>> langEntry : pack.lang.entrySet()) {
-                        outBuf.writeString(langEntry.getKey());
-                        outBuf.writeVarInt(langEntry.getValue().size());
-                        for (Map.Entry<String, String> kv : langEntry.getValue().entrySet()) {
-                            outBuf.writeString(kv.getKey());
-                            outBuf.writeString(kv.getValue());
-                        }
-                    }
-                } else {
-                    outBuf.writeVarInt(0);
-                }
-            }
-
-            outBuf.writeVarInt(0);  // \0
-            if (deferredDirectory) {
-                state.directory = new ServerDirectoryCatalog(catalog, advertisedHashes);
-            } else {
-                state.advertisedHashes = Set.copyOf(advertisedHashes);
-            }
-
-            YsmCrypt.EncryptedPacket result = YsmCrypt.encrypt(outBuf.toArray(), state.clientNextKey, false);
-            sendModelData(uuid, state, ByteBuffer.wrap(result.data()), new PendingTransfer());
-        } catch (Exception e) {
-            throw new RuntimeException(e);
+            outBuf.writeGarbageHeader(garbage.length, garbage);
+            outBuf.writeVarInt(3);
+            outBuf.writeVarLong(0L);
+            state.snapshot.writeKey(outBuf);
+            byte[] clientKey = new byte[56];
+            new Random(114514).nextBytes(clientKey);
+            outBuf.getRawBuf().writeBytes(clientKey);
+            long catalog;
+            do {
+                catalog = theRandom.nextLong();
+            } while (catalog == 0);
+            outBuf.writeVarInt(-1);
+            outBuf.getRawBuf().writeLong(catalog);
+            listing.write(outBuf);
+            state.directory = new ServerDirectoryCatalog(catalog, listing.hashes());
+            var result = YsmCrypt.encrypt(outBuf.toArray(), clientNextKey, false);
+            if (!sendModelData(uuid, state, false, result.data())) removeSyncState(uuid, state);
         }
     }
 
     public static void requestDirectoryBody(ServerPlayer sender, Connection connection, C2SCatalogRequest message) {
         UUID uuid = sender.getUUID();
         PlayerSyncState state = syncStates.get(uuid);
-        if (state == null || !state.deferredDirectory || state.connection != connection || getPlayerConnection(uuid) != connection
+        if (state == null || !state.visible || state.connection != connection || getPlayerConnection(uuid) != connection
                 || NetworkHandler.getPlayerConnection(sender) != connection) return;
         ServerDirectoryCatalog directory = state.directory;
         if (directory == null) return;
         var channel = ((ConnectionAccessor) connection).openysm_showcase$getChannel();
-        java.util.function.BooleanSupplier live = () -> syncStates.get(uuid) == state && state.directorySnapshot == CACHE_NAME_INFO
-                && NetworkHandler.isConnectionValid(connection) && !shouldHideModelsFrom(uuid);
+        BooleanSupplier live = () -> current(uuid, state);
         var levelServer = sender.level().getServer();
         directory.request(message, live, (part, canContinue) -> {
             var packet = NetworkHandler.toClientboundPacket(part);
             var write = DirectoryOutbound.submit(channel, canContinue, listener -> connection.send(packet, listener));
-            if (write == null) return false;
-            while (!write.done && canContinue.getAsBoolean()) {
-                if (!YSMThreadPool.awaitTermination(5)) return false;
-            }
-            return write.done && write.successful;
+            return write != null && write.await(canContinue);
         }, status -> levelServer.execute(() -> {
             var packet = NetworkHandler.toClientboundPacket(status);
             DirectoryOutbound.submit(channel, () -> live.getAsBoolean() && NetworkHandler.getPlayerConnection(sender) == connection,
@@ -628,86 +483,10 @@ public final class ServerModelManager {
         }));
     }
 
-    private static void sendPacket05(UUID uuid, PlayerSyncState state, List<long[]> requestedHashes) {
-        if (shouldHideModelsFrom(uuid)) return;
-        YSMThreadPool.submitSync(() -> {
-            boolean permitAcquired = false;
-            try {
-                threadLimiter.acquire();
-                permitAcquired = true;
-
-                PendingTransfer transfer = new PendingTransfer();
-
-                for (long[] hashes : requestedHashes) {
-                    long hash1 = hashes[0];
-                    long hash2 = hashes[1];
-                    if (!state.advertisedHashes.contains(new UUID(hash1, hash2))) continue;
-                    String fileName = String.format("%016x%016x", hash1, hash2);
-                    Path file = ServerModelManager.CACHE_SERVER.resolve(fileName);
-
-                    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) continue;
-                    long fileSize = Files.size(file);
-                    if (fileSize <= 0 || fileSize > S2CCatalogPart.MAX_BODY_BYTES) continue;
-                    byte[] fileData;
-                    try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
-                        fileData = input.readNBytes((int) fileSize + 1);
-                    }
-                    if (fileData.length != fileSize) continue;
-                    int totalSize = fileData.length;
-                    int maxChunkSize = S2CCatalogPart.PART_BYTES;
-                    int chunkCount = (totalSize + maxChunkSize - 1) / maxChunkSize;
-                    int chunkSize = (totalSize + chunkCount - 1) / chunkCount;
-
-                    int offset = 0;
-
-                    while (offset < totalSize) {
-                        if (syncStates.get(uuid) != state) {
-                            return;
-                        }
-                        int length = Math.min(chunkSize, totalSize - offset);
-
-                        int garbageLen = 16 + theRandom.nextInt(48);
-                        byte[] garbage = new byte[garbageLen];
-                        theRandom.nextBytes(garbage);
-
-                        try (YSMByteBuf outBuf = new YSMByteBuf(Unpooled.buffer())) {
-                            outBuf.writeGarbageHeader(garbageLen, garbage);
-                            outBuf.writeVarInt(5); // Type
-                            outBuf.writeVarLong(hash1);
-                            outBuf.writeVarLong(hash2);
-                            outBuf.writeVarInt(totalSize);
-                            outBuf.writeVarInt(offset);
-                            outBuf.writeVarInt(length);
-                            outBuf.getRawBuf().writeBytes(fileData, offset, length);
-                            YsmCrypt.EncryptedPacket result = YsmCrypt.encrypt(outBuf.toArray(), state.key1, false);
-
-//                            bandwidthLimiter.acquire(result.data().length); //TODO
-
-
-                            // Stream chunks
-                            boolean success = sendModelData(uuid, state, ByteBuffer.wrap(result.data()), transfer);
-                            if (success) {
-                                offset += length;
-                            } else {
-                                return;
-                            }
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                OpenYsmShowcase.LOGGER.error("Failed to send model chunks to " + uuid, e);
-            } finally {
-                if (permitAcquired) {
-                    threadLimiter.release();
-                }
-            }
-        });
-    }
-
     public static void nativeExportModel(String modelID, @Nullable String extra, @Nullable Consumer<ExportResult> callback) {
         YSMThreadPool.submit(() -> {
             try {
-                ServerModelData modelData = CACHE_NAME_INFO.get(modelID);
+                ServerModelData modelData = directory.models.get(modelID);
                 if (modelData == null) {
                     if (callback != null) {
                         callback.accept(new ExportResult(false, (Component) YSMNativeHelper.createTranslatableComponent("commands.openysm_showcase.export.failure",new Object[]{": " + modelID + "\n Model not found"}), "", "", 0));
@@ -771,14 +550,14 @@ public final class ServerModelManager {
     }
 
     public static Optional<ServerModelData> getModelDefinition(String str) {
-        return Optional.ofNullable(CACHE_NAME_INFO.get(str));
+        return Optional.ofNullable(directory.models.get(str));
     }
 
     /** Existing bare ids keep their authored source when a real directory model owns that id. */
     public static String resolveLegacyDirectoryId(String id) {
-        if (id == null || CACHE_NAME_INFO.containsKey(id) || !BundledModels.PATHS.contains(id)) return id;
+        if (id == null || directory.models.containsKey(id) || !BundledModels.PATHS.contains(id)) return id;
         String builtin = BundledModels.key(id);
-        return CACHE_NAME_INFO.containsKey(builtin) ? builtin : id;
+        return directory.models.containsKey(builtin) ? builtin : id;
     }
 
     public static boolean isBuiltinDefaultModel(String model) {
@@ -788,7 +567,7 @@ public final class ServerModelManager {
     /** Validates preinstalled and authored appearance references without offering a model body. */
     public static @Nullable String getShowcaseDirectoryTexture(String model, String texture, boolean allowDefault) {
         if (isBuiltinDefaultModel(model)) return BuiltinDefaultAppearance.texture(texture, allowDefault);
-        var record = CACHE_NAME_INFO.get(model);
+        var record = directory.models.get(model);
         if (record == null) return null;
         var textures = record.getModelInfo().getTextures();
         if (allowDefault && texture.isEmpty() && !textures.isEmpty()) {
@@ -800,12 +579,12 @@ public final class ServerModelManager {
 
     public static @Nullable String getShowcaseDirectoryFingerprint(String resolvedModelId) {
         if (BuiltinDefaultAppearance.ID.equals(resolvedModelId)) return BuiltinDefaultAppearance.fingerprint();
-        ServerModelData model = CACHE_NAME_INFO.get(resolvedModelId);
+        ServerModelData model = directory.models.get(resolvedModelId);
         return model == null ? null : model.getSourceFingerprint();
     }
 
     public static Map<String, ServerModelData> getServerModelInfo() {
-        return CACHE_NAME_INFO;
+        return directory.models;
     }
 
     public static void onServerStarted(MinecraftServer server) {
@@ -815,7 +594,8 @@ public final class ServerModelManager {
     public static void onServerStopping(MinecraftServer server) {
         if (currentServer == server) {
             currentServer = null;
-            syncStates.clear();
+            reloadOwner.compareAndSet(server, null);
+            clearSyncStates();
         }
     }
 
@@ -840,9 +620,9 @@ public final class ServerModelManager {
     }
 
     private static void addSourceTreeState(Path root, String group, MessageDigest digest) throws IOException {
-        if (!Files.isDirectory(root)) return;
-        try (Stream<Path> stream = Files.walk(root, FileVisitOption.FOLLOW_LINKS)) {
-            for (Path file : stream.filter(Files::isRegularFile).sorted(Comparator.comparing(path -> root.relativize(path).toString())).toList()) {
+        try (Stream<Path> stream = Files.walk(root)) {
+            for (Path file : stream.filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
+                    .sorted(Comparator.comparing(path -> root.relativize(path).toString())).toList()) {
                 String relative = group + '/' + root.relativize(file).toString().replace('\\', '/');
                 digest.update(relative.getBytes(StandardCharsets.UTF_8));
                 digest.update((byte) 0);
@@ -851,72 +631,80 @@ public final class ServerModelManager {
                 digest.update(Long.toString(Files.getLastModifiedTime(file).toMillis()).getBytes(StandardCharsets.US_ASCII));
                 digest.update((byte) 0);
             }
+        } catch (UncheckedIOException traversal) {
+            throw traversal.getCause();
         }
     }
 
-    public static void requestPlayerSync(ServerPlayer serverPlayer) {
-        serverPlayer.level().getServer().execute(() -> {
-            if (NetworkHandler.isPlayerConnected(serverPlayer)) {
-                syncModels(new UUID[]{serverPlayer.getUUID()});
-            }
+    public static void requestPlayerSync(ServerPlayer player) {
+        MinecraftServer server = player.level().getServer();
+        server.execute(() -> {
+            if (server == currentServer) syncPlayer(player);
         });
     }
 
+    /** Keep the previous directory usable until a complete scan can be applied on the game thread. */
     public static boolean loadModels(@Nullable Consumer<ModelLoadResult> consumer) {
-        Consumer<ModelLoadResult> action = modelLoadResult -> {
-            if (consumer != null) {
-                consumer.accept(modelLoadResult);
-            }
-            MinecraftServer currentServer = getCurrentServer();
-            if (currentServer == null) {
-                return;
-            }
-            currentServer.execute(() -> {
-                List<ServerPlayer> players = currentServer.getPlayerList().getPlayers();
-                for (ServerPlayer value : players) {
-                    validatePlayerModel(value);
-                }
-                syncModels(players.stream().filter(NetworkHandler::isPlayerConnected)
-                        .map(ServerPlayer::getUUID).toArray(UUID[]::new));
+        MinecraftServer server = currentServer;
+        if (server == null || !initialized || !reloadOwner.compareAndSet(null, server)) return false;
+        loadedSourceState = null;
+        try {
+            YSMThreadPool.submit(() -> {
+                ScannedDirectory scanned = scanServedModels(server);
+                if (server != currentServer) return;
+                server.execute(() -> finishReload(server, scanned, consumer));
             });
-        };
-        return scanServedModels(action, false);
+            return true;
+        } catch (RejectedExecutionException closing) {
+            reloadOwner.compareAndSet(server, null);
+            return false;
+        }
     }
 
-    private static void onModelLoadComplete(ModelLoadResult modelLoadResult, @Nullable Object obj) {
-        Consumer<ModelLoadResult> consumer = (Consumer<ModelLoadResult>) obj;
-        MinecraftServer currentServer = getCurrentServer();
-        if (modelLoadResult.isSuccess()) {
-            IntOpenHashSet hashes = new IntOpenHashSet(modelLoadResult.getModelDefinitions().size());
-            for (ServerModelData data : modelLoadResult.getModelDefinitions().values()) {
-                hashes.add(data.getLoadedModelData().getHashId());
-            }
-            modelHashSet = hashes;
-        }
-        if (currentServer != null) {
-            currentServer.execute(() -> {
-                if (modelLoadResult.isSuccess()) {
-                    CACHE_NAME_INFO = modelLoadResult.getModelDefinitions();
-                    ShowcaseServer.catalogChanged(currentServer);
-                }
-                initialized = modelLoadResult.isSuccess();
-                if (consumer != null) {
-                    YSMThreadPool.submit(() -> consumer.accept(modelLoadResult));
-                }
-            });
+    private static void installDirectory(ScannedDirectory scanned) {
+        directory = scanned.snapshot();
+        loadedSourceState = scanned.sourceState();
+        initialized = true;
+    }
+
+    private static void finishReload(MinecraftServer server, @Nullable ScannedDirectory scanned,
+                                     @Nullable Consumer<ModelLoadResult> consumer) {
+        if (server != currentServer || !reloadOwner.compareAndSet(server, null)) return;
+        if (scanned == null) {
+            if (consumer != null) consumer.accept(new ModelLoadResult(false,
+                    Component.translatable("error.openysm_showcase.reload_failed"), null));
             return;
         }
-        if (modelLoadResult.isSuccess()) {
-            CACHE_NAME_INFO = modelLoadResult.getModelDefinitions();
+        installDirectory(scanned);
+        clearSyncStates();
+        ShowcaseServer.catalogChanged(server);
+        for (var player : server.getPlayerList().getPlayers()) {
+            validatePlayerModel(player);
+            if (NetworkHandler.isPlayerConnected(player)) syncPlayer(player);
         }
-        initialized = modelLoadResult.isSuccess();
-        if (consumer != null) {
-            consumer.accept(modelLoadResult);
-        }
+        if (consumer != null) consumer.accept(scanned.result());
     }
 
     public static void endPlayerSync(UUID uuid, Connection connection) {
-        syncStates.computeIfPresent(uuid, (id, state) -> state.connection == connection ? null : state);
+        var state = syncStates.get(uuid);
+        if (state != null && state.connection == connection) removeSyncState(uuid, state);
+    }
+
+    private static void removeSyncState(UUID uuid, PlayerSyncState state) {
+        synchronized (directoryWork) {
+            if (syncStates.remove(uuid, state)) directoryWork.cancel(uuid);
+        }
+    }
+
+    private static void clearSyncStates() {
+        synchronized (directoryWork) {
+            syncStates.clear();
+            directoryWork.clear();
+        }
+    }
+
+    static int queuedDirectoryJobs() {
+        return directoryWork.size();
     }
 
     private static Connection getPlayerConnection(UUID uuid) {
@@ -933,21 +721,16 @@ public final class ServerModelManager {
         return NetworkHandler.isConnectionValid(connection) ? connection : null;
     }
 
-    private static boolean sendModelData(UUID uuid, PlayerSyncState state, ByteBuffer byteBuffer, PendingTransfer pendingTransfer) {
-        Connection connection = state.connection;
-        if (syncStates.get(uuid) == state && NetworkHandler.isConnectionValid(connection)) {
-            for (Packet<?> packet : NetworkHandler.toClientboundPackets(new S2CModelSyncPayload(byteBuffer))) {
-                if (syncStates.get(uuid) != state || !NetworkHandler.isConnectionValid(connection)
-                        || !sendPacketReliably(connection, packet, pendingTransfer)) {
-                    return false;
-                }
-            }
-            return true;
+    private static boolean sendModelData(UUID uuid, PlayerSyncState state, boolean offer, byte[] data) {
+        if (!current(uuid, state)) return false;
+        for (Packet<?> packet : NetworkHandler.toClientboundPackets(new S2CModelSyncPayload(state.exchange, offer, data))) {
+            if (!current(uuid, state) || !sendPacketReliably(uuid, state, packet)) return false;
         }
-        return false;
+        return true;
     }
 
-    private static boolean sendPacketReliably(Connection connection, Packet<?> packet, PendingTransfer pendingTransfer) {
+    private static boolean sendPacketReliably(UUID uuid, PlayerSyncState state, Packet<?> packet) {
+        Connection connection = state.connection;
         Channel channel = ((ConnectionAccessor) connection).openysm_showcase$getChannel();
         if (channel == null || !channel.isActive()) {
             return false;
@@ -957,49 +740,12 @@ public final class ServerModelManager {
             return false;
         }
 
-        if (!pendingTransfer.hasStarted) {
-            ChannelOutboundBuffer outbound = channel.unsafe().outboundBuffer();
-            if (outbound == null) {
-                return false;
-            }
-            pendingTransfer.hasStarted = true;
-            pendingTransfer.pendingBytes = outbound.totalPendingWriteBytes() + 65536;
-        }
-
-        final AtomicInteger atomicInteger = new AtomicInteger(0);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (connection.isConnected() && channel.isActive() && System.nanoTime() - deadline < 0) {
-            ChannelOutboundBuffer outbound = channel.unsafe().outboundBuffer();
-            if (outbound == null) {
-                return false;
-            }
-            if (outbound.totalPendingWriteBytes() > pendingTransfer.pendingBytes) {
-                if (!YSMThreadPool.awaitTermination(10)) {
-                    return false;
-                }
-            } else {
-                try {
-                    connection.send(packet, (ChannelFutureListener) future -> atomicInteger.set(future.isSuccess() ? 1 : -1));
-                    while (atomicInteger.get() == 0
-                            && connection.isConnected()
-                            && channel.isActive()
-                            && System.nanoTime() - deadline < 0) {
-                        if (!YSMThreadPool.awaitTermination(5)) {
-                            return false;
-                        }
-                    }
-                    if (atomicInteger.get() == 1) {
-                        return true;
-                    }
-                    if (atomicInteger.get() == 0 && connection.isConnected() && channel.isActive()) {
-                        OpenYsmShowcase.LOGGER.warn("[YSM] Timed out waiting for a model packet to be sent");
-                    }
-                    return false;
-                } catch (Throwable th) {
-                    th.printStackTrace();
-                    return false;
-                }
-            }
+        BooleanSupplier live = () -> current(uuid, state) && channel.isActive() && System.nanoTime() - deadline < 0;
+        while (live.getAsBoolean()) {
+            var write = DirectoryOutbound.submit(channel, live, listener -> connection.send(packet, listener));
+            if (write != null) return write.await(live);
+            if (!YSMThreadPool.awaitTermination(10)) return false;
         }
         return false;
     }
@@ -1031,10 +777,10 @@ public final class ServerModelManager {
     }
 
     public static void validatePlayerModel(ServerPlayer serverPlayer) {
-        if (!CACHE_NAME_INFO.isEmpty()) {
+        if (!directory.models.isEmpty()) {
             ModelInfoCapability.get(serverPlayer).ifPresent(modelInfoCap -> {
                 String modelId = resolveLegacyDirectoryId(modelInfoCap.getModelId());
-                ServerModelData model = CACHE_NAME_INFO.get(modelId);
+                ServerModelData model = directory.models.get(modelId);
                 if (model == null || !model.getModelInfo().getTextures().contains(modelInfoCap.getSelectTexture())) {
                     modelInfoCap.resetToDefault();
                     ShowcaseServer.legacyOverrideChanged(serverPlayer);
@@ -1042,21 +788,12 @@ public final class ServerModelManager {
                     modelInfoCap.setModelAndTexture(modelId, modelInfoCap.getSelectTexture());
                     ShowcaseServer.legacyOverrideChanged(serverPlayer);
                 }
-                modelInfoCap.retainAnimationKeys(modelHashSet);
+                modelInfoCap.retainAnimationKeys(directory.animationKeys);
             });
         }
     }
 
     public static Map<String, ServerPackInfo> getPacks() {
-        return packs;
-    }
-
-    private static class PendingTransfer {
-        public long pendingBytes;
-
-        public boolean hasStarted = false;
-
-        private PendingTransfer() {
-        }
+        return directory.packs;
     }
 }

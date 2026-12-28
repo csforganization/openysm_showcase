@@ -31,12 +31,11 @@ import net.minecraft.world.entity.player.Player;
 import org.openysm.showcase.internal.api.network.PacketContext;
 import org.openysm.showcase.internal.api.network.PacketDirection;
 
-import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.AbstractList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 
@@ -44,16 +43,13 @@ public final class YSMChannelImpl {
 
     private static final int FRAGMENT_DISCRIMINATOR = 255;
     private static final int FRAGMENT_DATA_SIZE = 30_000;
-    private static final int MAX_FRAGMENT_COUNT = 128;
-    private static final int MAX_IN_FLIGHT_TRANSFERS = 8;
-    private static final int MAX_REASSEMBLED_SIZE = 2 * 1024 * 1024;
-    private static final long FRAGMENT_TIMEOUT_NANOS = 30_000_000_000L;
+    private static final int FRAGMENT_HEADER_BYTES = 1 + Long.BYTES + 2 * Integer.BYTES;
+    private static final int SINGLE_LISTING_BYTES = FRAGMENT_DATA_SIZE - S2CModelSyncPayload.HEADER_BYTES;
 
     private static final Map<Integer, Codec<?>> CODECS_BY_ID = new HashMap<>();
     private static final Map<Class<?>, Integer> ID_BY_CLASS = new HashMap<>();
-    private static final AttributeKey<Map<Integer, FragmentAccumulator>> INCOMING_FRAGMENTS =
-            AttributeKey.valueOf("openysm_showcase_fragments");
-    private static final AtomicInteger NEXT_TRANSFER_ID = new AtomicInteger();
+    private static final AttributeKey<IncomingListing> INCOMING_LISTING =
+            AttributeKey.valueOf("openysm_showcase_listing");
 
     private static CustomPacketPayload.Type<YSMPayload> payloadType;
 
@@ -83,10 +79,7 @@ public final class YSMChannelImpl {
     }
 
     public static void dispatch(YSMPayload payload, PacketContext context, BiConsumer<Object, PacketContext> receiver) {
-        dispatch(payload.data(), context, receiver, false);
-    }
-
-    private static void dispatch(byte[] bytes, PacketContext context, BiConsumer<Object, PacketContext> receiver, boolean reassembled) {
+        byte[] bytes = payload.data();
         if (bytes.length == 0) {
             return;
         }
@@ -94,10 +87,11 @@ public final class YSMChannelImpl {
         try {
             int discriminator = buf.readUnsignedByte();
             if (discriminator == FRAGMENT_DISCRIMINATOR) {
-                if (!reassembled && NetworkHandler.supportsModelSyncFragments(context.getConnection())) {
-                    FragmentPacket fragment = FragmentPacket.decode(buf);
-                    if (!buf.isReadable()) {
-                        handleFragment(fragment, context, receiver);
+                if (context.isClientSide() && NetworkHandler.supportsModelSyncFragments(context.getConnection())) {
+                    var listing = incomingListing(context.getConnection());
+                    if (listing != null) {
+                        var complete = listing.append(buf);
+                        if (complete != null) receiver.accept(complete, context);
                     }
                 }
                 return;
@@ -113,10 +107,13 @@ public final class YSMChannelImpl {
             if (!versionCheck && !NetworkHandler.isConnectionValid(context.getConnection())) {
                 return;
             }
-            if (reassembled ? !modelSync : modelSync && bytes.length > FRAGMENT_DATA_SIZE) {
-                return;
+            if (modelSync && bytes.length > FRAGMENT_DATA_SIZE) return;
+            Object message = codec.decoder().apply(buf);
+            if (message instanceof S2CModelSyncPayload sync) {
+                var listing = incomingListing(context.getConnection());
+                if (listing == null || !listing.accept(sync)) return;
             }
-            receiver.accept(codec.decoder().apply(buf), context);
+            receiver.accept(message, context);
         } catch (IndexOutOfBoundsException | IllegalArgumentException | DecoderException e) {
             OpenYsmShowcase.LOGGER.debug("Ignoring malformed YSM packet", e);
         } finally {
@@ -125,8 +122,8 @@ public final class YSMChannelImpl {
     }
 
     public static List<YSMPayload> encodeServerbound(Object packet) {
-        YSMPayload payload = encode(packet, PacketDirection.PLAY_TO_SERVER);
-        return packet instanceof C2SModelSyncPayload ? fragment(payload) : List.of(payload);
+        // Directory v3 clients acknowledge an offer and request windows. Only listings can span fragments.
+        return List.of(encode(packet, PacketDirection.PLAY_TO_SERVER));
     }
 
     public static boolean canSendToClientPlayer(ServerPlayer player) {
@@ -183,16 +180,20 @@ public final class YSMChannelImpl {
 
     public static List<Packet<?>> toClientboundPackets(Object packet) {
         List<YSMPayload> parts = encodeClientbound(packet);
-        List<Packet<?>> packets = new ArrayList<>(parts.size());
-        for (YSMPayload part : parts) {
-            packets.add(new ClientboundCustomPayloadPacket(part));
-        }
-        return packets;
+        if (parts.size() == 1) return List.of(new ClientboundCustomPayloadPacket(parts.getFirst()));
+        // The sender waits for each write. Do not materialize the rest of a large directory
+        // before that write succeeds (or at all after a disconnect).
+        return new AbstractList<>() {
+            @Override public int size() { return parts.size(); }
+            @Override public Packet<?> get(int index) { return new ClientboundCustomPayloadPacket(parts.get(index)); }
+        };
     }
 
     private static List<YSMPayload> encodeClientbound(Object packet) {
-        YSMPayload payload = encode(packet, PacketDirection.PLAY_TO_CLIENT);
-        return packet instanceof S2CModelSyncPayload ? fragment(payload) : List.of(payload);
+        if (packet instanceof S2CModelSyncPayload sync && !sync.offer() && sync.data().length > SINGLE_LISTING_BYTES) {
+            return fragment(sync);
+        }
+        return List.of(encode(packet, PacketDirection.PLAY_TO_CLIENT));
     }
 
     private static YSMPayload encode(Object packet, PacketDirection direction) {
@@ -220,123 +221,72 @@ public final class YSMChannelImpl {
         return new YSMPayload(payloadType, data);
     }
 
-    private static List<YSMPayload> fragment(YSMPayload payload) {
-        byte[] data = payload.data();
-        if (data.length <= FRAGMENT_DATA_SIZE) {
-            return List.of(payload);
-        }
-        if (data.length > MAX_REASSEMBLED_SIZE) {
-            throw new IllegalArgumentException("Fragmented YSM packet exceeds maximum size");
-        }
-        int transferId = NEXT_TRANSFER_ID.incrementAndGet();
+    private static List<YSMPayload> fragment(S2CModelSyncPayload listing) {
+        byte[] data = listing.data();
         int count = (data.length + FRAGMENT_DATA_SIZE - 1) / FRAGMENT_DATA_SIZE;
-        List<YSMPayload> parts = new ArrayList<>(count);
-        for (int index = 0; index < count; index++) {
-            int from = index * FRAGMENT_DATA_SIZE;
-            int to = Math.min(from + FRAGMENT_DATA_SIZE, data.length);
-            FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
-            try {
-                buf.writeByte(FRAGMENT_DISCRIMINATOR);
-                FragmentPacket.encode(new FragmentPacket(transferId, index, count, Arrays.copyOfRange(data, from, to)), buf);
-                parts.add(copyPayload(buf));
-            } finally {
-                buf.release();
+        return new AbstractList<>() {
+            @Override public int size() { return count; }
+
+            @Override public YSMPayload get(int index) {
+                int offset = Objects.checkIndex(index, count) * FRAGMENT_DATA_SIZE;
+                int length = Math.min(data.length - offset, FRAGMENT_DATA_SIZE);
+                byte[] frame = new byte[FRAGMENT_HEADER_BYTES + length];
+                java.nio.ByteBuffer.wrap(frame).put((byte) FRAGMENT_DISCRIMINATOR).putLong(listing.exchange())
+                        .putInt(data.length).putInt(offset).put(data, offset, length);
+                return new YSMPayload(payloadType, frame);
             }
-        }
-        return parts;
+        };
     }
 
-    private static void handleFragment(FragmentPacket packet, PacketContext context, BiConsumer<Object, PacketContext> receiver) {
-        if (packet.fragmentCount() <= 0 || packet.fragmentCount() > MAX_FRAGMENT_COUNT
-                || packet.fragmentIndex() < 0 || packet.fragmentIndex() >= packet.fragmentCount()) {
-            return;
-        }
-        Channel channel = ((ConnectionAccessor) context.getConnection()).openysm_showcase$getChannel();
-        if (channel == null || !channel.isActive()) {
-            return;
-        }
-        Attribute<Map<Integer, FragmentAccumulator>> attribute = channel.attr(INCOMING_FRAGMENTS);
-        Map<Integer, FragmentAccumulator> transfers = attribute.get();
-        if (transfers == null) {
-            Map<Integer, FragmentAccumulator> newTransfers = new HashMap<>();
-            transfers = attribute.setIfAbsent(newTransfers);
-            if (transfers == null) {
-                transfers = newTransfers;
-                channel.closeFuture().addListener(ignored -> attribute.set(null));
-            }
-        }
-        byte[] complete;
-        long now = System.nanoTime();
-        synchronized (transfers) {
-            transfers.entrySet().removeIf(entry -> now - entry.getValue().lastUpdateNanos > FRAGMENT_TIMEOUT_NANOS);
-            FragmentAccumulator accumulator = transfers.get(packet.transferId());
-            if (accumulator == null) {
-                if (transfers.size() >= MAX_IN_FLIGHT_TRANSFERS) {
-                    return;
-                }
-                accumulator = new FragmentAccumulator(packet.fragmentCount());
-                transfers.put(packet.transferId(), accumulator);
-            }
-            try {
-                complete = accumulator.add(packet, now);
-            } catch (IllegalArgumentException malformed) {
-                transfers.remove(packet.transferId());
-                return;
-            }
-            if (complete != null) {
-                transfers.remove(packet.transferId());
-            }
-        }
-        if (complete != null) {
-            dispatch(complete, context, receiver, true);
-        }
+    private static IncomingListing incomingListing(Connection connection) {
+        Channel channel = ((ConnectionAccessor) connection).openysm_showcase$getChannel();
+        if (channel == null || !channel.isActive()) return null;
+        Attribute<IncomingListing> attribute = channel.attr(INCOMING_LISTING);
+        var listing = attribute.get();
+        if (listing != null) return listing;
+        listing = new IncomingListing();
+        var existing = attribute.setIfAbsent(listing);
+        if (existing != null) return existing;
+        channel.closeFuture().addListener(ignored -> attribute.set(null));
+        return listing;
     }
 
-    private record FragmentPacket(int transferId, int fragmentIndex, int fragmentCount, byte[] data) {
-        private static void encode(FragmentPacket packet, FriendlyByteBuf buf) {
-            buf.writeVarInt(packet.transferId);
-            buf.writeVarInt(packet.fragmentIndex);
-            buf.writeVarInt(packet.fragmentCount);
-            buf.writeByteArray(packet.data);
+    /** TCP delivers a single ordered listing for each accepted offer. A new offer supersedes
+     * partial data immediately. Late fragments cannot displace a newer in-progress listing. */
+    private static final class IncomingListing {
+        private long exchange;
+        private byte[] data;
+        private int received = -1;
+
+        synchronized boolean accept(S2CModelSyncPayload sync) {
+            if (sync.offer()) {
+                if (sync.exchange() <= exchange) return false;
+                exchange = sync.exchange();
+                data = null;
+                received = 0;
+                return true;
+            }
+            if (sync.exchange() != exchange || received != 0) return false;
+            received = -1;
+            return true;
         }
 
-        private static FragmentPacket decode(FriendlyByteBuf buf) {
-            return new FragmentPacket(buf.readVarInt(), buf.readVarInt(), buf.readVarInt(), buf.readByteArray(FRAGMENT_DATA_SIZE));
-        }
-    }
-
-    private static final class FragmentAccumulator {
-        private final byte[][] fragments;
-        private int received;
-        private int totalSize;
-        private long lastUpdateNanos;
-
-        private FragmentAccumulator(int fragmentCount) {
-            this.fragments = new byte[fragmentCount][];
-        }
-
-        private byte[] add(FragmentPacket packet, long now) {
-            if (packet.fragmentCount() != fragments.length) {
-                throw new IllegalArgumentException("Inconsistent YSM fragment metadata");
-            }
-            lastUpdateNanos = now;
-            if (fragments[packet.fragmentIndex()] == null) {
-                fragments[packet.fragmentIndex()] = packet.data();
-                received++;
-                totalSize += packet.data().length;
-                if (totalSize > MAX_REASSEMBLED_SIZE) {
-                    throw new IllegalArgumentException("Fragmented YSM packet exceeds maximum size");
-                }
-            }
-            if (received != fragments.length) {
-                return null;
-            }
-            byte[] complete = new byte[totalSize];
-            int offset = 0;
-            for (byte[] fragment : fragments) {
-                System.arraycopy(fragment, 0, complete, offset, fragment.length);
-                offset += fragment.length;
-            }
+        synchronized S2CModelSyncPayload append(FriendlyByteBuf buf) {
+            if (received < 0 || buf.readLong() != exchange) return null;
+            int length = buf.readInt();
+            int offset = buf.readInt();
+            if (length <= SINGLE_LISTING_BYTES || length > S2CModelSyncPayload.MAX_LISTING
+                    || offset != received || offset >= length
+                    || buf.readableBytes() != Math.min(length - offset, FRAGMENT_DATA_SIZE)) return null;
+            if (data == null) data = new byte[length];
+            if (data.length != length) return null;
+            int bytes = buf.readableBytes();
+            buf.readBytes(data, offset, bytes);
+            received += bytes;
+            if (received != length) return null;
+            var complete = new S2CModelSyncPayload(exchange, false, data);
+            data = null;
+            received = -1;
             return complete;
         }
     }

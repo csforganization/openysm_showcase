@@ -4,52 +4,93 @@
 import argparse
 from hashlib import sha256
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER = Path(__file__).with_name("run.py")
 RELEASES = ROOT / "dist/releases"
-DEFAULT_CLIENTS = {
-    17: RELEASES / "showcase-client-1.2.2/openysm-showcase-client-fabric-1.2.2+mc26.2.jar",
-    19: RELEASES / "showcase-client-1.2.3/openysm-showcase-client-fabric-1.2.3+mc26.2.jar",
-}
-DEFAULT_SERVERS = {
-    17: RELEASES / "showcase-server-1.2.1/openysm-showcase-server-fabric-1.2.1+mc26.2-linux-x64.jar",
-    19: RELEASES / "showcase-server-1.2.2/openysm-showcase-server-fabric-1.2.2+mc26.2-linux-x64.jar",
-}
+FLOOR = (1, 2, 6)
+# Only after publication, pin each side's SHA256SUMS digest from its verified release receipt.
+# A stable-looking tag alone does not make an artifact a formal release.
+FORMAL = {"client": {}, "server": {}}
+VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
 
 
-# Formal releases since v17. The client and server changed dialects at different times.
-RELEASE_DIALECTS = {
-    "1.2.0": (17, 17), "1.2.1": (17, 17), "1.2.2": (17, 19),
-    "1.2.3": (19, 20), "1.2.4": (20, 20), "1.2.5": (20, 20),
-}
+def version_key(version):
+    if not re.fullmatch(VERSION, version):
+        raise ValueError(f"Expected a formal release version: {version}")
+    return tuple(map(int, version.split(".")))
 
 
-def archived(side, version):
-    folder = "showcase-1.2.0" if (side, version) == ("client", "1.2.0") else f"showcase-{side}-{version}"
+def require_supported(jar, side, expected_version=None):
+    """Keep archived negative-test fixtures out of current-pair and persistence checks."""
+    try:
+        with zipfile.ZipFile(jar) as archive:
+            metadata = json.loads(archive.read("fabric.mod.json"))
+        if metadata["id"] != "openysm_showcase_" + side:
+            raise ValueError(f"Incorrect Showcase {side} JAR")
+        version, _, target = metadata["version"].partition("+")
+    except (zipfile.BadZipFile, KeyError, TypeError, AttributeError) as error:
+        raise ValueError(f"Invalid {side} distribution metadata") from error
+    if version_key(version) < FLOOR:
+        raise ValueError(f"Only 1.2.6 or later may be used for positive tests ({side} {version})")
+    if expected_version is not None and (version != expected_version or target != "mc26.2"):
+        raise ValueError(f"Release metadata mismatch for {side} {expected_version}+mc26.2")
+
+
+def archived(side, version, manifest_digest, root):
     suffix = "-linux-x64" if side == "server" else ""
-    path = RELEASES / folder / f"openysm-showcase-{side}-fabric-{version}+mc26.2{suffix}.jar"
-    checksums = {name: digest for digest, name in (line.split(maxsplit=1)
-                 for line in (path.parent / "SHA256SUMS").read_text().splitlines() if line)}
-    if sha256(path.read_bytes()).hexdigest() != checksums[path.name]:
+    # The first split client is kept under the historical combined tag for checking channel isolation only.
+    folder = root / ("showcase-1.2.0" if side == "client" and version == "1.2.0" else f"showcase-{side}-{version}")
+    path = folder / f"openysm-showcase-{side}-fabric-{version}+mc26.2{suffix}.jar"
+    manifest = (folder / "SHA256SUMS").read_bytes()
+    if sha256(manifest).hexdigest() != manifest_digest:
+        raise ValueError(f"Release manifest mismatch: {folder}")
+    checksums = [line.split(maxsplit=1) for line in manifest.decode().splitlines() if line]
+    matches = [digest for digest, name in checksums if name == path.name]
+    if len(matches) != 1 or sha256(path.read_bytes()).hexdigest() != matches[0]:
         raise ValueError(f"Release checksum mismatch: {path}")
     return path
 
 
+def matrix(client, server, formal, tags, root):
+    for side, path in (("client", client), ("server", server)):
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing matrix artifact: {path}")
+        require_supported(path, side)
+    for tag in tags:
+        match = re.fullmatch(rf"showcase-(client|server)-({VERSION})", tag)
+        if match:
+            side, version = match.groups()
+            if version_key(version) >= FLOOR and version not in formal[side]:
+                raise ValueError(f"Check publication status of {tag} and update FORMAL before acceptance")
+    cases = [("current", client, server)]
+    for side in ("client", "server"):
+        history = formal[side]
+        if history and "1.2.6" not in history:
+            raise ValueError(f"Missing 1.2.6 {side} baseline")
+        for version in sorted(history, key=version_key):
+            if version_key(version) < FLOOR:
+                raise ValueError(f"Pre-baseline release in FORMAL: {version}")
+            path = archived(side, version, history[version], root)
+            require_supported(path, side, version)
+            cases.append((f"client-{version}", path, server) if side == "client"
+                         else (f"server-{version}", client, path))
+    return cases
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--client-v20", type=Path, help="Showcase v20 client JAR")
-    parser.add_argument("--server-v20", type=Path, help="Showcase v20 Linux x64 server JAR")
-    subset = parser.add_mutually_exclusive_group()
-    subset.add_argument("--all-releases", action="store_true",
-                        help="Check both candidate sides against every v17+ formal release and each other")
-    subset.add_argument("--legacy-only", action="store_true", help="Run only the four archived v17/v19 combinations")
-    subset.add_argument("--candidate-only", action="store_true", help="Run the five pairs involving a new artifact")
-    parser.add_argument("--max-workers", type=int, default=2, help="Parallel isolated JVM pairs (default: 2)")
+    parser.add_argument("--client", type=Path, required=True, help="Current client JAR")
+    parser.add_argument("--server", type=Path, required=True, help="Current Linux x64 server JAR")
+    parser.add_argument("--max-workers", type=int, default=1, help="Maximum simultaneous isolated JVM pairs (default: 1)")
     parser.add_argument("--gradle-home", type=Path, help="Populated Gradle/Loom cache home passed to each worker")
     parser.add_argument("--jdk", type=Path, help="JDK 25 home passed to each worker")
     parser.add_argument("--xvfb", help="Xvfb executable passed to each worker")
@@ -57,31 +98,17 @@ def main():
     args = parser.parse_args()
     if args.max_workers < 1:
         parser.error("--max-workers must be positive")
-    if not args.legacy_only and (args.client_v20 is None or args.server_v20 is None):
-        parser.error("the full matrix requires --client-v20 and --server-v20; use --legacy-only for archived pairs")
+    if args.max_workers > 1 and os.environ.get("OPENYSM_TEST_SERIAL") == "1":
+        parser.error("OPENYSM_TEST_SERIAL requires --max-workers 1")
+    tags = subprocess.check_output(["git", "tag", "--list", "showcase-*-*"], cwd=ROOT, text=True).splitlines()
+    try:
+        cases = matrix(args.client.resolve(), args.server.resolve(), FORMAL, tags, RELEASES)
+    except (ValueError, OSError) as error:
+        parser.error(str(error))
 
-    clients = dict(DEFAULT_CLIENTS)
-    servers = dict(DEFAULT_SERVERS)
-    if not args.legacy_only:
-        clients[20] = args.client_v20.resolve()
-        servers[20] = args.server_v20.resolve()
-    for path in (*clients.values(), *servers.values()):
-        if not path.is_file():
-            parser.error(f"missing matrix artifact: {path}")
-
-    cases = [(client, server) for client in clients for server in servers
-             if not args.candidate_only or 20 in (client, server)]
-    client_dialect = {key: key for key in clients}
-    server_dialect = {key: key for key in servers}
-    if args.all_releases:
-        cases = [(20, 20)]
-        for version, (reader, writer) in RELEASE_DIALECTS.items():
-            clients[version] = archived("client", version)
-            servers[version] = archived("server", version)
-            client_dialect[version], server_dialect[version] = reader, writer
-            cases.extend([(20, version), (version, 20)])
-
-    shared = [sys.executable, '-B', str(RUNNER)]
+    shared = [sys.executable, "-B", str(RUNNER)]
+    if args.max_workers == 1:
+        shared.append("--single-client")
     if args.gradle_home:
         shared += ["--gradle-home", str(args.gradle_home)]
     if args.jdk:
@@ -91,11 +118,10 @@ def main():
     shared += ["--timeout", str(args.timeout)]
 
     def invoke(pair):
-        client, server = pair
-        label = f"c{client}-s{server}"
-        command = [*shared, "--mod", str(clients[client]), "--server-mod", str(servers[server]),
-                   "--release-smoke", "--compat-pair", f"c{client_dialect[client]}-s{server_dialect[server]}"]
-        print(f"START {label}: client={clients[client].name}; server={servers[server].name}", flush=True)
+        label, client, server = pair
+        command = [*shared, "--mod", str(client), "--server-mod", str(server),
+                   "--release-smoke", "--compat-pair", "current", "--native"]
+        print(f"START {label}: client={client.name}; server={server.name}", flush=True)
         result = subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         return label, result.returncode, result.stdout
 

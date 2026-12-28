@@ -16,11 +16,12 @@ public final class ProjectileModelComponent implements Component {
 
     @Override
     public void readData(ValueInput input) {
+        if (capability.isInitialized()) capability.copyFrom(new ProjectileModelCapability());
         input.read("ProjectileModel", CompoundTag.CODEC).ifPresent(capability::deserializeNBT);
     }
 
     @Override
     public void writeData(ValueOutput output) {
-        output.store("ProjectileModel", CompoundTag.CODEC, capability.serializeNBT());
+        if (capability.isInitialized()) output.store("ProjectileModel", CompoundTag.CODEC, capability.serializeNBT());
     }
 }

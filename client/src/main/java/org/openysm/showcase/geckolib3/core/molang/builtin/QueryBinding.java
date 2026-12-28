@@ -77,11 +77,11 @@ public class QueryBinding extends ContextBinding {
         entityVar("is_in_water", ctx -> ctx.entity().isInWater());
         entityVar("is_in_water_or_rain", ctx -> ctx.entity().isInWaterOrRain());
         entityVar("is_on_fire", ctx -> ctx.entity().isOnFire());
-        entityVar("is_on_ground", ctx -> ctx.entity().onGround());
+        entityVar("is_on_ground", PlayerEntityFrameState::onGround);
         entityVar("is_riding", ctx -> ctx.entity().isPassenger());
-        entityVar("is_sneaking", ctx -> ctx.entity().onGround() && ctx.entity().getPose() == Pose.CROUCHING);
+        entityVar("is_sneaking", ctx -> PlayerEntityFrameState.onGround(ctx) && ctx.entity().getPose() == Pose.CROUCHING);
         entityVar("is_spectator", ctx -> CameraUtil.isBodySpectator(ctx.entity()));
-        entityVar("is_sprinting", ctx -> ctx.entity().isSprinting());
+        entityVar("is_sprinting", ctx -> PlayerEntityFrameState.sprinting(ctx.entity(), ctx.animationEvent()));
         entityVar("is_swimming", ctx -> ctx.entity().isSwimming());
 
         livingEntityVar("body_x_rotation", ctx -> Mth.lerp(ctx.animationEvent().getFrameTime(), ctx.entity().xRotO, ctx.entity().getXRot()));
@@ -104,7 +104,7 @@ public class QueryBinding extends ContextBinding {
             var maid = ShowcaseMaidAnimatable.forContext(ctx);
             if (maid != null) return maid.maidJumping();
             return ctx.entity() instanceof Player player && !isFlying(ctx, player)
-                    && !player.isPassenger() && !player.onGround() && !player.isInWater();
+                    && !player.isPassenger() && !PlayerEntityFrameState.onGround(ctx) && !player.isInWater();
         });
 
         clientPlayerEntityVar("has_cape", ctx -> hasCape(ctx.entity()));
@@ -199,7 +199,7 @@ public class QueryBinding extends ContextBinding {
         var maid = ShowcaseMaidAnimatable.forContext(context);
         if (maid != null) return 20.0f * maid.maidHorizontalSpeed();
         Entity entity = context.entity();
-        if (entity instanceof RemotePlayer player && player.onGround() && !player.isPassenger()) {
+        if (entity instanceof RemotePlayer player && PlayerEntityFrameState.onGround(context) && !player.isPassenger()) {
             // Remote walking is interpolated from positions. Velocity is sent separately and can stay zero.
             return (float) (20.0 * Math.hypot(player.getX() - player.xo, player.getZ() - player.zo));
         }

@@ -232,6 +232,7 @@ def showcaseSmokeTasks = [
     'crowdConfigSmokeTest': 'org.openysm.showcase.config.CrowdConfigSmoke',
     'crowdRenderDetailSmokeTest': 'org.openysm.showcase.client.renderer.CrowdRenderDetailSmoke',
     'animationRefreshSmokeTest': 'org.openysm.showcase.geckolib3.core.AnimationRefreshSmoke',
+    'maidCookingHoldSmokeTest': 'org.openysm.showcase.internal.compat.touhoulittlemaid.fabric.client.MaidCookingHoldSmoke',
     'publishedMolangSmokeTest': 'org.openysm.showcase.molang.PublishedMolangSmoke',
     'modelImportSmokeTest': 'org.openysm.showcase.resource.ModelImportSmoke',
     'mxcImportSmokeTest': 'org.openysm.showcase.resource.mxc.MxcImportSmoke',
@@ -338,7 +339,7 @@ tasks.register('verifyStandaloneJar') {
 
 // The root Loom JAR is an internal regression fixture, not a distribution.
 def sideVersions = [
-    core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.22'),
+    core: providers.gradleProperty('showcaseCoreVersion').orElse('1.0.0-dev.30'),
     client: providers.gradleProperty('showcaseClientVersion').orElse('1.2.6+mc26.2'),
     server: providers.gradleProperty('showcaseServerVersion').orElse('1.2.6+mc26.2')
 ]
@@ -416,4 +417,28 @@ tasks.register('verifyNativeJar') {
         }
         logger.lifecycle('Verified seven native renderer targets in {}', archive.get().asFile.name)
     }
+}
+
+tasks.register('showcaseCostProbe', JavaExec) {
+    group = 'verification'
+    description = 'Measure CPU time and allocation of Showcase validation, state updates and saved-body lookup.'
+    dependsOn tasks.named('smokeClasses')
+    classpath = sourceSets.smoke.runtimeClasspath
+    mainClass = 'org.openysm.showcase.publication.server.ShowcaseCostProbe'
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    maxHeapSize = '512m'
+    jvmArgs '-XX:ActiveProcessorCount=4', '--enable-native-access=ALL-UNNAMED'
+    systemProperty 'java.awt.headless', true
+}
+
+tasks.register('showcaseSavedDataTest', JavaExec) {
+    group = 'verification'
+    description = 'Check Showcase data on a temporary copy of a saved world (-PsavedWorld=...).'
+    dependsOn tasks.named('smokeClasses')
+    classpath = sourceSets.smoke.runtimeClasspath
+    mainClass = 'org.openysm.showcase.publication.server.ShowcaseSavedDataSmoke'
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    maxHeapSize = '2g'
+    jvmArgs '-XX:ActiveProcessorCount=4', '--enable-native-access=ALL-UNNAMED'
+    args providers.gradleProperty('savedWorld').getOrElse('')
 }

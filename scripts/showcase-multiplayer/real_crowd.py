@@ -5,15 +5,14 @@ import statistics
 import uuid
 
 from crowd_bench import BODIES, MODELS, capture_reveal, configure_client, frame_summary, read_frames
-from scenario import require
+from scenario import require, seed_saved_looks
 
 PHASES = ("real-off-a", "real-quality", "real-low", "real-medium", "real-high", "real-extreme", "real-off-b")
 STEADY = 120
 
 
 def stage_real(server, client, model_records):
-    records = server / "world/openysm_showcase_server/saved-looks"
-    records.mkdir(parents=True)
+    records = seed_saved_looks(server)
     looks = []
     hashes = set()
     for path in model_records:
