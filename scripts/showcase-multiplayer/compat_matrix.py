@@ -19,7 +19,10 @@ RELEASES = ROOT / "dist/releases"
 FLOOR = (1, 2, 6)
 # Only after publication, pin each side's SHA256SUMS digest from its verified release receipt.
 # A stable-looking tag alone does not make an artifact a formal release.
-FORMAL = {"client": {}, "server": {}}
+FORMAL = {
+    "client": {"1.2.6": "8f155833a3fa9d2c7219bcd1b8756561a7b811d0b20c2c4ae5edacfd89cf9069"},
+    "server": {"1.2.6": "2a048581cb72f9548866c7ee333ce6eff833b5635928577cfcc2fd4e6776e4df"},
+}
 VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
 
 
